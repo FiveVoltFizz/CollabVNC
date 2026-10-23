@@ -21,3 +21,6 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Written by `collabvnc-server --hw-selftest`
+collabvnc-selftest.h264

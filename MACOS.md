@@ -130,61 +130,79 @@ On a Mac, drawing and decoding run through Apple's GPU and media frameworks:
   drawer (⌃⇧D) logs which one is active: `H.264 video stream active (…,
   hardware decode)`.
 
-**The H.264 stream has to be enabled on the server.** It's an optional build
-feature, and without it every client — Mac or Windows — falls back to JPEG tiles
-and raw pixel uploads, which aren't hardware-decoded:
+**Where the H.264 stream comes from depends on the host.** A Mac host always
+has it, encoded in hardware (below). A Windows host only has it when built with
+the `video` feature, which encodes in software with OpenH264:
 
 ```bash
 cargo run --bin collabvnc-server --release --features video
 ```
 
-JPEG tiles still decode through ImageIO and composite on the GPU; they're just
-more CPU-heavy than the H.264 path. The `video` feature builds OpenH264 from
-source, so it needs a C++ compiler on the server machine.
+Without a stream, clients fall back to JPEG tiles, which decode through ImageIO
+and composite on the GPU but are more CPU-heavy than H.264. The Windows `video`
+feature builds OpenH264 from source, so it needs a C++ compiler.
 
-### The server side is entirely software — nothing on a Mac host is accelerated
+### A Mac host: the video path never touches a pixel on the CPU
 
-Worth being explicit, because the heading above only covers the client. A Mac
-*host* does every pixel operation on the CPU:
-
-| Stage | What runs | Hardware? |
+| Stage | What runs | Where |
 |---|---|---|
-| Capture | `CGDisplayStream` (Quartz) hands back an IOSurface, which `scrap` immediately maps into CPU memory | GPU surface, copied out to CPU |
-| RGBA → I420 | a scalar per-pixel loop in `video.rs` | no — CPU, not even SIMD |
-| H.264 encode | OpenH264, Cisco's software encoder | **no** |
-| JPEG tiles | the `jpeg-encoder` crate | no |
+| Capture | ScreenCaptureKit, one stream per display, delivering BGRA IOSurface-backed pixel buffers at the display's point size (scaled from its native pixels) | GPU |
+| Multi-display composite | Metal: each display blitted into one frame at its position on the desktop | GPU |
+| BGRA → YUV, H.264 encode | VideoToolbox, low-latency rate control, Constrained High profile | media engine |
+| AVCC → Annex-B | repacks the framing bytes around each NAL unit; the payload is untouched | CPU — bytes, not pixels |
+| VNC and browser tiles | the same IOSurface, locked for reading, then the existing tile diff and JPEG/zlib | CPU, on its own thread |
 
-Note also that `CGDisplayStream` is deprecated as of macOS 14 in favour of
-ScreenCaptureKit. It still works, but it is on borrowed time.
+**Where Metal fits.** Metal is Apple's GPU graphics and compute API; it has no
+video encoder. Here it does the GPU pixel work between capture and encode —
+compositing several displays into the single frame the clients expect. The
+encode itself is VideoToolbox, the API for the dedicated media engine.
 
-**Metal is not the relevant API for this.** On Apple platforms Metal is the GPU
-graphics and compute API — it draws and composites. Video encode and decode run
-on VideoToolbox, which drives a dedicated media engine on Apple silicon, wholly
-separate from the GPU's shader cores. So "use Metal for encode" isn't a thing to
-turn on; the work is to adopt VideoToolbox.
+Details:
 
-Doing that would mean, on macOS: capture with ScreenCaptureKit, keep the frame
-as a `CVPixelBuffer` backed by its IOSurface, and hand it straight to a
-VideoToolbox `VTCompressionSession`. That skips the readback to CPU *and* the
-colour conversion entirely — the two most expensive things the server does per
-frame — instead of merely swapping one encoder for another. It is a substantial
-piece of work and has not been started.
+- **The tile path can't slow the video.** VNC and browser tiles need CPU pixels
+  to diff and compress, so they read the captured IOSurface — on Apple silicon
+  that's unified memory, not a copy. That diff costs 15–30 ms on a large
+  composite, so it runs on its own thread, and the video path never waits for it.
+- **Encoding only runs while someone is watching.** A static screen costs
+  nothing: ScreenCaptureKit delivers a frame only when something changes. When
+  a viewer joins a still screen, the last frame is re-encoded as a keyframe so
+  the viewer isn't left waiting.
+- **Bitrate** defaults to about 0.1 bit per pixel per frame, within 2–50 Mbit/s.
+  Set it with `--video-kbps`.
+- **Fallback.** If no hardware encoder accepts the stream, VideoToolbox's
+  software encoder is used and the log says `SOFTWARE` plainly.
+- **Size limit.** The hardware H.264 encoder has a maximum frame size. A very
+  wide multi-display desktop can exceed it; the encoder then fails to start, the
+  log says so, and clients fall back to tiles. Capture one display with
+  `--monitor <n>` in that case.
 
 ## Running the server on macOS
 
-`collabvnc-server` compiles and runs on macOS — every Windows-only function in
-it has a non-Windows counterpart, and `windows-sys` is target-gated — but a Mac
-host has three things to know about.
+Requires **macOS 12.3 or later** (ScreenCaptureKit). The hardware video stream
+is always built in, so no features are needed:
 
 ```bash
 cargo run --bin collabvnc-server --release
 ```
 
-### macOS will silently refuse to capture or inject until you grant permission
+### Check the pipeline first
 
-Both of these are asked for on first run, and if they're denied the server
-starts normally and simply never works — a black screen, or input that goes
-nowhere, with nothing in the log:
+```bash
+cargo run --bin collabvnc-server --release -- --hw-selftest
+```
+
+This runs the real capture → composite → VideoToolbox path for four seconds,
+writes the H.264 it produced to `collabvnc-selftest.h264`, and reports which
+encoder ran. `PASS` with exit status 0 means captured frames are being encoded
+to H.264 in hardware; otherwise it says what failed. Add `--monitor <n>` to test
+one display. Play the file with `ffplay collabvnc-selftest.h264` or in VLC to
+check the picture.
+
+### Permissions
+
+macOS asks for two on first run, and drops what it isn't allowed to do without
+returning an error. The server now checks both at startup and says in the log
+which one is missing:
 
 - **Screen Recording** — System Settings → Privacy & Security → Screen Recording
 - **Accessibility** — System Settings → Privacy & Security → Accessibility
@@ -193,28 +211,20 @@ nowhere, with nothing in the log:
 Launching from a terminal grants the permission to the *terminal app*, so if you
 later run the binary another way you'll be asked again.
 
-### Capture the displays one at a time, not "entire desktop"
+### Multiple displays
 
-Per-display geometry is read through a Windows API (`EnumDisplayDevicesW`), with
-an empty fallback elsewhere. On macOS that has one consequence that matters:
-**`--monitor all`, which is the default, composites every display at 0,0 so they
-overlap.** On a multi-display Mac, pick a display explicitly:
+`--monitor all` (the default) captures the whole desktop laid out as it really
+is: display positions come from CoreGraphics and the displays are composited
+with Metal. The mouse works on every display.
 
-```bash
-cargo run --bin collabvnc-server --release -- --monitor 0
-```
+Capture happens at each display's point size: a Retina display is scaled down
+from its native pixels on the GPU. That keeps the framebuffer the same size as
+the space input is injected in, so clicks land 1:1 with no scale factor.
 
-A single-display Mac is unaffected — the default works. The desktop map also
-falls back to treating the framebuffer as the whole desktop, which still shows
-where a zoomed view sits.
+### Keys
 
-Implementing this with `CGGetActiveDisplayList` / `CGDisplayBounds` would give a
-Mac host the same multi-monitor support Windows has; it hasn't been done.
-
-### Ctrl+Alt+Del
-
-The host-side secure-attention handling is Windows-only, which is inherent — a
-Mac host has no equivalent sequence to send.
+There's no Insert key on a Mac host; an Insert from a client is ignored. Ctrl+
+Alt+Del is Windows-only on the host side, and a Mac has no equivalent sequence.
 
 ## Feature parity
 
@@ -229,6 +239,7 @@ Mac host has no equivalent sequence to send.
 | Clipboard sync | ✓ | ✓ | ✓ |
 | Fullscreen | ✓ | ✓ | ✓ |
 | H.264 hardware decode | ✓ | ✓ (VideoToolbox) | — (tiles only) |
+| Hosting: H.264 hardware encode | — (software, `--features video`) | ✓ (VideoToolbox) | n/a |
 | Touchscreen gestures on the remote view (two-finger pan and pinch, trackpad mode) | — | n/a | ✓ |
 
 The last row is the one real gap between the desktop clients and the browser
@@ -244,26 +255,31 @@ Done on Windows, before a Mac build existed:
   `x86_64-apple-darwin`**, which compiles the macOS-only code in Tauri, wry and
   tao and the native menu bar. Native C and Objective-C build-script steps were
   stubbed, since that check doesn't link.
-- The **server could not be cross-checked** the same way. `scrap`, the capture
-  crate, picks its backend in a build script that tests the *host* rather than
-  the target (`cfg!(windows)`), so cross-compiling from Windows wrongly selects
-  the DXGI backend and fails. Built natively on a Mac the same test picks Quartz
-  and it compiles — but that is reasoning, not a compile I ran. The server's own
-  source was checked by hand: every `#[cfg(windows)]` item has a
-  `#[cfg(not(windows))]` counterpart.
-- The keyboard, trackpad, desktop-map and on-screen-keyboard logic was tested in
-  Chromium with the platform reported as macOS, including key events shaped the
-  way WebKit delivers them.
+- The **server type-checks for both Apple architectures with zero warnings**,
+  including ScreenCaptureKit, the Objective-C stream-output class, Metal and
+  VideoToolbox. That check became possible once `scrap` was dropped on macOS:
+  its build script tests the *host* rather than the target, so cross-checking
+  from Windows used to pick its Windows backend and fail. Doing the check found
+  `enigo::Key::Insert`, which doesn't exist on macOS — so **before this change
+  the server never compiled on a Mac at all**.
+- The **H.264 framing code** (AVCC → Annex-B, the codec string) is
+  platform-independent and its tests were run, not just compiled.
+- The server still builds, links and runs on Windows, capturing as before.
 
-**Not yet verified on a real Mac.** Check these on the first run:
+**Not yet verified on a real Mac.** Nothing on the macOS side has run yet.
+Check these on the first run:
 
-1. **⌘ shortcuts on the remote view reach the host** — e.g. ⌘C in a host app.
-   The web view should hand them to the page before the Edit menu sees them; if
-   ⌘C copies locally instead, that assumption is wrong.
-2. **⌘C / ⌘V work in the chat box**, through the Edit menu.
-3. **The Local Network prompt appears** and LAN connections succeed after
-   allowing it.
-4. **With the server built `--features video`,** the debug drawer shows
-   `hardware decode`.
-5. **Trackpad scroll speed and pinch sensitivity feel right.** The tuning
+1. **`--hw-selftest` passes,** and the `.h264` file it writes plays correctly.
+   If it fails, its report and the log say at which stage.
+2. **A browser viewer gets video** from a Mac host — the debug log shows `H.264
+   video stream active` rather than falling back to tiles.
+3. **Entire-desktop mode on a multi-display Mac** looks right — displays in the
+   right places — and the mouse lands correctly on each display.
+4. **⌘ shortcuts on the remote view reach the host** in the desktop client,
+   e.g. ⌘C in a host app. The web view should hand them to the page before the
+   Edit menu sees them; if ⌘C copies locally instead, that assumption is wrong.
+5. **⌘C / ⌘V work in the chat box**, through the Edit menu.
+6. **The Local Network prompt appears** for the desktop client, and LAN
+   connections succeed after allowing it.
+7. **Trackpad scroll speed and pinch sensitivity feel right.** The tuning
    constants are `WHEEL_TRACKPAD_STEP` and `wheelZoomFactor` in `dist/app.js`.

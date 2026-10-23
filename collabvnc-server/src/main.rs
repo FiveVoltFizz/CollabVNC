@@ -20,12 +20,26 @@
 //!                    [--fps 30] [--view-only] [--raw]
 //!                    [--upstream <addr>] [--data-dir ./collabvnc-data]
 
+// Screen capture: `scrap` everywhere except macOS, which has its own all-
+// hardware pipeline exposing the same API under the same name.
+#[cfg(not(target_os = "macos"))]
 mod capture;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as capture;
 mod clipboard;
+// H.264 framing helpers: used by the macOS encoder, tested everywhere.
+#[cfg(any(target_os = "macos", test))]
+mod h264;
 mod input;
 mod web;
-#[cfg(feature = "video")]
+// The video WebSocket server, which any encoder feeds. It's only reachable on
+// macOS (hardware, always built) or with the `video` feature (OpenH264).
+#[cfg_attr(not(any(feature = "video", target_os = "macos")), allow(dead_code))]
 mod video;
+#[cfg(all(feature = "video", not(target_os = "macos")))]
+mod video_sw;
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -638,6 +652,9 @@ struct Args {
     /// Which display to capture (0-based index; capture mode only).
     monitor: usize,
     /// Rotate rotated-display capture counter-clockwise instead of clockwise.
+    /// (Not used on macOS, where ScreenCaptureKit delivers rotated displays
+    /// upright.)
+    #[allow(dead_code)]
     rotate_ccw: bool,
     /// Don't inject input from clients (capture mode only).
     view_only: bool,
@@ -650,9 +667,13 @@ struct Args {
     /// H.264/WebCodecs video listen address (feature `video`).
     #[allow(dead_code)]
     video_listen: String,
-    /// Video encode frame-rate cap (feature `video`).
+    /// Video encode frame-rate cap (feature `video`). On macOS video frames are
+    /// capture frames, so `--fps` governs both.
     #[allow(dead_code)]
     video_fps: u32,
+    /// Video bitrate in kbit/s; 0 picks one from the resolution and frame rate.
+    #[allow(dead_code)]
+    video_kbps: u32,
     /// Disable the H.264 video stream even when built with feature `video`.
     #[allow(dead_code)]
     no_video: bool,
@@ -664,6 +685,8 @@ struct Args {
     no_web: bool,
     /// Disable file transfer (clients can otherwise read/write host paths).
     no_file_transfer: bool,
+    /// Run the hardware video pipeline self-test and exit (macOS).
+    hw_selftest: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -682,11 +705,13 @@ fn parse_args() -> Result<Args> {
         lossless: false,
         video_listen: "0.0.0.0:5902".to_string(),
         video_fps: 30,
+        video_kbps: 0,
         no_video: false,
         web_port: 8080,
         web_ws_port: 8081,
         no_web: false,
         no_file_transfer: false,
+        hw_selftest: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -726,6 +751,13 @@ fn parse_args() -> Result<Args> {
                     .parse()
                     .context("--video-fps must be a number")?
             }
+            "--video-kbps" => {
+                args.video_kbps = it
+                    .next()
+                    .context("--video-kbps needs a value")?
+                    .parse()
+                    .context("--video-kbps must be a number")?
+            }
             "--no-video" => args.no_video = true,
             "--web-port" => {
                 args.web_port = it
@@ -743,6 +775,7 @@ fn parse_args() -> Result<Args> {
             }
             "--no-web" => args.no_web = true,
             "--no-file-transfer" => args.no_file_transfer = true,
+            "--hw-selftest" => args.hw_selftest = true,
             "--quality" => {
                 args.quality = it
                     .next()
@@ -768,13 +801,17 @@ fn parse_args() -> Result<Args> {
                      \x20 --quality <1-100>   JPEG quality for video-grade speed (default 80)\n\
                      \x20 --lossless          disable JPEG; fully lossless (sharp text, slower)\n\
                      \x20 --raw               use Raw encoding instead of Tight (debug)\n\
-                     \x20 --video-listen <a>  H.264 video stream address (build w/ --features video; default 0.0.0.0:5902)\n\
-                     \x20 --video-fps <n>     video encode frame-rate cap (default 30)\n\
+                     \x20 --video-listen <a>  H.264 video stream address (default 0.0.0.0:5902; always on\n\
+                     \x20                     macOS, elsewhere build with --features video)\n\
+                     \x20 --video-fps <n>     video encode frame-rate cap (default 30; macOS uses --fps)\n\
+                     \x20 --video-kbps <n>    video bitrate in kbit/s (default 0 = auto from size and rate)\n\
                      \x20 --no-video          disable the H.264 video stream\n\
                      \x20 --web-port <n>      browser web client HTTP port (default 8080)\n\
                      \x20 --web-ws-port <n>   web client WebSocket port    (default 8081)\n\
                      \x20 --no-web            disable the browser web client\n\
                      \x20 --no-file-transfer  disable file transfer (clients can otherwise read/write host paths)\n\
+                     \x20 --hw-selftest       macOS: run the hardware capture + encode pipeline for a few\n\
+                     \x20                     seconds, report what ran, and exit (0 = hardware works)\n\
                      \x20 --upstream <addr>   proxy this VNC server instead of capturing"
                 );
                 std::process::exit(0);
@@ -805,6 +842,35 @@ fn set_dpi_aware() {
 #[cfg(not(windows))]
 fn set_dpi_aware() {}
 
+/// Bind the H.264 video WebSocket, if this build has an encoder to feed it.
+#[cfg(any(feature = "video", target_os = "macos"))]
+async fn start_video(args: &Args) -> Option<video::VideoSink> {
+    if args.no_video {
+        return None;
+    }
+    let encoder = if cfg!(target_os = "macos") {
+        "VideoToolbox hardware encoder"
+    } else {
+        "OpenH264 software encoder"
+    };
+    match video::start_server(&args.video_listen).await {
+        Ok(sink) => {
+            info!("H.264 video stream: ws://{} ({})", args.video_listen, encoder);
+            Some(sink)
+        }
+        Err(e) => {
+            error!("video stream disabled: {:#}", e);
+            None
+        }
+    }
+}
+
+/// No encoder in this build (not macOS, `video` feature off).
+#[cfg(not(any(feature = "video", target_os = "macos")))]
+async fn start_video(_args: &Args) -> Option<video::VideoSink> {
+    None
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     set_dpi_aware();
@@ -817,6 +883,15 @@ async fn main() -> Result<()> {
         .init();
 
     let args = parse_args()?;
+    if args.hw_selftest {
+        #[cfg(target_os = "macos")]
+        std::process::exit(macos::selftest::run(args.monitor, args.fps, args.video_kbps).await);
+        #[cfg(not(target_os = "macos"))]
+        {
+            eprintln!("--hw-selftest exercises the macOS hardware pipeline; it isn't available here.");
+            std::process::exit(2);
+        }
+    }
     // Shared, switchable capture-display index (clients switch it live). Only
     // meaningful in capture mode; proxy mode advertises count 0 (no switching).
     let capture_mode = args.upstream.is_none();
@@ -886,6 +961,12 @@ async fn main() -> Result<()> {
         // with the hub (so collab clients can switch displays and see the
         // desktop layout); reuse them here.
         let mon_pos = mon_pos.expect("capture mode always has a MonitorPos");
+
+        // Start the video server before capture: on macOS the capture thread
+        // feeds the hardware encoder directly, so it needs the sink up front.
+        let video_sink = start_video(&args).await;
+
+        #[cfg(not(target_os = "macos"))]
         capture::spawn_capture(
             surface.clone(),
             frame_tx,
@@ -894,6 +975,16 @@ async fn main() -> Result<()> {
             !args.rotate_ccw,
             mon_pos.clone(),
         );
+        #[cfg(target_os = "macos")]
+        capture::spawn_capture(
+            surface.clone(),
+            frame_tx,
+            args.fps,
+            monitor.clone(),
+            mon_pos.clone(),
+            video_sink.clone(),
+            args.video_kbps,
+        );
 
         // Shared OS clipboard bridge (host ↔ clients).
         let (clip_bridge, clip_rx) = clipboard::ClipboardBridge::start();
@@ -901,6 +992,8 @@ async fn main() -> Result<()> {
         let input: Arc<dyn InputSink> = if args.view_only {
             Arc::new(NullInput)
         } else {
+            #[cfg(target_os = "macos")]
+            macos::warn_if_input_blocked();
             Arc::new(input::EnigoInput::spawn(clip_bridge.clone(), mon_pos.clone()))
         };
 
@@ -926,15 +1019,14 @@ async fn main() -> Result<()> {
             encoding,
         );
 
-        // Optional H.264/WebCodecs stream (clone the surface before VNC takes it).
-        #[cfg(feature = "video")]
-        if !args.no_video {
-            let vaddr = args.video_listen.clone();
-            match video::start_video(surface.clone(), &vaddr, args.video_fps).await {
-                Ok(()) => info!("H.264 video stream: ws://{} @ {} fps", vaddr, args.video_fps),
-                Err(e) => error!("video stream disabled: {:#}", e),
-            }
+        // Software H.264 (OpenH264) reads the Surface. macOS doesn't need this:
+        // its capture thread already feeds the hardware encoder.
+        #[cfg(all(feature = "video", not(target_os = "macos")))]
+        if let Some(sink) = video_sink.clone() {
+            video_sw::spawn(surface.clone(), sink, args.video_fps);
         }
+        #[cfg(not(any(feature = "video", target_os = "macos")))]
+        let _ = video_sink;
 
         let opts = ServeOpts {
             raw: args.raw,

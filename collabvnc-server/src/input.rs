@@ -72,16 +72,28 @@ fn input_thread(rx: std::sync::mpsc::Receiver<Cmd>, mon_pos: Arc<MonitorPos>) {
                 // whole virtual desktop.
                 let ox = mon_pos.x.load(Ordering::Relaxed);
                 let oy = mon_pos.y.load(Ordering::Relaxed);
-                let unified = mon_pos.unified.load(Ordering::Relaxed);
                 let tx = ox + x as i32;
                 let ty = oy + y as i32;
-                // Primary single display (origin 0,0, not unified) → enigo's
-                // primary-relative move. Everything else (offset monitors or the
-                // whole virtual desktop) → absolute virtual-desktop injection.
-                if ox == 0 && oy == 0 && !unified {
-                    let _ = enigo.move_mouse(tx, ty, Coordinate::Abs);
-                } else {
-                    move_mouse_virtual(tx, ty);
+                // macOS: enigo's absolute move posts a CGEvent at a point in the
+                // global display space, which already spans every display —
+                // negative coordinates included — so it's right for all of them.
+                // (The virtual-desktop path below is Windows-only; elsewhere it
+                // was a no-op, which left the mouse frozen on any non-primary
+                // display and in entire-desktop mode.)
+                #[cfg(target_os = "macos")]
+                let _ = enigo.move_mouse(tx, ty, Coordinate::Abs);
+                // Windows: primary single display (origin 0,0, not unified) →
+                // enigo's primary-relative move. Everything else (offset monitors
+                // or the whole virtual desktop) → absolute virtual-desktop
+                // injection.
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let unified = mon_pos.unified.load(Ordering::Relaxed);
+                    if ox == 0 && oy == 0 && !unified {
+                        let _ = enigo.move_mouse(tx, ty, Coordinate::Abs);
+                    } else {
+                        move_mouse_virtual(tx, ty);
+                    }
                 }
 
                 // If a button is being newly pressed, let the move settle first
@@ -194,7 +206,7 @@ fn move_mouse_virtual(x: i32, y: i32) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn move_mouse_virtual(_x: i32, _y: i32) {}
 
 /// Generate a software Secure Attention Sequence (the real Ctrl+Alt+Del) on the
@@ -246,6 +258,9 @@ fn map_keysym(keysym: u32) -> Option<Key> {
         0xff0d | 0xff8d => Key::Return, // Return / KP_Enter
         0xff1b => Key::Escape,
         0xffff => Key::Delete,
+        // Macs have no Insert key, so enigo doesn't define one there; an Insert
+        // from a client falls through to "unmapped" on a macOS host.
+        #[cfg(not(target_os = "macos"))]
         0xff63 => Key::Insert,
         0xff50 => Key::Home,
         0xff57 => Key::End,

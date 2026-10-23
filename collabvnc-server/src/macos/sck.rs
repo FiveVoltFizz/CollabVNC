@@ -1,0 +1,555 @@
+//! ScreenCaptureKit capture, feeding the hardware encoder and the CPU surface.
+//!
+//! Each captured display is a ScreenCaptureKit stream delivering BGRA,
+//! IOSurface-backed pixel buffers on a dispatch queue. A pump thread takes
+//! them and, per frame:
+//!
+//!   1. entire-desktop mode with several displays: composites them into one
+//!      frame with Metal (`composite`);
+//!   2. if anyone is watching video, hands the frame to VideoToolbox
+//!      (`encode`) — GPU surface in, H.264 out, no readback;
+//!   3. hands it to a separate thread that updates the shared `Surface` the
+//!      VNC and browser-tile paths diff and compress, by locking the same buffer
+//!      for reading. On Apple silicon that's unified memory, not a copy. It has
+//!      its own thread because that per-pixel diff costs 15–30 ms on a large
+//!      composite, and in line with the encode it would cap the hardware video
+//!      at the CPU's pace.
+//!
+//! ScreenCaptureKit only delivers a frame when something changed, so a static
+//! screen costs nothing. The flip side is that a viewer joining a static
+//! screen would wait forever for a keyframe; the pump re-encodes the last
+//! frame as a keyframe when one is asked for and nothing new arrives.
+//!
+//! Needs macOS 12.3 (ScreenCaptureKit) and the Screen Recording permission.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use block2::RcBlock;
+use collabvnc_vnc::Surface;
+use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
+use objc2_core_media::{CMSampleBuffer, CMTime};
+use objc2_core_video::{
+    kCVPixelFormatType_32BGRA, CVPixelBuffer, CVPixelBufferGetBaseAddress,
+    CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+};
+use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSString};
+use objc2_screen_capture_kit::{
+    SCContentFilter, SCDisplay, SCFrameStatus, SCShareableContent, SCStream,
+    SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfoStatus, SCStreamOutput,
+    SCStreamOutputType,
+};
+use tokio::sync::watch;
+use tracing::{error, info, warn};
+
+use super::composite::{Compositor, Placed};
+use super::display::{self, Disp, UNIFIED};
+use super::encode::HwEncoder;
+use crate::video::VideoSink;
+
+/// How long the pump waits for a frame before checking for a monitor switch
+/// or a pending keyframe request on a static screen.
+const IDLE_TICK: Duration = Duration::from_millis(100);
+
+/// Retained frames handed from ScreenCaptureKit's queue to the pump thread.
+struct Frame {
+    display: usize,
+    buffer: CFRetained<CVPixelBuffer>,
+}
+
+// SAFETY: a CVPixelBuffer is a thread-safe, reference-counted CoreVideo object;
+// moving the reference between threads is what ScreenCaptureKit itself does.
+unsafe impl Send for Frame {}
+
+enum Event {
+    Frame(Frame),
+    Stopped(String),
+}
+
+/// What a stream output object needs: which display it is and where to send.
+struct OutputIvars {
+    display: usize,
+    tx: Sender<Event>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and this class does
+    // not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[name = "CollabVNCStreamOutput"]
+    #[ivars = OutputIvars]
+    struct StreamOutput;
+
+    unsafe impl NSObjectProtocol for StreamOutput {}
+
+    unsafe impl SCStreamOutput for StreamOutput {
+        #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
+        fn did_output(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
+            if kind != SCStreamOutputType::Screen {
+                return;
+            }
+            // SAFETY: the sample buffer is valid for the duration of the call.
+            if let Some(buffer) = unsafe { complete_frame(sample) } {
+                let ivars = self.ivars();
+                let _ = ivars.tx.send(Event::Frame(Frame { display: ivars.display, buffer }));
+            }
+        }
+    }
+
+    unsafe impl SCStreamDelegate for StreamOutput {
+        #[unsafe(method(stream:didStopWithError:))]
+        fn did_stop(&self, _stream: &SCStream, error: &NSError) {
+            let why = error.localizedDescription().to_string();
+            let _ = self.ivars().tx.send(Event::Stopped(why));
+        }
+    }
+);
+
+impl StreamOutput {
+    fn new(display: usize, tx: Sender<Event>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OutputIvars { display, tx });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The frame's pixel buffer, if this sample carries new content. ScreenCapture-
+/// Kit also emits status-only samples (idle, blank, suspended…) with no image.
+unsafe fn complete_frame(sample: &CMSampleBuffer) -> Option<CFRetained<CVPixelBuffer>> {
+    let array = unsafe { sample.sample_attachments_array(false) }?;
+    if array.count() < 1 {
+        return None;
+    }
+    let first = unsafe { array.value_at_index(0) } as *const CFDictionary;
+    if first.is_null() {
+        return None;
+    }
+    // SAFETY: sample attachments are CFString-keyed dictionaries.
+    let info: &CFDictionary<CFString, CFType> = unsafe { (*first).cast_unchecked() };
+    // The status key is an NSString, toll-free bridged with CFString.
+    let key: &CFString = unsafe { &*(SCStreamFrameInfoStatus as *const NSString).cast::<CFString>() };
+    let status = info.get(key)?.downcast_ref::<CFNumber>()?.as_i64()?;
+    if status != SCFrameStatus::Complete.0 as i64 {
+        return None;
+    }
+    unsafe { sample.image_buffer() }
+}
+
+/// Holder for values moved out of a completion handler. The values are only
+/// touched again on the thread that receives them.
+struct SendBox<T>(T);
+// SAFETY: see above; the objects inside are thread-safe Objective-C objects.
+unsafe impl<T> Send for SendBox<T> {}
+
+/// The displays ScreenCaptureKit is willing to capture. Fails — with
+/// ScreenCaptureKit's own message — when Screen Recording isn't granted.
+fn shareable_displays() -> Result<Vec<Retained<SCDisplay>>, String> {
+    let (tx, rx) = mpsc::channel();
+    let handler = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
+        // SAFETY: the pointers are valid (or null) for the duration of the call.
+        let result = match unsafe { content.as_ref() } {
+            Some(c) => Ok(unsafe { c.displays() }.to_vec()),
+            None => Err(unsafe { error.as_ref() }
+                .map(|e| e.localizedDescription().to_string())
+                .unwrap_or_else(|| "unknown error".into())),
+        };
+        let _ = tx.send(SendBox(result));
+    });
+    // SAFETY: the handler is retained by ScreenCaptureKit until it has run.
+    unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&handler) };
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(SendBox(r)) => r,
+        Err(_) => Err("ScreenCaptureKit didn't answer".into()),
+    }
+}
+
+/// Run an Objective-C call that reports completion through a handler, and
+/// wait for it. `None` is success; `Some` is the error message.
+fn wait_completion(start: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    let handler = RcBlock::new(move |error: *mut NSError| {
+        // SAFETY: valid or null for the duration of the call.
+        let err = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
+        let _ = tx.send(err);
+    });
+    start(&handler);
+    rx.recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| Some("timed out waiting for ScreenCaptureKit".into()))
+}
+
+/// One running display stream. Stops capture when dropped.
+struct Capture {
+    stream: Retained<SCStream>,
+    _output: Retained<StreamOutput>,
+    _queue: DispatchRetained<DispatchQueue>,
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let stream = &self.stream;
+        // SAFETY: the stream is live; stopping an already-stopped stream is
+        // reported through the handler, not undefined.
+        if let Some(e) = wait_completion(|h| unsafe { stream.stopCaptureWithCompletionHandler(Some(h)) }) {
+            warn!("stopping a capture stream: {}", e);
+        }
+    }
+}
+
+/// Start capturing `display` at `width`×`height` points, sending frames tagged
+/// with `index` to `tx`.
+fn start_stream(
+    display: &SCDisplay,
+    index: usize,
+    width: u32,
+    height: u32,
+    fps: u32,
+    tx: Sender<Event>,
+) -> Result<Capture, String> {
+    unsafe {
+        let filter = SCContentFilter::initWithDisplay_excludingWindows(
+            SCContentFilter::alloc(),
+            display,
+            &NSArray::new(),
+        );
+        let config = SCStreamConfiguration::new();
+        // Point-sized output: ScreenCaptureKit scales from the native pixels on
+        // the GPU, and the result maps 1:1 onto injected input (see display.rs).
+        config.setWidth(width as usize);
+        config.setHeight(height as usize);
+        config.setPixelFormat(kCVPixelFormatType_32BGRA);
+        config.setMinimumFrameInterval(CMTime::new(1, fps.max(1) as i32));
+        // A few buffers of slack so a slow consumer drops frames instead of
+        // stalling the capture.
+        config.setQueueDepth(5);
+        // The clients draw their own cursor; Windows capture omits it too.
+        config.setShowsCursor(false);
+
+        let output = StreamOutput::new(index, tx);
+        let stream = SCStream::initWithFilter_configuration_delegate(
+            SCStream::alloc(),
+            &filter,
+            &config,
+            Some(ProtocolObject::from_ref(&*output)),
+        );
+        let queue = DispatchQueue::new("com.collabvnc.capture", DispatchQueueAttr::SERIAL);
+        stream
+            .addStreamOutput_type_sampleHandlerQueue_error(
+                ProtocolObject::from_ref(&*output),
+                SCStreamOutputType::Screen,
+                Some(&queue),
+            )
+            .map_err(|e| e.localizedDescription().to_string())?;
+        if let Some(e) = wait_completion(|h| stream.startCaptureWithCompletionHandler(Some(h))) {
+            return Err(e);
+        }
+        Ok(Capture { stream, _output: output, _queue: queue })
+    }
+}
+
+/// Spawn the capture thread. Captures one display, or every display composited
+/// as the entire virtual desktop (`UNIFIED`); switching `monitor` at runtime
+/// rebuilds the capture set and the surface follows the new size.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_capture(
+    surface: Arc<Mutex<Surface>>,
+    frame_tx: watch::Sender<u64>,
+    fps: u32,
+    monitor: Arc<AtomicUsize>,
+    mon_pos: Arc<crate::MonitorPos>,
+    video: Option<VideoSink>,
+    video_kbps: u32,
+) {
+    let spawned = std::thread::Builder::new().name("sck-capture".into()).spawn(move || {
+        // Ask up front, so a denied permission is explained in the log instead
+        // of showing up as a capture that silently never starts.
+        if !CGPreflightScreenCaptureAccess() {
+            warn!(
+                "Screen Recording is not granted to this app. macOS will ask now; allow it in \
+                 System Settings → Privacy & Security → Screen Recording, then restart the server."
+            );
+            CGRequestScreenCaptureAccess();
+        }
+        let mut pump = Pump {
+            feed: SurfaceFeed::spawn(surface, frame_tx),
+            fps,
+            mon_pos,
+            video,
+            video_kbps,
+            encoder: None,
+            encoder_failed: None,
+            last: None,
+        };
+        let mut backoff = Duration::from_millis(500);
+        loop {
+            let target = monitor.load(Ordering::Relaxed);
+            match pump.run(target, &monitor) {
+                End::TargetChanged => backoff = Duration::from_millis(500),
+                End::Failed(why) => {
+                    error!("screen capture: {}", why);
+                    std::thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_secs(10));
+                }
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        error!("could not start the capture thread: {}", e);
+    }
+}
+
+enum End {
+    TargetChanged,
+    Failed(String),
+}
+
+/// Hands the newest frame to the thread that updates the CPU surface, so the
+/// VNC and tile path's per-pixel diffing never holds up the hardware video.
+/// Latest wins: a frame the thread hasn't reached yet is replaced by a newer
+/// one rather than queued, so it can't fall behind.
+struct SurfaceFeed {
+    slot: Arc<(Mutex<Option<Frame>>, Condvar)>,
+}
+
+impl SurfaceFeed {
+    fn spawn(surface: Arc<Mutex<Surface>>, frame_tx: watch::Sender<u64>) -> Self {
+        let slot = Arc::new((Mutex::new(None::<Frame>), Condvar::new()));
+        let theirs = slot.clone();
+        let spawned = std::thread::Builder::new().name("sck-surface".into()).spawn(move || loop {
+            let frame = {
+                let (lock, ready) = &*theirs;
+                let mut next = lock.lock().unwrap();
+                while next.is_none() {
+                    next = ready.wait(next).unwrap();
+                }
+                next.take().expect("checked above")
+            };
+            update_surface(&surface, &frame_tx, &frame.buffer);
+        });
+        if let Err(e) = spawned {
+            error!("could not start the surface thread: {}", e);
+        }
+        Self { slot }
+    }
+
+    fn push(&self, buffer: CFRetained<CVPixelBuffer>) {
+        let (lock, ready) = &*self.slot;
+        *lock.lock().unwrap() = Some(Frame { display: 0, buffer });
+        ready.notify_one();
+    }
+}
+
+/// Capture-thread state that survives a monitor switch.
+struct Pump {
+    feed: SurfaceFeed,
+    fps: u32,
+    mon_pos: Arc<crate::MonitorPos>,
+    video: Option<VideoSink>,
+    video_kbps: u32,
+    encoder: Option<HwEncoder>,
+    /// The size an encoder couldn't be created at, so it isn't retried on
+    /// every frame of the same size.
+    encoder_failed: Option<(u32, u32)>,
+    /// The last frame delivered, for keyframes on a static screen.
+    last: Option<CFRetained<CVPixelBuffer>>,
+}
+
+impl Pump {
+    /// Capture `target` until the target changes or capture fails.
+    fn run(&mut self, target: usize, monitor: &AtomicUsize) -> End {
+        let all = display::displays();
+        if all.is_empty() {
+            return End::Failed("no displays found".into());
+        }
+        let chosen: Vec<Disp> = if target == UNIFIED {
+            all
+        } else {
+            vec![all[target.min(all.len() - 1)]]
+        };
+        let (ox, oy, width, height) = display::bounds(&chosen);
+        // Publish where the framebuffer sits on the desktop: input adds this
+        // origin, and clients draw the desktop map from it.
+        self.mon_pos.x.store(ox, Ordering::Relaxed);
+        self.mon_pos.y.store(oy, Ordering::Relaxed);
+        self.mon_pos.w.store(width, Ordering::Relaxed);
+        self.mon_pos.h.store(height, Ordering::Relaxed);
+        self.mon_pos.unified.store(target == UNIFIED, Ordering::Relaxed);
+
+        let shareable = match shareable_displays() {
+            Ok(v) => v,
+            Err(e) => {
+                return End::Failed(format!(
+                    "ScreenCaptureKit won't list displays ({e}). macOS does this when Screen \
+                     Recording isn't granted: allow this app in System Settings → Privacy & \
+                     Security → Screen Recording, then restart the server."
+                ))
+            }
+        };
+
+        let (tx, rx) = mpsc::channel::<Event>();
+        let mut streams = Vec::with_capacity(chosen.len());
+        for (i, d) in chosen.iter().enumerate() {
+            // SAFETY: plain property read on a live object.
+            let Some(sc) = shareable.iter().find(|s| unsafe { s.displayID() } == d.id) else {
+                return End::Failed(format!("display {} isn't available to ScreenCaptureKit", d.id));
+            };
+            let (w, h) = d.capture_size();
+            match start_stream(sc, i, w, h, self.fps, tx.clone()) {
+                Ok(c) => streams.push(c),
+                Err(e) => return End::Failed(format!("couldn't start capturing display {}: {}", d.id, e)),
+            }
+        }
+        drop(tx); // the streams hold the only senders now
+
+        // Several displays → composite them on the GPU. One display, even in
+        // entire-desktop mode, needs no compositing at all.
+        let mut compositor = if chosen.len() > 1 {
+            match Compositor::new() {
+                Ok(c) => Some(c),
+                Err(e) => return End::Failed(format!("Metal compositor: {e:#}")),
+            }
+        } else {
+            None
+        };
+        info!(
+            "ScreenCaptureKit: capturing {} → {}x{} at desktop {},{}{}",
+            if target == UNIFIED { "the entire desktop".to_string() } else { format!("display {}", target) },
+            width,
+            height,
+            ox,
+            oy,
+            if compositor.is_some() { format!(" ({} displays, Metal composite)", chosen.len()) } else { String::new() }
+        );
+
+        let mut latest: Vec<Option<CFRetained<CVPixelBuffer>>> = vec![None; chosen.len()];
+        loop {
+            if monitor.load(Ordering::Relaxed) != target {
+                return End::TargetChanged;
+            }
+            match rx.recv_timeout(IDLE_TICK) {
+                Ok(first) => {
+                    // Take everything that's queued and process the newest of
+                    // each display once: no point compositing stale frames.
+                    for ev in std::iter::once(first).chain(rx.try_iter()) {
+                        match ev {
+                            Event::Frame(f) => latest[f.display] = Some(f.buffer),
+                            Event::Stopped(why) => return End::Failed(format!("capture stopped: {why}")),
+                        }
+                    }
+                    let frame = match compositor.as_mut() {
+                        None => match latest[0].take() {
+                            Some(f) => f,
+                            None => continue,
+                        },
+                        Some(comp) => {
+                            let placed: Vec<Placed<'_>> = chosen
+                                .iter()
+                                .zip(&latest)
+                                .filter_map(|(d, f)| {
+                                    f.as_deref().map(|frame| Placed {
+                                        frame,
+                                        x: (d.x - ox) as usize,
+                                        y: (d.y - oy) as usize,
+                                    })
+                                })
+                                .collect();
+                            match comp.composite(width as usize, height as usize, &placed) {
+                                Ok(f) => f,
+                                Err(e) => return End::Failed(format!("{e:#}")),
+                            }
+                        }
+                    };
+                    self.deliver(frame);
+                }
+                Err(RecvTimeoutError::Timeout) => self.idle_keyframe(),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return End::Failed("all capture streams ended".into());
+                }
+            }
+        }
+        // `streams` drops here on every return path, stopping capture.
+    }
+
+    /// One new frame: encode it if anyone is watching, and pass it on for the
+    /// surface. The encode is only a submission — VideoToolbox runs it.
+    fn deliver(&mut self, frame: CFRetained<CVPixelBuffer>) {
+        let force = self.video.as_ref().is_some_and(|v| v.has_viewers() && v.take_key_request());
+        self.encode(&frame, force);
+        self.feed.push(frame.clone());
+        self.last = Some(frame);
+    }
+
+    /// Nothing new arrived. If a viewer is waiting for a keyframe — one just
+    /// joined a static screen — re-encode the last frame as one.
+    fn idle_keyframe(&mut self) {
+        let Some(last) = self.last.clone() else { return };
+        if self.video.as_ref().is_some_and(|v| v.has_viewers() && v.take_key_request()) {
+            self.encode(&last, true);
+        }
+    }
+
+    fn encode(&mut self, frame: &CVPixelBuffer, force_key: bool) {
+        let Some(sink) = self.video.as_ref() else { return };
+        if !sink.has_viewers() {
+            return;
+        }
+        let (w, h) = (CVPixelBufferGetWidth(frame) as u32, CVPixelBufferGetHeight(frame) as u32);
+        // A new size (display switch, resolution change) needs a new session.
+        if self.encoder.as_ref().is_some_and(|e| (e.info.width, e.info.height) != (w, h)) {
+            self.encoder = None;
+        }
+        if self.encoder.is_none() && self.encoder_failed != Some((w, h)) {
+            match HwEncoder::new(w, h, self.fps, self.video_kbps, sink.clone()) {
+                Ok(e) => {
+                    self.encoder = Some(e);
+                    self.encoder_failed = None;
+                }
+                Err(e) => {
+                    error!("hardware video encoder: {e:#} — browser clients fall back to tiles");
+                    self.encoder_failed = Some((w, h));
+                }
+            }
+        }
+        if let Some(enc) = self.encoder.as_mut() {
+            if let Err(e) = enc.encode(frame, force_key) {
+                warn!("{e:#}");
+            }
+        }
+    }
+
+}
+
+/// Copy a frame into the shared surface for the VNC and tile encoders, and
+/// wake them if anything changed.
+fn update_surface(surface: &Mutex<Surface>, frame_tx: &watch::Sender<u64>, frame: &CVPixelBuffer) {
+    let (w, h) = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame));
+    if w == 0 || h == 0 || w > u16::MAX as usize || h > u16::MAX as usize {
+        return;
+    }
+    // SAFETY: the buffer is locked for reading for as long as the slice is
+    // used, and the slice covers exactly `bytes_per_row * height` bytes.
+    let changed = unsafe {
+        if CVPixelBufferLockBaseAddress(frame, CVPixelBufferLockFlags::ReadOnly) != 0 {
+            return;
+        }
+        let base = CVPixelBufferGetBaseAddress(frame) as *const u8;
+        let stride = CVPixelBufferGetBytesPerRow(frame);
+        let changed = !base.is_null() && {
+            let pixels = std::slice::from_raw_parts(base, stride * h);
+            surface.lock().unwrap().update_bgra(pixels, stride, w as u16, h as u16)
+        };
+        CVPixelBufferUnlockBaseAddress(frame, CVPixelBufferLockFlags::ReadOnly);
+        changed
+    };
+    if changed {
+        let seq = surface.lock().unwrap().seq();
+        let _ = frame_tx.send(seq);
+    }
+}

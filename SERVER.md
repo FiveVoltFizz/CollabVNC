@@ -196,10 +196,12 @@ here (no toolchain).
 
 ## Notes / known rough edges
 
-- Display geometry (`capture::layout`, and the rotation/position matching in
-  `display_geometry`) is Windows-only. Elsewhere, entire-desktop capture
-  composites every display at 0,0 (they overlap) and the desktop map degrades to
-  "the framebuffer is the whole desktop".
+- Display geometry: Windows reads it through `EnumDisplayDevicesW`, macOS
+  through CoreGraphics (`macos/display.rs`). On Linux there's none, so
+  entire-desktop capture composites every display at 0,0 (they overlap) and the
+  desktop map degrades to "the framebuffer is the whole desktop".
+- macOS has its own capture and video pipeline (`src/macos/`): ScreenCaptureKit
+  → Metal → VideoToolbox, all hardware. See MACOS.md.
 - Uppercase/symbol keys rely on the client sending the shifted keysym; complex
   layouts may need refinement in `map_keysym`.
 - Cursor shape isn't sent (the client ignores the Cursor pseudo-encoding).
