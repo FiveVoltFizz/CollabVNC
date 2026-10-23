@@ -142,6 +142,34 @@ JPEG tiles still decode through ImageIO and composite on the GPU; they're just
 more CPU-heavy than the H.264 path. The `video` feature builds OpenH264 from
 source, so it needs a C++ compiler on the server machine.
 
+### The server side is entirely software — nothing on a Mac host is accelerated
+
+Worth being explicit, because the heading above only covers the client. A Mac
+*host* does every pixel operation on the CPU:
+
+| Stage | What runs | Hardware? |
+|---|---|---|
+| Capture | `CGDisplayStream` (Quartz) hands back an IOSurface, which `scrap` immediately maps into CPU memory | GPU surface, copied out to CPU |
+| RGBA → I420 | a scalar per-pixel loop in `video.rs` | no — CPU, not even SIMD |
+| H.264 encode | OpenH264, Cisco's software encoder | **no** |
+| JPEG tiles | the `jpeg-encoder` crate | no |
+
+Note also that `CGDisplayStream` is deprecated as of macOS 14 in favour of
+ScreenCaptureKit. It still works, but it is on borrowed time.
+
+**Metal is not the relevant API for this.** On Apple platforms Metal is the GPU
+graphics and compute API — it draws and composites. Video encode and decode run
+on VideoToolbox, which drives a dedicated media engine on Apple silicon, wholly
+separate from the GPU's shader cores. So "use Metal for encode" isn't a thing to
+turn on; the work is to adopt VideoToolbox.
+
+Doing that would mean, on macOS: capture with ScreenCaptureKit, keep the frame
+as a `CVPixelBuffer` backed by its IOSurface, and hand it straight to a
+VideoToolbox `VTCompressionSession`. That skips the readback to CPU *and* the
+colour conversion entirely — the two most expensive things the server does per
+frame — instead of merely swapping one encoder for another. It is a substantial
+piece of work and has not been started.
+
 ## Running the server on macOS
 
 `collabvnc-server` compiles and runs on macOS — every Windows-only function in

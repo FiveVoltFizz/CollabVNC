@@ -3,7 +3,14 @@
 //! A dedicated thread reads the shared [`Surface`], converts RGBA → I420, and
 //! H.264-encodes it with OpenH264. Encoded Annex-B access units are broadcast
 //! to every viewer over a WebSocket; the webview decodes them with the
-//! `VideoDecoder` (WebCodecs), which is hardware-accelerated in WebView2.
+//! `VideoDecoder` (WebCodecs), which decodes in hardware on the client:
+//! Media Foundation under WebView2, VideoToolbox under WKWebView.
+//!
+//! The ENCODE side here is software on every platform — OpenH264 on the CPU,
+//! fed by a scalar RGBA→I420 conversion. On a macOS host the hardware path
+//! would be a VideoToolbox VTCompressionSession taking the capture's
+//! CVPixelBuffer directly, which would also drop the conversion; on Windows,
+//! Media Foundation's H.264 encoder MFT. Neither is implemented.
 //!
 //! Wire protocol (per WebSocket connection):
 //!   1. one TEXT frame: `{"type":"config","codec":"avc1.42E033","width":W,"height":H}`
