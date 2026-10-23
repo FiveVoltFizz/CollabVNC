@@ -1,0 +1,62 @@
+# Builds the native macOS desktop client: a universal (Apple silicon + Intel)
+# CollabVNC.app and .dmg, compiled on Apple hardware with Apple's toolchain.
+#
+# Runs on demand (Actions → "Build macOS client" → Run workflow) and on version
+# tags. Signing and notarization are optional: with no secrets configured the
+# build is ad-hoc signed, which runs fine on the machine it's installed on after
+# the one-time Gatekeeper approval described in MACOS.md.
+name: Build macOS client
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  macos:
+    runs-on: macos-latest   # Apple silicon runner
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (both Apple targets, for a universal binary)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+
+      - name: Tauri CLI (1.x, matching the tauri 1.5 crate)
+        run: cargo install tauri-cli --version "^1.5" --locked
+
+      - name: Build universal app + dmg
+        working-directory: collabvnc-tauri
+        env:
+          # Optional — set these repository secrets to produce a signed,
+          # notarized build. Leave them unset for an ad-hoc signed one.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: cargo tauri build --target universal-apple-darwin
+
+      - name: Confirm it's a real universal Mach-O binary
+        run: |
+          # Glob rather than hardcode: the bundler names the executable after the
+          # cargo binary, which isn't the same as the .app's product name.
+          BIN=$(ls target/universal-apple-darwin/release/bundle/macos/*.app/Contents/MacOS/* | head -1)
+          file "$BIN"
+          lipo -archs "$BIN" | tee /dev/stderr | grep -q "x86_64 arm64"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CollabVNC-macos-universal
+          path: |
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            target/universal-apple-darwin/release/bundle/macos/*.app
+          if-no-files-found: error

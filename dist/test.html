@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>CollabVNC D</title>
+<style>
+body { background:#111; color:#0f0; font-family:monospace; padding:20px; }
+#log { white-space:pre; }
+.ok { color:#0f0; }
+.err { color:#f00; }
+</style>
+</head>
+<body>
+<h2>CollabVNC Diagnostic</h2>
+<div id="log">Checking Tauri bridge...\n</div>
+<button id="btn">Call Rust test_pattern</button>
+<br><canvas id="c" width="400" height="300" style="border:1px solid #0f0; margin-top:10px;"></canvas>
+
+<script>
+(function(){
+var logEl = document.getElementById('log');
+function log(msg, ok) {
+    var s = document.createElement('div');
+    s.textContent = msg;
+    s.className = ok ? 'ok' : (ok === false ? 'err' : '');
+    logEl.appendChild(s);
+}
+
+// Check window globals immediately
+log('Object.keys(window).length = ' + Object.keys(window).length);
+var tauriKeys = Object.keys(window).filter(function(k){ return k.toLowerCase().indexOf('tauri') !== -1; });
+log('TAURI-like globals: [' + tauriKeys.join(', ') + ']');
+
+if (window.__TAURI__) {
+    log('✓ window.__TAURI__ EXISTS', true);
+    log('  .invoke = ' + (typeof window.__TAURI__.invoke), true);
+    log('  .event = ' + (typeof window.__TAURI__.event), true);
+    log('  .event.listen = ' + (typeof window.__TAURI__.event?.listen), true);
+
+    // Register event listener
+    window.__TAURI__.event.listen('frame-update', function(ev){ log('GOT frame-update!'); });
+    window.__TAURI__.event.listen('session-started', function(ev){ log('GOT session-started!'); });
+    log('Listeners registered', true);
+} else {
+    log('✗ window.__TAURI__ is UNDEFINED', false);
+    log('Bridge not injected. Possible causes:', false);
+    log('  1. WebView2 Runtime not installed', false);
+    log('  2. Tauri preload script failed to load', false);
+    log('  3. CSP blocking script injection', false);
+}
+
+// Button handler
+document.getElementById('btn').onclick = function() {
+    if (!window.__TAURI__ || !window.__TAURI__.invoke) {
+        log('Cannot call: invoke not available', false); return;
+    }
+    log('Calling test_pattern...');
+    window.__TAURI__.invoke('test_pattern')
+        .then(function(){ log('test_pattern OK', true); })
+        .catch(function(e){ log('test_pattern ERR: ' + JSON.stringify(e), false); });
+};
+
+// Canvas animation (pure JS, no Tauri needed)
+var ctx = document.getElementById('c').getContext('2d');
+var f = 0;
+function anim() {
+    f++;
+    ctx.fillStyle = '#001100';
+    ctx.fillRect(0,0,400,300);
+    ctx.fillStyle = '#00ff00';
+    ctx.font = '20px monospace';
+    ctx.fillText('FRAME #' + f, 20, 40);
+    requestAnimationFrame(anim);
+}
+anim();
+
+// Re-check Tauri after 2s (in case of delayed injection)
+setTimeout(function() {
+    if (window.__TAURI__) {
+        log('✓ Tauri appeared after 2s delay!', true);
+    } else {
+        log('✗ Tauri still absent after 2s', false);
+    }
+}, 2000);
+
+// Re-check after 5s
+setTimeout(function() {
+    if (window.__TAURI__) {
+        log('✓ Tauri appeared after 5s!', true);
+    } else {
+        log('✗ Tauri still absent after 5s — DEAD', false);
+    }
+}, 5000);
+
+})();
+</script>
+</body>
+</html>

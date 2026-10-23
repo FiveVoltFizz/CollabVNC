@@ -1,0 +1,2006 @@
+// CollabVNC browser client — connects over WebSocket, decodes tile batches with
+// createImageBitmap / DecompressionStream, composites to a canvas, and forwards
+// mouse/keyboard input. No install required.
+'use strict';
+
+const canvas = document.getElementById('screen');
+// Opaque: a remote framebuffer has no transparency, and telling the canvas so
+// lets the compositor treat it as an opaque layer — no per-pixel blending
+// against what's behind it on every composite (Core Animation / Metal on macOS,
+// DirectComposition on Windows).
+const ctx = canvas.getContext('2d', { alpha: false });
+const statusEl = document.getElementById('status');
+const statusText = document.getElementById('statusText');
+const dot = document.getElementById('dot');
+
+// Tile kinds — must match the server (vnc_protocol::TILE_*).
+const FILL = 0, JPEG = 1, ZLIB_RGB = 2, RAW_RGBA = 3, DESKTOP = 4, RGB24 = 5, COPYRECT = 6;
+
+let ws = null;
+let connected = false;
+let hideTimer = null;
+
+function setStatus(text, on) {
+  statusText.textContent = text;
+  dot.classList.toggle('on', !!on);
+  statusEl.classList.remove('hide');
+  clearTimeout(hideTimer);
+  if (on) hideTimer = setTimeout(() => statusEl.classList.add('hide'), 1500);
+}
+
+function connect() {
+  const url = 'ws://' + location.hostname + ':' + window.WS_PORT;
+  setStatus('Connecting…', false);
+  ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    connected = true;
+    setStatus('Connected', true);
+    canvas.focus();
+    // Fresh socket, clean slate: releases any modifier a dropped connection
+    // left held down on the host.
+    releaseMods();
+  };
+  ws.onclose = () => {
+    connected = false;
+    setStatus('Disconnected — retrying…', false);
+    setTimeout(connect, 1500);
+  };
+  ws.onerror = () => setStatus('Connection error', false);
+
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === 'string') {
+      let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+      if (m.t === 'hello') {
+        canvas.width = m.w; canvas.height = m.h;
+        applyMonitors(m);
+        applyScale();
+      }
+      else if (m.t === 'mons') applyMonitors(m); // capture target moved/resized
+      else if (m.t === 'clip' && m.text != null && navigator.clipboard) {
+        // Remote clipboard → local (best-effort; may need focus/permission).
+        navigator.clipboard.writeText(m.text).catch(() => {});
+      }
+      return;
+    }
+    handleTileBatch(ev.data);
+  };
+}
+
+// ---------- Pixel decode ----------
+
+async function inflateDeflate(u8) {
+  const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function rgb24ToImageData(rgb, w, h) {
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0, j = 0; i < w * h; i++, j += 4) {
+    out[j] = rgb[i * 3]; out[j + 1] = rgb[i * 3 + 1]; out[j + 2] = rgb[i * 3 + 2]; out[j + 3] = 255;
+  }
+  return new ImageData(out, w, h);
+}
+
+async function handleTileBatch(buf) {
+  if (buf.byteLength < 4) return;
+  const dv = new DataView(buf);
+  let off = 0;
+  const count = dv.getUint32(off, true); off += 4;
+
+  const ops = [];
+  for (let i = 0; i < count; i++) {
+    if (off + 13 > buf.byteLength) break;
+    const kind = dv.getUint8(off); off += 1;
+    const x = dv.getUint16(off, true); off += 2;
+    const y = dv.getUint16(off, true); off += 2;
+    const w = dv.getUint16(off, true); off += 2;
+    const h = dv.getUint16(off, true); off += 2;
+    const len = dv.getUint32(off, true); off += 4;
+    if (off + len > buf.byteLength) break;
+    ops.push({ kind, x, y, w, h, data: new Uint8Array(buf, off, len) });
+    off += len;
+  }
+
+  await Promise.all(ops.map(async (op) => {
+    try {
+      if (op.kind === JPEG) op.bmp = await createImageBitmap(new Blob([op.data], { type: 'image/jpeg' }));
+      else if (op.kind === ZLIB_RGB) op.img = rgb24ToImageData(await inflateDeflate(op.data), op.w, op.h);
+      else if (op.kind === RGB24) op.img = rgb24ToImageData(op.data, op.w, op.h);
+      else if (op.kind === RAW_RGBA) op.img = new ImageData(new Uint8ClampedArray(op.data.slice().buffer), op.w, op.h);
+    } catch (e) { op.err = true; }
+  }));
+
+  for (const op of ops) {
+    if (op.err) continue;
+    switch (op.kind) {
+      case FILL:
+        ctx.fillStyle = 'rgb(' + op.data[0] + ',' + op.data[1] + ',' + op.data[2] + ')';
+        ctx.fillRect(op.x, op.y, op.w, op.h);
+        break;
+      case JPEG: if (op.bmp) ctx.drawImage(op.bmp, op.x, op.y); break;
+      case ZLIB_RGB: case RGB24: case RAW_RGBA: if (op.img) ctx.putImageData(op.img, op.x, op.y); break;
+      case COPYRECT: {
+        const sx = (op.data[0] << 8) | op.data[1], sy = (op.data[2] << 8) | op.data[3];
+        ctx.drawImage(canvas, sx, sy, op.w, op.h, op.x, op.y, op.w, op.h);
+        break;
+      }
+      case DESKTOP:
+        if (canvas.width !== op.w || canvas.height !== op.h) {
+          canvas.width = op.w; canvas.height = op.h;
+          applyScale(); // re-apply zoom/fit to the new resolution (e.g. monitor switch)
+        }
+        break;
+    }
+  }
+}
+
+// ---------- Input ----------
+
+function send(obj) { if (connected && ws) ws.send(JSON.stringify(obj)); }
+
+const cursorEl = document.getElementById('cursor');
+
+function coords(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  const x = Math.max(0, Math.min(canvas.width - 1, Math.round((clientX - r.left) / r.width * canvas.width)));
+  const y = Math.max(0, Math.min(canvas.height - 1, Math.round((clientY - r.top) / r.height * canvas.height)));
+  return { x, y };
+}
+function fbCoords(e) { return coords(e.clientX, e.clientY); }
+
+function moveCursor(clientX, clientY) {
+  if (noteMode || drawMode || panView) { cursorEl.classList.add('hidden'); return; }
+  cursorEl.classList.remove('hidden');
+  cursorEl.style.transform = 'translate(' + (clientX - 4) + 'px,' + (clientY - 2) + 'px)';
+}
+
+let buttons = 0;
+let lastMove = 0;
+let panView = false;       // Pan mode: drag moves the view instead of the remote
+let mousePanning = false;
+
+canvas.addEventListener('mousedown', (e) => {
+  canvas.focus();
+  if (panView) { mousePanning = true; beginPan(e.clientX, e.clientY); e.preventDefault(); return; }
+  if (noteMode) { placeNote(e); return; }   // collab: drop a sticky note
+  if (drawMode) return;                      // collab: drawing handled on the overlay
+  buttons |= (1 << e.button);
+  const p = fbCoords(e); send({ t: 'ptr', buttons, x: p.x, y: p.y });
+  e.preventDefault();
+});
+canvas.addEventListener('mouseup', (e) => {
+  if (panView) { mousePanning = false; return; }
+  if (noteMode || drawMode) return;
+  buttons &= ~(1 << e.button);
+  const p = fbCoords(e); send({ t: 'ptr', buttons, x: p.x, y: p.y });
+});
+canvas.addEventListener('mousemove', (e) => {
+  if (panView) { if (mousePanning) movePan(e.clientX, e.clientY); return; }
+  moveCursor(e.clientX, e.clientY);
+  if (noteMode || drawMode) return;
+  const now = performance.now();
+  if (now - lastMove < 12) return;
+  lastMove = now;
+  const p = fbCoords(e); send({ t: 'ptr', buttons, x: p.x, y: p.y });
+});
+canvas.addEventListener('mouseenter', () => { if (!noteMode && !drawMode) cursorEl.classList.remove('hidden'); });
+canvas.addEventListener('mouseleave', () => cursorEl.classList.add('hidden'));
+// A wheel event's delta in pixels, whatever unit it arrived in.
+function wheelPx(e) {
+  return e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+}
+// Multiplicative zoom from a wheel delta: one 100px mouse notch ≈ ×1.25, and a
+// trackpad pinch's small deltas compound smoothly.
+function wheelZoomFactor(dy) { return Math.exp(-dy * 0.0022); }
+const WHEEL_NOTCH_MIN = 40;      // deltas this big are a wheel notch, not a glide
+const WHEEL_TRACKPAD_STEP = 80;  // trackpad pixels per host scroll step
+let wheelAcc = 0;
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (noteMode || drawMode) return;
+  const dy = wheelPx(e);
+  // Ctrl + wheel zooms the view about the cursor — and a trackpad pinch arrives
+  // as exactly that, since browsers report pinch as a ctrlKey wheel. Without
+  // this, pinching on a Mac trackpad sent scroll clicks to the host.
+  if (e.ctrlKey) {
+    const next = (fitMode ? currentScale() : zoom) * wheelZoomFactor(dy);
+    // Zooming out past the fitted view lands back on it, not below it.
+    if (next <= fitScaleOf() * 1.001) { fitMode = true; applyScale(); return; }
+    zoomAtPoint(next, e.clientX, e.clientY);
+    return;
+  }
+  const p = fbCoords(e);
+  const step = (bit) => {
+    send({ t: 'ptr', buttons: buttons | bit, x: p.x, y: p.y });
+    send({ t: 'ptr', buttons, x: p.x, y: p.y });
+  };
+  // A mouse wheel notch is one host scroll step, exactly as before.
+  if (Math.abs(dy) >= WHEEL_NOTCH_MIN) { wheelAcc = 0; step(dy < 0 ? 8 : 16); return; }
+  // A trackpad sends dozens of small deltas per swipe; forwarding each as a
+  // whole scroll step made remote scrolling race off the page. Accumulate.
+  wheelAcc += dy;
+  while (Math.abs(wheelAcc) >= WHEEL_TRACKPAD_STEP) {
+    step(wheelAcc < 0 ? 8 : 16);
+    wheelAcc -= Math.sign(wheelAcc) * WHEEL_TRACKPAD_STEP;
+  }
+}, { passive: false });
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ---------- Touch input (tablets / phones): one finger = left-drag ----------
+// Touch:
+//   • two fingers          → pan the (zoomed) view, always
+//   • one finger, pan mode → pan the view
+//   • one finger, normal   → move/drag the remote (left button held)
+const stage = document.getElementById('stage');
+let touchMode = null;       // 'drag' | 'pan' | 'gesture'
+let panSX = 0, panSY = 0, panScrollX = 0, panScrollY = 0;
+let prevMidX = 0, prevMidY = 0, pinchDist = 0;
+
+function touchPoint(e) {
+  const t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]);
+  return t ? { p: coords(t.clientX, t.clientY), clientX: t.clientX, clientY: t.clientY } : null;
+}
+function touchMid(e) {
+  if (e.touches.length >= 2) {
+    return { x: (e.touches[0].clientX + e.touches[1].clientX) / 2,
+             y: (e.touches[0].clientY + e.touches[1].clientY) / 2 };
+  }
+  const t = e.touches[0] || e.changedTouches[0];
+  return { x: t.clientX, y: t.clientY };
+}
+function fingerDist(e) {
+  if (e.touches.length < 2) return 0;
+  return Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+                    e.touches[0].clientY - e.touches[1].clientY);
+}
+function beginPan(x, y) { panSX = x; panSY = y; panScrollX = stage.scrollLeft; panScrollY = stage.scrollTop; }
+function movePan(x, y) { stage.scrollLeft = panScrollX - (x - panSX); stage.scrollTop = panScrollY - (y - panSY); }
+
+// ---------- Trackpad (mouse) mode ----------
+// Touch acts like a laptop trackpad: a one-finger drag moves a visible cursor
+// (relative), a tap = left click, press-and-hold = right click. The default
+// ("touch") mode is direct manipulation (one finger = left-drag at the point).
+let trackpadMode = false;
+let tpX = 0, tpY = 0;                         // virtual cursor, framebuffer coords
+let tpLastX = 0, tpLastY = 0, tpStartX = 0, tpStartY = 0;
+let tpMoved = false, tpHoldFired = false, tpHoldTimer = null;
+let tpLastTapUp = 0, tpLastTapX = 0, tpLastTapY = 0; // for tap-then-hold drag
+const TP_TAP_SLOP = 7, TP_HOLD_MS = 500, TP_EDGE = 46, TP_DBL_MS = 330;
+function tpSendPtr() { send({ t: 'ptr', buttons, x: Math.round(tpX), y: Math.round(tpY) }); }
+
+function fbToClient(fx, fy) {
+  const r = canvas.getBoundingClientRect();
+  return { x: r.left + (fx / (canvas.width || 1)) * r.width,
+           y: r.top + (fy / (canvas.height || 1)) * r.height };
+}
+function tpClampCursor() {
+  tpX = Math.max(0, Math.min(canvas.width - 1, tpX));
+  tpY = Math.max(0, Math.min(canvas.height - 1, tpY));
+}
+// Place the on-screen cursor; if it nears a stage edge (while zoomed in),
+// scroll the view so it follows the cursor.
+function tpUpdateCursor() {
+  let c = fbToClient(tpX, tpY);
+  const r = stage.getBoundingClientRect();
+  let dx = 0, dy = 0;
+  if (c.x > r.right - TP_EDGE) dx = c.x - (r.right - TP_EDGE);
+  else if (c.x < r.left + TP_EDGE) dx = c.x - (r.left + TP_EDGE);
+  if (c.y > r.bottom - TP_EDGE) dy = c.y - (r.bottom - TP_EDGE);
+  else if (c.y < r.top + TP_EDGE) dy = c.y - (r.top + TP_EDGE);
+  if (dx || dy) { stage.scrollLeft += dx; stage.scrollTop += dy; c = fbToClient(tpX, tpY); }
+  cursorEl.classList.remove('hidden');
+  cursorEl.style.transform = 'translate(' + (c.x - 4) + 'px,' + (c.y - 2) + 'px)';
+}
+function tpClickButtons(mask) {
+  const x = Math.round(tpX), y = Math.round(tpY);
+  send({ t: 'ptr', buttons: mask, x, y });
+  send({ t: 'ptr', buttons: 0, x, y });
+}
+function tpCenterCursor() {
+  const r = stage.getBoundingClientRect();
+  const c = coords(r.left + r.width / 2, r.top + r.height / 2);
+  tpX = c.x; tpY = c.y; tpUpdateCursor();
+}
+
+canvas.addEventListener('touchstart', (e) => {
+  if (!trackpadMode) cursorEl.classList.add('hidden'); // trackpad keeps its cursor
+  if (e.touches.length >= 2) {       // two-finger pan + pinch-zoom
+    if (buttons & 1) { buttons &= ~1; tpSendPtr(); } // end any in-progress trackpad drag
+    touchMode = 'gesture';
+    const m = touchMid(e);
+    prevMidX = m.x; prevMidY = m.y;
+    pinchDist = fingerDist(e);
+    e.preventDefault();
+    return;
+  }
+  if (panView) {                     // one-finger pan (Pan mode)
+    touchMode = 'pan';
+    const m = touchMid(e);
+    beginPan(m.x, m.y);
+    e.preventDefault();
+    return;
+  }
+  const tp = touchPoint(e);
+  if (!tp) return;
+  if (noteMode) { placeNote({ clientX: tp.clientX, clientY: tp.clientY }); e.preventDefault(); return; }
+  if (drawMode) return; // the anno overlay handles drawing via pointer events
+  if (trackpadMode) {   // trackpad: relative cursor; tap = click, hold = right-click
+    tpLastX = tpStartX = tp.clientX; tpLastY = tpStartY = tp.clientY;
+    tpMoved = false; tpHoldFired = false;
+    // Second touch shortly after a tap, near the same spot → click-drag: hold the
+    // left button down now; subsequent movement drags, lift releases.
+    const now = performance.now();
+    if (now - tpLastTapUp < TP_DBL_MS &&
+        Math.hypot(tp.clientX - tpLastTapX, tp.clientY - tpLastTapY) < 40) {
+      touchMode = 'tpdrag';
+      buttons |= 1;
+      tpSendPtr();          // press left at the cursor
+      e.preventDefault();
+      return;
+    }
+    touchMode = 'tp';
+    clearTimeout(tpHoldTimer);
+    tpHoldTimer = setTimeout(() => { if (!tpMoved) { tpHoldFired = true; tpClickButtons(4); } }, TP_HOLD_MS);
+    e.preventDefault();
+    return;
+  }
+  touchMode = 'drag';
+  buttons |= 1;
+  send({ t: 'ptr', buttons, x: tp.p.x, y: tp.p.y });
+  e.preventDefault();
+}, { passive: false });
+
+canvas.addEventListener('touchmove', (e) => {
+  if (touchMode === 'gesture') {
+    e.preventDefault();
+    const m = touchMid(e);
+    // pan by the midpoint movement
+    stage.scrollLeft -= (m.x - prevMidX);
+    stage.scrollTop -= (m.y - prevMidY);
+    prevMidX = m.x; prevMidY = m.y;
+    // pinch zoom, anchored at the midpoint — only when the finger spread
+    // changes meaningfully, so panning (stable spread) doesn't jitter the zoom.
+    const d = fingerDist(e);
+    if (pinchDist > 0 && d > 0 && Math.abs(d - pinchDist) > 6) {
+      const ratio = d / pinchDist;
+      zoomAtPoint((fitMode ? currentScale() : zoom) * ratio, m.x, m.y);
+      pinchDist = d;
+    }
+    return;
+  }
+  if (touchMode === 'pan') {
+    e.preventDefault();
+    const m = touchMid(e);
+    movePan(m.x, m.y);
+    return;
+  }
+  if (touchMode === 'tp' || touchMode === 'tpdrag') {
+    e.preventDefault();
+    const t = e.touches[0]; if (!t) return;
+    const dx = t.clientX - tpLastX, dy = t.clientY - tpLastY;
+    tpLastX = t.clientX; tpLastY = t.clientY;
+    if (Math.abs(t.clientX - tpStartX) > TP_TAP_SLOP || Math.abs(t.clientY - tpStartY) > TP_TAP_SLOP) {
+      tpMoved = true; clearTimeout(tpHoldTimer);
+    }
+    const sc = currentScale() || 1;       // 1:1 with the displayed pixels
+    tpX += dx / sc; tpY += dy / sc; tpClampCursor();
+    tpUpdateCursor();
+    const now = performance.now();
+    if (now - lastMove >= 12) { lastMove = now; tpSendPtr(); } // buttons held during tpdrag
+    return;
+  }
+  if (touchMode !== 'drag') return;
+  e.preventDefault();
+  const now = performance.now();
+  if (now - lastMove < 12) return;
+  lastMove = now;
+  const tp = touchPoint(e);
+  if (tp) send({ t: 'ptr', buttons, x: tp.p.x, y: tp.p.y });
+}, { passive: false });
+
+function endTouch(e) {
+  if (touchMode === 'tp') {
+    clearTimeout(tpHoldTimer);
+    if (!tpMoved && !tpHoldFired) {
+      tpClickButtons(1); // quick tap = left click
+      // Remember this tap so an immediate follow-up touch starts a click-drag.
+      tpLastTapUp = performance.now(); tpLastTapX = tpStartX; tpLastTapY = tpStartY;
+    }
+  } else if (touchMode === 'tpdrag') {
+    buttons &= ~1;        // release the held left button at the cursor
+    tpSendPtr();
+    tpLastTapUp = 0;      // consume; don't chain into another drag
+  } else if (touchMode === 'drag') {
+    buttons &= ~1;
+    const tp = touchPoint(e);
+    if (tp) send({ t: 'ptr', buttons, x: tp.p.x, y: tp.p.y });
+  }
+  if (!e.touches || e.touches.length === 0) touchMode = null; // all fingers up
+  e.preventDefault();
+}
+canvas.addEventListener('touchend', endTouch, { passive: false });
+canvas.addEventListener('touchcancel', endTouch, { passive: false });
+
+// ---------- Platform ----------
+// macOS needs its own keyboard translation (keysymFor / onKey) and its own
+// shortcut glyphs. navigator.platform is deprecated but still the dependable
+// signal in Safari and WebKit views, where userAgentData isn't available.
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '') ||
+               /Mac OS X/.test(navigator.userAgent || '');
+// The peek chord as it's pressed on THIS keyboard. Keys that are sent to the
+// host (Ctrl+Alt+Del, the on-screen Ctrl / Alt) keep their host names.
+const PEEK_CHORD = IS_MAC ? '⌃⌥⇧' : 'Ctrl+Alt+Shift';
+
+const KEYSYMS = {
+  Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
+  Insert: 0xff63, Delete: 0xffff, Home: 0xff50, End: 0xff57,
+  PageUp: 0xff55, PageDown: 0xff56,
+  ArrowLeft: 0xff51, ArrowUp: 0xff52, ArrowRight: 0xff53, ArrowDown: 0xff54,
+  Shift: 0xffe1, Control: 0xffe3, Alt: 0xffe9, Meta: 0xffeb,
+  CapsLock: 0xffe5, ContextMenu: 0xff67,
+  F1: 0xffbe, F2: 0xffbf, F3: 0xffc0, F4: 0xffc1, F5: 0xffc2, F6: 0xffc3,
+  F7: 0xffc4, F8: 0xffc5, F9: 0xffc6, F10: 0xffc7, F11: 0xffc8, F12: 0xffc9,
+};
+// The character a key produces with no modifiers, from its physical position.
+function baseCharFromCode(code, shift) {
+  let m = /^Key([A-Z])$/.exec(code || '');
+  if (m) return shift ? m[1] : m[1].toLowerCase();
+  m = /^Digit([0-9])$/.exec(code || '');
+  return m ? m[1] : null;
+}
+function keysymFor(e) {
+  // macOS: ⌘ does on the host what Ctrl does. A Mac user reaching for copy,
+  // paste or undo presses ⌘, and the host expects Ctrl — forwarding it as Super
+  // would turn ⌘C into Win+C.
+  if (IS_MAC && e.key === 'Meta') return 0xffe3;
+  if (KEYSYMS[e.key] !== undefined) return KEYSYMS[e.key];
+  // macOS: ⌥ composes characters (⌥F types "ƒ", ⌥E is a dead key), but on the
+  // host Alt+F means "open the File menu". Send the key physically pressed.
+  if (IS_MAC && e.altKey) {
+    const c = baseCharFromCode(e.code, e.shiftKey);
+    if (c) return c.codePointAt(0);
+  }
+  if (e.key.length === 1) {
+    const cp = e.key.codePointAt(0);
+    return cp <= 0xff ? cp : 0x01000000 + cp;
+  }
+  return null;
+}
+
+// Every key the host has been told is down and not yet released.
+const hostDown = new Set();
+// macOS: keys pressed while ⌘ is held. WebKit never delivers the keyup of a key
+// released under ⌘, so without this ⌘C leaves "c" down on the host — repeating
+// until something else happens to release it.
+const underCmd = new Set();
+function releaseHostKeys(keys) {
+  for (const k of keys) { send({ t: 'key', down: false, keysym: k }); hostDown.delete(k); }
+}
+
+function onKey(e, down) {
+  const sym = keysymFor(e);
+  if (sym === null) return;
+  e.preventDefault();
+  // Releasing a modifier on the physical keyboard releases it on the host too,
+  // even if a latched on-screen modifier was the one holding it down.
+  if (!down) forgetMod(sym);
+  if (IS_MAC) {
+    if (e.key === 'Meta') {
+      // Release what WebKit will never send a keyup for BEFORE ⌘ (→ Ctrl) comes
+      // up, so the host sees c-up then Ctrl-up: a clean chord.
+      if (!down) { releaseHostKeys([...underCmd].reverse()); underCmd.clear(); }
+    } else if (e.metaKey) {
+      if (down) underCmd.add(sym); else underCmd.delete(sym);
+    }
+  }
+  if (down) hostDown.add(sym); else hostDown.delete(sym);
+  send({ t: 'key', down, keysym: sym });
+}
+
+// Leaving the window mid-chord — ⌘Tab on a Mac, Alt+Tab on Windows — sends the
+// keyups to whatever took focus, never to us. Release everything still held on
+// the host, newest first, or it stays held there.
+window.addEventListener('blur', () => {
+  if (!hostDown.size) return;
+  releaseHostKeys([...hostDown].reverse());
+  underCmd.clear();
+});
+canvas.addEventListener('keydown', (e) => onKey(e, true));
+canvas.addEventListener('keyup', (e) => onKey(e, false));
+
+// Local clipboard → remote: a paste (Ctrl+V) hands us the text without a
+// permission prompt; sync it so the forwarded Ctrl+V pastes it on the host.
+window.addEventListener('paste', (e) => {
+  const t = e.clipboardData && e.clipboardData.getData('text');
+  if (t) send({ t: 'clip', text: t });
+});
+
+connect();
+
+// =====================================================================
+// Collaboration: chat, notes, whiteboard strokes, file transfer, presence.
+// A second WebSocket at /collab is bridged by the server to the same Hub
+// the desktop clients use, so everyone shares one live session.
+// =====================================================================
+
+const $ = (id) => document.getElementById(id);
+const screenWrap = $('screenWrap');
+const annoCanvas = $('anno');
+const annoCtx = annoCanvas.getContext('2d');
+const notesLayer = $('notes');
+
+let cws = null, cReady = false;
+let userName = localStorage.getItem('collabvnc.name') || '';
+let chat = [], notesData = [], strokesData = [];
+let curStroke = null, drawing = false;
+let noteMode = false, drawMode = false;
+let drawColor = '#ff5a5a', drawWidthPx = 4;
+let unread = 0;
+
+// File transfer
+const xfers = new Map();        // transfer_id → {kind,name,total,received,done,ok,error}
+const dlBuffers = new Map();    // transfer_id → {name, chunks:[Uint8Array], received}
+let ftReqId = '';
+let ftPath = '';
+
+function uuid() {
+  if (window.crypto && crypto.randomUUID) { try { return crypto.randomUUID(); } catch (_) {} }
+  return 'xxxxxxxxxxxx4xxx'.replace(/x/g, () => ((Math.random() * 16) | 0).toString(16)) + Date.now().toString(16);
+}
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function bytesToB64(bytes) {
+  let bin = ''; const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+  return btoa(bin);
+}
+function b64ToBytes(b64) {
+  const bin = atob(b64); const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function fmtSize(n) {
+  if (!n) return ''; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v : v.toFixed(1)) + ' ' + u[i];
+}
+function toast(msg, kind) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (kind ? ' ' + kind : '');
+  t.textContent = msg;
+  $('toasts').appendChild(t);
+  setTimeout(() => t.remove(), 4000);
+}
+
+// ---------- Connection ----------
+
+function connectCollab() {
+  const url = 'ws://' + location.hostname + ':' + window.WS_PORT + '/collab';
+  cws = new WebSocket(url);
+  cws.onopen = () => { cReady = true; sendC({ type: 'hello', name: userName || 'Guest' }); };
+  cws.onclose = () => { cReady = false; setTimeout(connectCollab, 1500); };
+  cws.onerror = () => {};
+  cws.onmessage = (ev) => { if (typeof ev.data === 'string') handleCollab(ev.data); };
+}
+function sendC(obj) { if (cReady && cws) cws.send(JSON.stringify(obj)); }
+
+function handleCollab(line) {
+  let m; try { m = JSON.parse(line); } catch (_) { return; }
+  switch (m.type) {
+    case 'sync':
+      chat = m.chat || []; notesData = m.notes || []; strokesData = m.strokes || [];
+      renderChat(); renderNotes(); renderStrokes(); renderPresence(m.users || []);
+      break;
+    case 'chat':
+      if (!chat.some((c) => c.id === m.msg.id)) {
+        chat.push(m.msg); renderChat();
+        if ($('panel').classList.contains('hidden') && m.msg.author !== userName) bumpUnread();
+      }
+      break;
+    case 'note': {
+      const i = notesData.findIndex((n) => n.id === m.note.id);
+      if (i >= 0) notesData[i] = m.note; else notesData.push(m.note);
+      renderNotes();
+      break;
+    }
+    case 'note_deleted':
+      notesData = notesData.filter((n) => n.id !== m.id); renderNotes(); break;
+    case 'stroke':
+      if (!strokesData.some((s) => s.id === m.stroke.id)) { strokesData.push(m.stroke); renderStrokes(); }
+      break;
+    case 'strokes_cleared':
+      strokesData = []; renderStrokes(); break;
+    case 'presence':
+      renderPresence(m.users || []); break;
+    case 'file_list_resp':
+      if (m.req_id === ftReqId) renderFtList(m.path, m.entries || [], m.error);
+      break;
+    case 'file_info':
+      dlBuffers.set(m.transfer_id, { name: m.name, chunks: [], received: 0 });
+      setXfer(m.transfer_id, { kind: 'download', name: m.name, total: m.size, received: 0, done: false, ok: false });
+      break;
+    case 'file_chunk': {
+      const b = dlBuffers.get(m.transfer_id); if (!b) break;
+      const bytes = b64ToBytes(m.data); b.chunks.push(bytes); b.received += bytes.length;
+      setXfer(m.transfer_id, { received: b.received });
+      break;
+    }
+    case 'file_complete':
+      finishTransfer(m.transfer_id, m.ok, m.error);
+      break;
+  }
+}
+
+// ---------- Presence ----------
+
+function renderPresence(users) {
+  $('presenceList').innerHTML = users.map((u) => '<span class="chip">' + esc(u) + '</span>').join(' ');
+}
+
+// ---------- Chat ----------
+
+function renderChat() {
+  const el = $('chatList');
+  el.innerHTML = chat.map((c) =>
+    '<div class="msg' + (c.author === userName ? ' mine' : '') + '">' +
+    '<div class="who">' + esc(c.author) + '</div>' +
+    '<div class="body">' + esc(c.text) + '</div></div>'
+  ).join('');
+  el.scrollTop = el.scrollHeight;
+}
+function submitChat(e) {
+  e.preventDefault();
+  const text = $('chatText').value.trim();
+  if (!text) return;
+  const msg = { id: uuid(), author: userName || 'Guest', text, ts: 0 };
+  chat.push(msg); renderChat();
+  sendC({ type: 'chat', msg });
+  $('chatText').value = '';
+}
+
+// ---------- Notes ----------
+
+const NOTE_COLORS = ['#ffd23f', '#ff5a5a', '#3ddc97', '#6d8bff', '#f0a6ff'];
+
+function placeNote(e) {
+  const p = fbCoords(e);
+  setNoteMode(false);
+  const note = {
+    id: uuid(), x: p.x, y: p.y,
+    color: NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)],
+    text: '', author: userName || 'Guest', created_at: 0, updated_at: 0,
+  };
+  notesData.push(note); renderNotes();
+  sendC({ type: 'note_save', note });
+  // focus the new note's editor
+  setTimeout(() => {
+    const ta = document.querySelector('.note-card[data-id="' + note.id + '"] textarea');
+    if (ta) ta.focus();
+  }, 0);
+}
+
+function renderNotes() {
+  // overlay pins
+  notesLayer.innerHTML = '';
+  const fbW = canvas.width || 1, fbH = canvas.height || 1;
+  for (const n of notesData) {
+    const pin = document.createElement('div');
+    pin.className = 'note-pin';
+    pin.style.left = (n.x / fbW * 100) + '%';
+    pin.style.top = (n.y / fbH * 100) + '%';
+    pin.style.borderLeftColor = n.color || '#ffd23f';
+    if (n.w > 0) { pin.style.width = n.w + 'px'; pin.classList.add('sized'); }
+    if (n.h > 0) { pin.style.height = n.h + 'px'; pin.classList.add('sized'); }
+    pin.innerHTML =
+      '<div class="who">' + esc(n.author || 'note') + '</div>' +
+      '<div class="body">' + (n.text ? esc(n.text) : '<span style="opacity:.5">(empty)</span>') + '</div>';
+    const grip = document.createElement('div');
+    grip.className = 'note-resize';
+    grip.title = 'Drag to resize';
+    pin.appendChild(grip);
+    wirePinResize(pin, grip, n);
+    notesLayer.appendChild(pin);
+  }
+  // side list
+  const list = $('notesList');
+  list.innerHTML = '';
+  if (!notesData.length) { list.innerHTML = '<div class="ft-msg">No notes yet. Click “Pin a note”, then click the screen.</div>'; return; }
+  for (const n of notesData) {
+    const card = document.createElement('div');
+    card.className = 'note-card';
+    card.dataset.id = n.id;
+    card.style.borderLeftColor = n.color || '#ffd23f';
+    const ta = document.createElement('textarea');
+    ta.value = n.text || '';
+    ta.addEventListener('change', () => {
+      n.text = ta.value; n.updated_at = 0;
+      sendC({ type: 'note_save', note: n });
+    });
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.innerHTML = '<span>' + esc(n.author || '') + '</span>';
+    const del = document.createElement('button');
+    del.className = 'del'; del.textContent = 'Delete';
+    del.addEventListener('click', () => {
+      notesData = notesData.filter((x) => x.id !== n.id); renderNotes();
+      sendC({ type: 'note_delete', id: n.id });
+    });
+    meta.appendChild(del);
+    card.appendChild(ta); card.appendChild(meta);
+    list.appendChild(card);
+  }
+}
+
+// Drag the bottom-right grip to resize a pinned note (size persists for all).
+function wirePinResize(pin, grip, n) {
+  grip.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    grip.setPointerCapture(e.pointerId);
+    const sx = e.clientX, sy = e.clientY;
+    const r = pin.getBoundingClientRect();
+    const sw = r.width, sh = r.height;
+    pin.classList.add('sized');
+    const move = (ev) => {
+      n.w = Math.round(Math.max(120, sw + (ev.clientX - sx)));
+      n.h = Math.round(Math.max(70, sh + (ev.clientY - sy)));
+      pin.style.width = n.w + 'px';
+      pin.style.height = n.h + 'px';
+    };
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', up);
+      n.updated_at = 0;
+      sendC({ type: 'note_save', note: n });
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up);
+  });
+}
+
+function setNoteMode(on) {
+  noteMode = on;
+  if (on) setDrawMode(false);
+  $('noteModeBtn').classList.toggle('active', on);
+  screenWrap.classList.toggle('note', on);
+}
+
+// ---------- Whiteboard strokes ----------
+
+function normPt(e) {
+  const r = annoCanvas.getBoundingClientRect();
+  return [
+    Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+    Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+  ];
+}
+function renderStrokes() {
+  if (annoCanvas.width !== canvas.width || annoCanvas.height !== canvas.height) {
+    annoCanvas.width = canvas.width; annoCanvas.height = canvas.height;
+  }
+  const W = annoCanvas.width, H = annoCanvas.height;
+  annoCtx.clearRect(0, 0, W, H);
+  annoCtx.lineJoin = annoCtx.lineCap = 'round';
+  const draw = (s) => {
+    if (!s || !s.points || !s.points.length) return;
+    annoCtx.strokeStyle = s.color || '#ff5a5a';
+    annoCtx.lineWidth = Math.max(1, (s.width || 0.004) * W);
+    annoCtx.beginPath();
+    annoCtx.moveTo(s.points[0][0] * W, s.points[0][1] * H);
+    for (let i = 1; i < s.points.length; i++) annoCtx.lineTo(s.points[i][0] * W, s.points[i][1] * H);
+    if (s.points.length === 1) annoCtx.lineTo(s.points[0][0] * W + 0.01, s.points[0][1] * H);
+    annoCtx.stroke();
+  };
+  for (const s of strokesData) draw(s);
+  draw(curStroke);
+}
+function setDrawMode(on) {
+  drawMode = on;
+  if (on) setNoteMode(false);
+  $('drawBtn').classList.toggle('active', on);
+  $('drawTools').style.display = on ? 'flex' : 'none';
+  screenWrap.classList.toggle('draw', on);
+}
+annoCanvas.addEventListener('pointerdown', (e) => {
+  if (!drawMode) return;
+  drawing = true;
+  try { annoCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+  const r = annoCanvas.getBoundingClientRect();
+  curStroke = { color: drawColor, width: drawWidthPx / Math.max(1, r.width), points: [normPt(e)] };
+  renderStrokes(); e.preventDefault();
+});
+annoCanvas.addEventListener('pointermove', (e) => {
+  if (!drawing || !curStroke) return;
+  curStroke.points.push(normPt(e)); renderStrokes();
+});
+function finishStroke() {
+  if (!drawing) return;
+  drawing = false;
+  if (curStroke && curStroke.points.length) {
+    const stroke = { id: uuid(), color: curStroke.color, width: curStroke.width, points: curStroke.points, author: userName || 'Guest', created_at: 0 };
+    strokesData.push(stroke);
+    sendC({ type: 'stroke_add', stroke });
+  }
+  curStroke = null; renderStrokes();
+}
+annoCanvas.addEventListener('pointerup', finishStroke);
+annoCanvas.addEventListener('pointercancel', finishStroke);
+
+// ---------- File transfer ----------
+
+function setXfer(id, patch) {
+  const cur = xfers.get(id) || { kind: '', name: '', total: 0, received: 0, done: false, ok: false, error: '' };
+  xfers.set(id, Object.assign(cur, patch));
+  renderXfers();
+}
+function finishTransfer(id, ok, error) {
+  const x = xfers.get(id) || {};
+  x.done = true; x.ok = ok; x.error = error || '';
+  xfers.set(id, x);
+  if (x.kind === 'download' && ok) {
+    const b = dlBuffers.get(id);
+    if (b) {
+      const blob = new Blob(b.chunks);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = b.name || 'download';
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      toast('Downloaded ' + (b.name || ''), 'success');
+    }
+  } else if (x.kind === 'upload' && ok) {
+    toast('Uploaded ' + (x.name || ''), 'success');
+  } else if (!ok) {
+    toast('Transfer failed' + (error ? ': ' + error : ''), 'error');
+  }
+  dlBuffers.delete(id);
+  renderXfers();
+}
+function renderXfers() {
+  const wrap = $('ftXfers');
+  if (!xfers.size) { wrap.innerHTML = ''; return; }
+  wrap.innerHTML = '';
+  for (const [, x] of [...xfers].reverse()) {
+    const pct = x.total ? Math.min(100, Math.round(x.received * 100 / x.total)) : (x.done ? 100 : 0);
+    const dir = x.kind === 'upload' ? '↑' : '↓';
+    const st = x.done ? (x.ok ? 'Done' : 'Failed') : pct + '%';
+    const div = document.createElement('div');
+    div.className = 'xfer' + (x.done ? (x.ok ? ' done' : ' fail') : '');
+    div.innerHTML = '<div class="xfer-top"><span>' + dir + ' ' + esc(x.name) + '</span><span class="st">' + esc(st) + '</span></div>' +
+      '<div class="bar"><div style="width:' + pct + '%"></div></div>';
+    wrap.appendChild(div);
+  }
+}
+function ftList(path) {
+  ftReqId = uuid();
+  $('ftList').innerHTML = '<div class="ft-msg">Loading…</div>';
+  sendC({ type: 'file_list_req', req_id: ftReqId, path: path || '' });
+}
+function renderFtList(path, entries, error) {
+  ftPath = path; $('ftPath').value = path;
+  const el = $('ftList');
+  if (error) { el.innerHTML = '<div class="ft-msg err">' + esc(error) + '</div>'; return; }
+  if (!entries.length) { el.innerHTML = '<div class="ft-msg">Empty folder</div>'; return; }
+  el.innerHTML = '';
+  for (const ent of entries) {
+    const row = document.createElement('div');
+    row.className = 'ft-row' + (ent.is_dir ? ' dir' : '');
+    row.innerHTML = '<span class="ic">' + (ent.is_dir ? '📁' : '📄') + '</span>' +
+      '<span class="nm">' + esc(ent.name) + '</span>' +
+      '<span class="sz">' + (ent.is_dir ? '' : fmtSize(ent.size)) + '</span>';
+    if (ent.is_dir) row.addEventListener('click', () => ftList(ent.path));
+    else row.addEventListener('click', () => ftDownload(ent.path, ent.name));
+    el.appendChild(row);
+  }
+}
+function ftParent(p) {
+  if (!p) return '';
+  const s = p.replace(/[\/\\]+$/, '');
+  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  if (i < 0) return '';
+  if (i === 0) return s.slice(0, 1);
+  if (s[i - 1] === ':') return s.slice(0, i + 1);
+  return s.slice(0, i);
+}
+function ftDownload(path, name) {
+  const id = uuid();
+  setXfer(id, { kind: 'download', name: name || path, total: 0, received: 0, done: false, ok: false });
+  sendC({ type: 'file_get', transfer_id: id, path });
+}
+async function ftUpload(file) {
+  const id = uuid();
+  const buf = new Uint8Array(await file.arrayBuffer());
+  setXfer(id, { kind: 'upload', name: file.name, total: buf.length, received: 0, done: false, ok: false });
+  sendC({ type: 'file_send_begin', transfer_id: id, dest_path: ftPath || '', name: file.name, size: buf.length });
+  const CH = 64 * 1024;
+  for (let i = 0; i < buf.length; i += CH) {
+    const chunk = buf.subarray(i, i + CH);
+    sendC({ type: 'file_send_chunk', transfer_id: id, data: bytesToB64(chunk) });
+    setXfer(id, { received: Math.min(buf.length, i + CH) });
+  }
+  sendC({ type: 'file_send_end', transfer_id: id });
+}
+
+// ---------- Panel wiring ----------
+
+function bumpUnread() {
+  unread++;
+  for (const id of ['collabBadge', 'chatBubbleBadge']) {
+    const b = $(id); if (b) { b.textContent = unread; b.classList.add('show'); }
+  }
+}
+function clearUnread() {
+  unread = 0;
+  for (const id of ['collabBadge', 'chatBubbleBadge']) {
+    const b = $(id); if (b) b.classList.remove('show');
+  }
+}
+function togglePanel(show) {
+  const p = $('panel');
+  const open = show === undefined ? p.classList.contains('hidden') : show;
+  p.classList.toggle('hidden', !open);
+  $('vbCollab').classList.toggle('active', open);
+  const cb = $('chatBubble'); if (cb) cb.classList.toggle('active', open);
+  if (open) clearUnread();
+}
+
+$('vbCollab').addEventListener('click', () => togglePanel());
+$('panelClose').addEventListener('click', () => togglePanel(false));
+
+// Mobile chat bubble: draggable launcher (tap toggles the collab panel).
+(function () {
+  const cb = document.getElementById('chatBubble');
+  if (!cb) return;
+  const SZ = 50;
+  let x = parseFloat(localStorage.getItem('collabvnc.chatBubbleX'));
+  let y = parseFloat(localStorage.getItem('collabvnc.chatBubbleY'));
+  function clamp() {
+    if (!isFinite(x)) x = window.innerWidth - SZ - 14;
+    if (!isFinite(y)) y = window.innerHeight - SZ - 14;
+    x = Math.max(4, Math.min(window.innerWidth - SZ, x));
+    y = Math.max(4, Math.min(window.innerHeight - SZ, y));
+  }
+  function apply() { cb.style.left = x + 'px'; cb.style.top = y + 'px'; }
+  clamp(); apply();
+  let drag = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0, suppress = false;
+  cb.addEventListener('pointerdown', (e) => {
+    drag = true; moved = false; sx = e.clientX; sy = e.clientY; ox = x; oy = y;
+    try { cb.setPointerCapture(e.pointerId); } catch (_) {}
+    e.preventDefault();
+  });
+  cb.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
+    x = ox + dx; y = oy + dy; clamp(); apply(); e.preventDefault();
+  });
+  function up(e) {
+    if (!drag) return; drag = false;
+    try { cb.releasePointerCapture(e.pointerId); } catch (_) {}
+    suppress = true;
+    if (moved) {
+      localStorage.setItem('collabvnc.chatBubbleX', String(Math.round(x)));
+      localStorage.setItem('collabvnc.chatBubbleY', String(Math.round(y)));
+    } else { togglePanel(); }
+    e.preventDefault();
+  }
+  cb.addEventListener('pointerup', up);
+  cb.addEventListener('pointercancel', up);
+  cb.addEventListener('click', (e) => { if (suppress) { suppress = false; e.preventDefault(); } });
+  window.addEventListener('resize', () => { clamp(); apply(); });
+})();
+for (const tab of document.querySelectorAll('.tab')) {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    tab.classList.add('active');
+    $('paneChat').classList.toggle('hidden', tab.dataset.tab !== 'chat');
+    $('paneNotes').classList.toggle('hidden', tab.dataset.tab !== 'notes');
+    $('paneDraw').classList.toggle('hidden', tab.dataset.tab !== 'draw');
+    $('paneFiles').classList.toggle('hidden', tab.dataset.tab !== 'files');
+    // Leaving the Draw tab exits draw mode so the ink overlay stops capturing
+    // pointer events over the screen.
+    if (tab.dataset.tab !== 'draw' && drawMode) setDrawMode(false);
+    if (tab.dataset.tab === 'files' && !$('ftList').childElementCount) ftList('');
+  });
+}
+$('chatForm').addEventListener('submit', submitChat);
+$('nameInput').value = userName;
+$('nameInput').addEventListener('change', () => {
+  userName = $('nameInput').value.trim() || 'Guest';
+  localStorage.setItem('collabvnc.name', userName);
+  sendC({ type: 'hello', name: userName });
+  renderChat();
+});
+$('noteModeBtn').addEventListener('click', () => setNoteMode(!noteMode));
+$('drawBtn').addEventListener('click', () => setDrawMode(!drawMode));
+$('clearDrawBtn').addEventListener('click', () => { strokesData = []; renderStrokes(); sendC({ type: 'stroke_clear' }); });
+for (const sw of document.querySelectorAll('.swatch')) {
+  sw.addEventListener('click', () => {
+    drawColor = sw.dataset.c;
+    document.querySelectorAll('.swatch').forEach((x) => x.classList.remove('active'));
+    sw.classList.add('active');
+  });
+}
+$('drawWidth').addEventListener('input', (e) => { drawWidthPx = parseInt(e.target.value, 10) || 4; });
+$('ftUp').addEventListener('click', () => ftList(ftParent(ftPath)));
+$('ftGo').addEventListener('click', () => ftList($('ftPath').value.trim()));
+$('ftPath').addEventListener('keydown', (e) => { if (e.key === 'Enter') ftList(e.target.value.trim()); });
+$('ftFile').addEventListener('change', (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) ftUpload(f); });
+
+// ---------- View scaling (Fit / native / zoom) ----------
+
+let zoom = 1, fitMode = true;
+
+function applyScale() {
+  if (fitMode) {
+    document.body.classList.add('fit');
+    // Scale to fill the stage (up OR down), preserving aspect ratio. CSS max-*
+    // only shrinks, so a remote smaller than the display would never grow to
+    // fill — compute the fit scale and size the canvas explicitly instead.
+    const availW = stage.clientWidth, availH = stage.clientHeight;
+    if (canvas.width && canvas.height && availW && availH) {
+      const s = Math.min(availW / canvas.width, availH / canvas.height);
+      canvas.style.width = Math.max(1, Math.floor(canvas.width * s)) + 'px';
+      canvas.style.height = Math.max(1, Math.floor(canvas.height * s)) + 'px';
+    } else {
+      canvas.style.width = ''; canvas.style.height = '';
+    }
+  } else {
+    document.body.classList.remove('fit');
+    canvas.style.width = (canvas.width * zoom) + 'px';
+    canvas.style.height = (canvas.height * zoom) + 'px';
+  }
+  updateLevel();
+}
+function currentScale() { return canvas.width ? canvas.clientWidth / canvas.width : 1; }
+function updateLevel() {
+  const pct = fitMode ? Math.round(currentScale() * 100) : Math.round(zoom * 100);
+  const el = document.getElementById('vbLevel');
+  if (el) el.textContent = (isFinite(pct) ? pct : 100) + '%';
+}
+function setZoom(z) { fitMode = false; zoom = Math.max(0.1, Math.min(8, z)); applyScale(); }
+// Zoom to `z`, keeping the screen point (cx, cy) anchored under the fingers.
+function zoomAtPoint(z, cx, cy) {
+  const before = canvas.getBoundingClientRect();
+  const fx = before.width ? (cx - before.left) / before.width : 0.5;
+  const fy = before.height ? (cy - before.top) / before.height : 0.5;
+  setZoom(z);
+  const after = canvas.getBoundingClientRect();
+  stage.scrollLeft += (after.left + fx * after.width) - cx;
+  stage.scrollTop += (after.top + fy * after.height) - cy;
+}
+
+function setPanView(on) {
+  panView = on;
+  document.getElementById('vbPan').classList.toggle('active', on);
+  canvas.style.cursor = on ? 'grab' : 'none';
+  if (on) cursorEl.classList.add('hidden');
+}
+document.getElementById('vbPan').addEventListener('click', () => setPanView(!panView));
+
+// Mouse mode toggle: the icon shows the CURRENT mode — a one-finger hand for
+// native touch, a trackpad for trackpad mode.
+const TP_ICON_TOUCH = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M10 9.5V5.5a1.5 1.5 0 0 1 3 0v5"/><path d="M13 10.5v-1a1.5 1.5 0 0 1 3 0v1"/><path d="M16 10.5a1.5 1.5 0 0 1 3 0V16a4 4 0 0 1-4 4h-2.2a4 4 0 0 1-2.9-1.2l-3.3-3.4a1.5 1.5 0 0 1 2.1-2.1l1.3 1.2"/></svg>';
+const TP_ICON_TRACKPAD = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M3 15.5h18M12 15.5v4"/></svg>';
+function setMouseMode(tp) {
+  trackpadMode = tp;
+  const btn = document.getElementById('vbMouse');
+  btn.classList.toggle('active', tp);
+  btn.innerHTML = tp ? TP_ICON_TRACKPAD : TP_ICON_TOUCH;
+  btn.title = tp
+    ? 'Trackpad mode: drag = move cursor, tap = click, hold = right-click (tap to switch to touch)'
+    : 'Touch mode: direct touch (tap to switch to trackpad)';
+  if (tp) tpCenterCursor(); else cursorEl.classList.add('hidden');
+}
+document.getElementById('vbMouse').addEventListener('click', () => setMouseMode(!trackpadMode));
+setMouseMode(false); // start in touch mode (sets the icon)
+
+// Collapse / expand the control bar. Collapsed = a small round bubble that can
+// be dragged anywhere; tapping it re-opens the full bar at the top.
+const BAR_ICON_COLLAPSE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M13 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>';
+const BAR_ICON_EXPAND = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
+const BUBBLE = 46;
+const vbEl = document.getElementById('viewbar');
+const vbCollapseBtn = document.getElementById('vbCollapse');
+let barCollapsed = localStorage.getItem('collabvnc.barCollapsed') === '1';
+let bubbleX = parseFloat(localStorage.getItem('collabvnc.bubbleX'));
+let bubbleY = parseFloat(localStorage.getItem('collabvnc.bubbleY'));
+
+function clampBubble() {
+  if (!isFinite(bubbleX)) bubbleX = 12;   // collapse to the LEFT edge by default (matches the Tauri client)
+  if (!isFinite(bubbleY)) bubbleY = 14;
+  bubbleX = Math.max(4, Math.min(window.innerWidth - BUBBLE, bubbleX));
+  bubbleY = Math.max(4, Math.min(window.innerHeight - BUBBLE, bubbleY));
+}
+function applyBubblePos() { vbEl.style.left = bubbleX + 'px'; vbEl.style.top = bubbleY + 'px'; }
+
+function setBarCollapsed(c) {
+  barCollapsed = c;
+  localStorage.setItem('collabvnc.barCollapsed', c ? '1' : '0');
+  vbEl.classList.toggle('collapsed', c);
+  vbCollapseBtn.innerHTML = c ? BAR_ICON_EXPAND : BAR_ICON_COLLAPSE;
+  vbCollapseBtn.title = c ? 'Drag to move · tap to open' : 'Collapse the bar';
+  if (c) { clampBubble(); applyBubblePos(); }
+  else { vbEl.style.left = ''; vbEl.style.top = ''; } // restore top-bar CSS
+}
+
+// Drag the bubble (only meaningful when collapsed); a no-move release = tap.
+let bubDragging = false, bubMoved = false, bubSX = 0, bubSY = 0, bubOX = 0, bubOY = 0, bubSuppressClick = false;
+vbEl.addEventListener('pointerdown', (e) => {
+  if (!barCollapsed) return;            // expanded: let the buttons work normally
+  bubDragging = true; bubMoved = false;
+  bubSX = e.clientX; bubSY = e.clientY; bubOX = bubbleX; bubOY = bubbleY;
+  try { vbEl.setPointerCapture(e.pointerId); } catch (_) {}
+  e.preventDefault();
+});
+vbEl.addEventListener('pointermove', (e) => {
+  if (!bubDragging) return;
+  const dx = e.clientX - bubSX, dy = e.clientY - bubSY;
+  if (Math.abs(dx) > 5 || Math.abs(dy) > 5) bubMoved = true;
+  bubbleX = bubOX + dx; bubbleY = bubOY + dy;
+  clampBubble(); applyBubblePos();
+  e.preventDefault();
+});
+function bubbleUp(e) {
+  if (!bubDragging) return;
+  bubDragging = false;
+  try { vbEl.releasePointerCapture(e.pointerId); } catch (_) {}
+  bubSuppressClick = true; // the synthesized click must not re-toggle
+  if (bubMoved) {
+    localStorage.setItem('collabvnc.bubbleX', String(Math.round(bubbleX)));
+    localStorage.setItem('collabvnc.bubbleY', String(Math.round(bubbleY)));
+  } else {
+    setBarCollapsed(false); // tap → expand
+  }
+  e.preventDefault();
+}
+vbEl.addEventListener('pointerup', bubbleUp);
+vbEl.addEventListener('pointercancel', bubbleUp);
+
+vbCollapseBtn.addEventListener('click', () => {
+  if (bubSuppressClick) { bubSuppressClick = false; return; }
+  if (!barCollapsed) setBarCollapsed(true); // expanded → collapse to a bubble
+});
+window.addEventListener('resize', () => { if (barCollapsed) { clampBubble(); applyBubblePos(); } });
+setBarCollapsed(barCollapsed); // apply persisted state + set icon
+document.getElementById('vbFit').addEventListener('click', () => { fitMode = true; applyScale(); });
+document.getElementById('vbNative').addEventListener('click', () => setZoom(1));
+document.getElementById('vbIn').addEventListener('click', () => setZoom((fitMode ? currentScale() : zoom) + 0.25));
+document.getElementById('vbOut').addEventListener('click', () => setZoom((fitMode ? currentScale() : zoom) - 0.25));
+window.addEventListener('resize', () => { if (fitMode) applyScale(); });
+
+// ---------- Monitor selector ----------
+
+const MON_ALL = 65535; // matches the server's UNIFIED sentinel
+
+// The host's desktop geometry, from `hello` / `mons`: every display's rectangle
+// on the virtual desktop, and the rectangle the framebuffer currently covers.
+// Both are in desktop coordinates (the primary display sits at 0,0; others can
+// be negative). Empty/null when the host can't report geometry.
+let deskLayout = [];
+let deskCap = null;
+let monCount = 0, monCur = 0;
+
+function applyMonitors(m) {
+  monCount = m.mons | 0;
+  monCur = m.mon | 0;
+  deskLayout = (m.layout || []).map((a) => ({ x: a[0], y: a[1], w: a[2], h: a[3] }));
+  deskCap = m.cap ? { x: m.cap[0], y: m.cap[1], w: m.cap[2], h: m.cap[3] } : null;
+  setupMonitors(monCount, monCur);
+  if (dmOpen) drawDeskmap();
+}
+
+function setupMonitors(count, current) {
+  const sel = document.getElementById('vbMon');
+  const wrap = document.getElementById('vbMonWrap');
+  const sep = document.getElementById('vbMonSep');
+  if (!sel || !wrap) return;
+  // With only one display there are no options to show — hide the selector AND
+  // its leading separator so the bar doesn't show two adjacent dividers.
+  if (!count || count < 2) {
+    wrap.classList.add('hidden');
+    if (sep) sep.classList.add('hidden');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  if (sep) sep.classList.remove('hidden');
+  // Entire desktop first, then each individual display.
+  if (sel.options.length !== count + 1) {
+    sel.innerHTML = '';
+    const all = document.createElement('option');
+    all.value = String(MON_ALL); all.textContent = 'Entire desktop';
+    sel.appendChild(all);
+    for (let i = 0; i < count; i++) {
+      const o = document.createElement('option');
+      o.value = String(i); o.textContent = 'Display ' + (i + 1);
+      sel.appendChild(o);
+    }
+  }
+  sel.value = String(current);
+}
+document.getElementById('vbMon').addEventListener('change', (e) => {
+  send({ t: 'mon', i: parseInt(e.target.value, 10) || 0 });
+});
+
+// ---------- On-screen keyboard (touch devices) ----------
+// Focusing a hidden field summons the device's native keyboard; keystrokes are
+// captured via `beforeinput` and forwarded to the remote as RFB key events.
+const kbdInput = document.getElementById('kbdInput');
+const kbdBtn = document.getElementById('vbKbd');
+const KBD_SEED = ' ';
+
+let kbdOn = false;
+
+// Modifiers latch, so a multi-key hotkey doesn't need three hands. Shift, Ctrl
+// and Alt are each in one of three states:
+//   off    — not applied
+//   armed  — wraps the NEXT keystroke only, then clears itself
+//   locked — actually held down on the host until you turn it off, so Ctrl+C
+//            then Ctrl+V, Shift+arrow selections and Ctrl+click all work
+// Tap cycles off → armed → locked → off; press and hold jumps straight to
+// locked. One state drives both the viewbar buttons and the on-screen keyboard.
+const MOD_OFF = 0, MOD_ARMED = 1, MOD_LOCKED = 2;
+const MOD_SHIFT = 0xffe1, MOD_CTRL = 0xffe3, MOD_ALT = 0xffe9;
+// Pressed in this order and released in reverse.
+const MOD_ORDER = [MOD_CTRL, MOD_ALT, MOD_SHIFT];
+const MOD_HOLD_MS = 400;
+const MOD_TITLE = 'Tap = next key only · tap again or press and hold = stays held';
+
+let modState = {};  // keysym → MOD_OFF | MOD_ARMED | MOD_LOCKED
+function modOf(sym) { return modState[sym] || MOD_OFF; }
+function shiftOn() { return modOf(MOD_SHIFT) !== MOD_OFF; }
+
+// Move one modifier to a new state, pressing or releasing it on the host as it
+// enters or leaves the locked (held-down) state.
+function setMod(sym, state) {
+  const was = modOf(sym);
+  if (was === state) return;
+  if (state === MOD_LOCKED) send({ t: 'key', down: true, keysym: sym });
+  else if (was === MOD_LOCKED) send({ t: 'key', down: false, keysym: sym });
+  modState[sym] = state;
+  updateModBtns();
+}
+function cycleMod(sym) {
+  const st = modOf(sym);
+  setMod(sym, st === MOD_OFF ? MOD_ARMED : st === MOD_ARMED ? MOD_LOCKED : MOD_OFF);
+}
+// The host released this modifier by some other route (the user tapped their
+// physical Ctrl, say). Drop the latch without sending a second release, so the
+// UI doesn't advertise a hold the host no longer has.
+function forgetMod(sym) {
+  if (modOf(sym) === MOD_OFF) return;
+  modState[sym] = MOD_OFF;
+  updateModBtns();
+}
+// Let go of everything still held. A locked modifier is a real key down on the
+// host, so leaving the page — or coming back on a fresh socket after a drop —
+// has to release it or the host is left with a stuck Ctrl.
+function releaseMods() {
+  for (const sym of MOD_ORDER) {
+    if (modOf(sym) === MOD_LOCKED) send({ t: 'key', down: false, keysym: sym });
+  }
+  modState = {};
+  updateModBtns();
+}
+
+// Send one keystroke wrapped in the armed modifiers — locked ones are already
+// down, so they're neither re-pressed nor cleared.
+function typeKeysym(sym) {
+  const armed = MOD_ORDER.filter((m) => modOf(m) === MOD_ARMED);
+  for (const m of armed) send({ t: 'key', down: true, keysym: m });
+  send({ t: 'key', down: true, keysym: sym });
+  send({ t: 'key', down: false, keysym: sym });
+  for (let i = armed.length - 1; i >= 0; i--) send({ t: 'key', down: false, keysym: armed[i] });
+  if (armed.length) {
+    for (const m of armed) modState[m] = MOD_OFF;
+    updateModBtns();
+  }
+}
+function typeChar(ch) { const cp = ch.codePointAt(0); typeKeysym(cp <= 0xff ? cp : 0x01000000 + cp); }
+
+// Reflect modifier state on every control that shows one (viewbar + on-screen
+// keyboard), and follow the Shift state on the keyboard's letter keys.
+function updateModBtns() {
+  for (const b of document.querySelectorAll('[data-mod]')) {
+    const st = modOf(parseInt(b.dataset.mod, 10));
+    b.classList.toggle('active', st === MOD_ARMED);
+    b.classList.toggle('locked', st === MOD_LOCKED);
+    b.setAttribute('aria-pressed', st === MOD_OFF ? 'false' : 'true');
+  }
+  // Relabelling 26 keys rewrites text and forces a layout pass, so only do it
+  // when the Shift state actually changed — not after every keystroke that
+  // happened to consume an armed modifier.
+  const shifted = shiftOn();
+  if (shifted !== oskShiftShown) {
+    oskShiftShown = shifted;
+    for (const b of oskLetterEls) {
+      b.textContent = shifted ? b.dataset.key.toUpperCase() : b.dataset.key.toLowerCase();
+    }
+  }
+  // Keep the viewbar modifiers on screen while any of them is latched, even
+  // with the keyboard closed — otherwise a held Ctrl has nowhere to be undone.
+  document.body.classList.toggle('mods-on', MOD_ORDER.some((m) => modOf(m) !== MOD_OFF));
+}
+
+// Tap cycles the modifier; press and hold locks it immediately. pointerdown is
+// preventDefault'd so arming one never steals focus or scrolls, and the release
+// listener lives on the window so a finger that slides off the key — or a
+// relabel that swaps the key's text — can't strand the gesture.
+function modPress(e) {
+  e.preventDefault();
+  oskFlash(e);
+  const sym = parseInt(e.currentTarget.dataset.mod, 10);
+  let locked = false;
+  const timer = setTimeout(() => { locked = true; setMod(sym, MOD_LOCKED); }, MOD_HOLD_MS);
+  const up = () => {
+    clearTimeout(timer);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    if (!locked) cycleMod(sym);
+  };
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+}
+for (const b of document.querySelectorAll('.mod-btn')) {
+  b.title = MOD_TITLE;
+  b.addEventListener('pointerdown', modPress);
+}
+// Closing the tab with a modifier locked would strand it down on the host.
+// Best effort — a crashed tab can't send anything.
+window.addEventListener('pagehide', releaseMods);
+
+// beforeinput carries the exact typed text (incl. symbols/braces) and edit type
+// — more reliable across mobile keyboards than diffing the field value.
+kbdInput.addEventListener('beforeinput', (e) => {
+  const t = e.inputType || '';
+  if ((t === 'insertText' || t === 'insertReplacementText') && e.data) {
+    for (const ch of e.data) { if (ch === '\n') typeKeysym(0xff0d); else typeChar(ch); }
+  } else if (t === 'insertLineBreak' || t === 'insertParagraph') {
+    typeKeysym(0xff0d);
+  } else if (t.indexOf('delete') === 0) {
+    typeKeysym(0xff08);
+  }
+  e.preventDefault();
+  kbdInput.value = '';
+});
+
+// Hardware/special keys arrive as keydown (soft keyboards mostly don't fire it).
+const KBD_SPECIAL = {
+  Enter: 0xff0d, Backspace: 0xff08, Tab: 0xff09, Escape: 0xff1b, Delete: 0xffff,
+  ArrowLeft: 0xff51, ArrowUp: 0xff52, ArrowRight: 0xff53, ArrowDown: 0xff54,
+  Home: 0xff50, End: 0xff57, PageUp: 0xff55, PageDown: 0xff56,
+};
+kbdInput.addEventListener('keydown', (e) => {
+  const sym = KBD_SPECIAL[e.key];
+  if (sym) { typeKeysym(sym); e.preventDefault(); } // preventDefault avoids a duplicate input event
+});
+kbdInput.addEventListener('blur', () => {
+  kbdOn = false;
+  kbdBtn.classList.remove('active');
+  document.body.classList.remove('kbd-on');
+});
+
+// Fullscreen toggle for the whole viewer (Fullscreen API; webkit-prefixed on
+// older Safari). Note: iOS Safari on iPhone doesn't allow element fullscreen.
+const fullBtn = document.getElementById('vbFull');
+function fsElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+function toggleFullscreen() {
+  if (fsElement()) {
+    (document.exitFullscreen || document.webkitExitFullscreen || (() => {})).call(document);
+  } else {
+    const el = document.documentElement;
+    (el.requestFullscreen || el.webkitRequestFullscreen || (() => {})).call(el);
+  }
+}
+fullBtn.addEventListener('click', toggleFullscreen);
+for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) {
+  document.addEventListener(ev, () => {
+    const on = !!fsElement();
+    fullBtn.classList.toggle('active', on);
+    // Entering fullscreen: switch to fit so the remote screen scales up to fill
+    // the whole display instead of staying at its previous zoom.
+    // Entering fullscreen: fit so the screen fills the display. The stage hasn't
+    // resized yet at this point, so re-apply on the next frame too.
+    if (on) { fitMode = true; applyScale(); requestAnimationFrame(applyScale); }
+  });
+}
+
+// Send Ctrl+Alt+Del to the host as a single chord (Ctrl+Alt held, Del tapped).
+function sendCtrlAltDel() {
+  const C = 0xffe3, A = 0xffe9, DEL = 0xffff;
+  const seq = [[C, true], [A, true], [DEL, true], [DEL, false], [A, false], [C, false]];
+  for (const [keysym, down] of seq) send({ t: 'key', down, keysym });
+}
+document.getElementById('vbCad').addEventListener('click', sendCtrlAltDel);
+
+// ---------- In-page on-screen keyboard ----------
+// A semi-transparent keyboard drawn OVER the content. Unlike the native
+// keyboard it never resizes/scrolls the viewport. Keys go straight to the
+// remote via the same typeKeysym/typeChar path (so armed Ctrl/Alt still work).
+const oskEl = document.getElementById('osk');
+let oskOn = false;
+let oskLayer = 'abc';
+
+// Cached key nodes, refreshed by buildOsk. Typing must not re-query the DOM.
+let oskLetterEls = [];
+let oskShiftShown = null;   // Shift state currently rendered on the letter keys
+
+// Which key each finger is holding, so two-thumb typing highlights both and a
+// finger lifting only clears its own key.
+const oskDown = new Map();
+function oskFlash(e) {
+  const b = e.currentTarget;
+  b.classList.add('pressed');
+  oskDown.set(e.pointerId, b);
+}
+function oskUnflash(e) {
+  const b = oskDown.get(e.pointerId);
+  if (!b) return;
+  b.classList.remove('pressed');
+  oskDown.delete(e.pointerId);
+}
+window.addEventListener('pointerup', oskUnflash, true);
+window.addEventListener('pointercancel', oskUnflash, true);
+
+const OSK_LAYERS = {
+  abc: [
+    ['Esc', 'Tab', '←', '↑', '↓', '→'],
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+    ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
+    ['Shift', 'z', 'x', 'c', 'v', 'b', 'n', 'm', 'Bksp'],
+    ['?123', 'Ctrl', 'Alt', 'Space', 'Enter'],
+  ],
+  sym: [
+    ['Esc', 'Tab', '←', '↑', '↓', '→'],
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['!', '@', '#', '$', '%', '^', '&', '*', '(', ')'],
+    ['-', '_', '=', '+', '[', ']', '{', '}', ';'],
+    [':', "'", '"', ',', '.', '/', '?', '\\', 'Bksp'],
+    ['ABC', 'Ctrl', 'Alt', 'Space', 'Enter'],
+  ],
+};
+
+// Non-character keys → labels and X11 keysyms.
+const OSK_SPECIAL = {
+  Esc: 0xff1b, Tab: 0xff09, Bksp: 0xff08, Enter: 0xff0d,
+  '←': 0xff51, '↑': 0xff52, '↓': 0xff54, '→': 0xff53,
+};
+const OSK_GLYPH = { Bksp: '⌫', Enter: '⏎', Shift: '⇧', Space: ' ' };
+const UTIL_KEYS = new Set(['Esc', 'Tab', '←', '↑', '↓', '→']);
+
+function buildOsk() {
+  oskEl.innerHTML = '';
+  for (const row of OSK_LAYERS[oskLayer]) {
+    const r = document.createElement('div');
+    r.className = 'osk-row';
+    for (const key of row) {
+      const b = document.createElement('button');
+      b.className = 'osk-key';
+      b.dataset.key = key;
+      let label = key;
+      if (key === 'Space') { b.classList.add('space'); label = ''; }
+      else if (key === 'Bksp' || key === 'Enter') { b.classList.add('wide'); label = OSK_GLYPH[key]; }
+      else if (key === 'Shift') { b.classList.add('wide', 'mod'); label = OSK_GLYPH.Shift; b.dataset.mod = MOD_SHIFT; }
+      else if (key === '?123' || key === 'ABC') { b.classList.add('wide'); }
+      else if (key === 'Ctrl') { b.classList.add('mod'); b.dataset.mod = MOD_CTRL; }
+      else if (key === 'Alt') { b.classList.add('mod'); b.dataset.mod = MOD_ALT; }
+      else if (UTIL_KEYS.has(key)) { b.classList.add('util'); }
+      b.textContent = label;
+      if (b.dataset.mod !== undefined) {
+        b.title = MOD_TITLE;
+        b.addEventListener('pointerdown', modPress);
+      } else {
+        b.addEventListener('pointerdown', oskPress);
+      }
+      r.appendChild(b);
+    }
+    oskEl.appendChild(r);
+  }
+  oskLetterEls = [...oskEl.querySelectorAll('.osk-key')]
+    .filter((b) => /^[a-z]$/i.test(b.dataset.key || ''));
+  oskShiftShown = null;   // fresh nodes: force one relabel
+  oskDown.clear();        // the nodes those fingers were holding are gone
+  updateModBtns(); // modifier highlighting + letter case on the fresh keys
+}
+
+function oskPress(e) {
+  e.preventDefault(); // no focus steal, no scroll/zoom
+  oskFlash(e);        // light the key on this frame, before any other work
+  const key = e.currentTarget.dataset.key;
+  if (key === '?123') { oskLayer = 'sym'; buildOsk(); return; }
+  if (key === 'ABC') { oskLayer = 'abc'; buildOsk(); return; }
+  if (key === 'Space') { typeChar(' '); return; }
+  if (OSK_SPECIAL[key] !== undefined) { typeKeysym(OSK_SPECIAL[key]); return; }
+  // Printable character; letters follow the Shift state.
+  typeChar(shiftOn() && key.length === 1 ? key.toUpperCase() : key);
+}
+
+// The ⌨ button now toggles the in-page keyboard (no native keyboard).
+kbdBtn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  oskOn = !oskOn;
+  document.body.classList.toggle('osk-on', oskOn);
+  kbdBtn.classList.toggle('active', oskOn);
+  if (oskOn) { buildOsk(); }
+  // Closing the keyboard drops every modifier, latched ones included, so you
+  // can never walk away from it leaving Ctrl held down on the host.
+  else { oskLayer = 'abc'; releaseMods(); }
+});
+
+// =====================================================================
+// Desktop map — the host's whole screen arrangement, with your current view
+// outlined inside it. Hold Ctrl+Alt+Shift to peek, or pin it with the Map button.
+// Once you're zoomed into a wide, stacked or mismatched multi-monitor desktop
+// there's no way to tell which corner you're looking at; this shows you, and
+// dragging on the map moves the view there.
+// =====================================================================
+
+const dmEl = $('deskmap');
+const dmCanvas = $('deskmapCanvas');
+const dmCtx = dmCanvas.getContext('2d');
+const dmSub = $('deskmapSub');
+const dmTitle = $('deskmapTitle');
+const dmHint = $('deskmapHint');
+const dmBtn = $('vbMap');
+
+let dmOpen = false;      // overlay visible
+let dmPinned = false;    // opened by the button (stays until closed) vs. held
+let dmRaf = 0;           // live-redraw handle
+let dmScale = 1;         // desktop px → map px
+let dmBounds = null;     // desktop bounding box currently drawn
+
+// The framebuffer's rectangle on the desktop. Hosts that can't report geometry
+// send none — then the framebuffer simply IS the whole desktop, which still
+// gives a useful "where am I on this screen" map.
+function capRect() {
+  if (deskCap && deskCap.w > 0 && deskCap.h > 0) return deskCap;
+  return { x: 0, y: 0, w: canvas.width, h: canvas.height };
+}
+function deskRects() { return deskLayout.length ? deskLayout : [capRect()]; }
+
+// Bounding box of the whole virtual desktop (all displays ∪ captured region).
+function deskBounds() {
+  const rs = deskRects().concat([capRect()]);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const r of rs) {
+    x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y);
+    x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h);
+  }
+  return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+}
+
+// The part of the framebuffer currently on screen, in framebuffer pixels.
+function viewFb() {
+  const c = canvas.getBoundingClientRect();
+  const st = stage.getBoundingClientRect();
+  if (!c.width || !c.height) return { x: 0, y: 0, w: canvas.width, h: canvas.height };
+  const sx = canvas.width / c.width, sy = canvas.height / c.height;
+  const x0 = Math.max(0, (st.left - c.left) * sx);
+  const y0 = Math.max(0, (st.top - c.top) * sy);
+  const x1 = Math.min(canvas.width, (st.right - c.left) * sx);
+  const y1 = Math.min(canvas.height, (st.bottom - c.top) * sy);
+  return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+}
+
+// Framebuffer point → desktop point, via the captured rectangle.
+function fbToDesk(fx, fy) {
+  const cap = capRect();
+  return {
+    x: cap.x + (canvas.width ? fx / canvas.width : 0) * cap.w,
+    y: cap.y + (canvas.height ? fy / canvas.height : 0) * cap.h,
+  };
+}
+
+function dmRoundRect(c, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + rr, y);
+  c.arcTo(x + w, y, x + w, y + h, rr);
+  c.arcTo(x + w, y + h, x, y + h, rr);
+  c.arcTo(x, y + h, x, y, rr);
+  c.arcTo(x, y, x + w, y, rr);
+  c.closePath();
+}
+
+function drawDeskmap() {
+  const b = deskBounds();
+  dmBounds = b;
+  // Fit the desktop's aspect into the available space; never so small that the
+  // labels stop being readable.
+  // Keep the card below the view bar, which now draws over this overlay and
+  // wraps to two rows on a phone — measure it rather than guessing a constant.
+  const vb = vbEl.getBoundingClientRect();
+  const topPad = Math.max(20, (vbEl.classList.contains('collapsed') ? 20 : vb.bottom) + 12);
+  dmEl.style.paddingTop = topPad + 'px';
+  const availW = Math.min(window.innerWidth - 80, 900);
+  const availH = Math.min(window.innerHeight - topPad - 130, 620);
+  dmScale = Math.max(0.02, Math.min(availW / b.w, availH / b.h));
+  const cw = Math.max(160, Math.round(b.w * dmScale));
+  const ch = Math.max(100, Math.round(b.h * dmScale));
+  const dpr = window.devicePixelRatio || 1;
+  if (dmCanvas.width !== Math.round(cw * dpr) || dmCanvas.height !== Math.round(ch * dpr)) {
+    dmCanvas.width = Math.round(cw * dpr);
+    dmCanvas.height = Math.round(ch * dpr);
+  }
+  dmCanvas.style.width = cw + 'px';
+  dmCanvas.style.height = ch + 'px';
+  const c = dmCtx;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, cw, ch);
+  const mx = (x) => (x - b.x) * dmScale;
+  const my = (y) => (y - b.y) * dmScale;
+
+  const cap = capRect();
+  // Which displays fall inside the shared region (fully or partly)?
+  const shared = (r) =>
+    r.x < cap.x + cap.w && r.x + r.w > cap.x && r.y < cap.y + cap.h && r.y + r.h > cap.y;
+
+  // 1. Every display as a slab. Anything outside them stays empty, so an
+  //    L-shaped or staggered desktop shows its true silhouette.
+  for (const r of deskRects()) {
+    c.fillStyle = shared(r) ? 'rgba(16,18,38,0.95)' : 'rgba(12,13,26,0.9)';
+    dmRoundRect(c, mx(r.x), my(r.y), r.w * dmScale, r.h * dmScale, 5);
+    c.fill();
+  }
+
+  // 2. The shared region, as a live thumbnail of what's actually on screen —
+  //    clipped to the displays, so a unified capture's dead corners don't paint
+  //    black over space that isn't part of the desktop.
+  const capX = mx(cap.x), capY = my(cap.y);
+  const capW = cap.w * dmScale, capH = cap.h * dmScale;
+  c.save();
+  c.beginPath();
+  for (const r of deskRects()) {
+    const x0 = Math.max(r.x, cap.x), y0 = Math.max(r.y, cap.y);
+    const x1 = Math.min(r.x + r.w, cap.x + cap.w), y1 = Math.min(r.y + r.h, cap.y + cap.h);
+    if (x1 > x0 && y1 > y0) c.rect(mx(x0), my(y0), (x1 - x0) * dmScale, (y1 - y0) * dmScale);
+  }
+  c.clip();
+  if (canvas.width && canvas.height) {
+    try {
+      c.drawImage(canvas, 0, 0, canvas.width, canvas.height, capX, capY, capW, capH);
+    } catch (_) { /* canvas not painted yet */ }
+  }
+  c.restore();
+
+  // 3. Veil everything that isn't in view, so the viewport reads at a glance.
+  const v = viewFb();
+  const vTL = fbToDesk(v.x, v.y), vBR = fbToDesk(v.x + v.w, v.y + v.h);
+  const vx = mx(vTL.x), vy = my(vTL.y);
+  const vw = Math.max(2, mx(vBR.x) - vx), vh = Math.max(2, my(vBR.y) - vy);
+  c.save();
+  c.fillStyle = 'rgba(6,7,16,0.6)';
+  c.beginPath();
+  c.rect(0, 0, cw, ch);
+  c.rect(vx, vy, vw, vh);
+  c.fill('evenodd');
+  c.restore();
+
+  // 4. Display outlines, over the thumbnail so the seam between two monitors is
+  //    always visible; unshared displays keep a dashed border.
+  for (const r of deskRects()) {
+    c.save();
+    c.lineWidth = 1.5;
+    c.strokeStyle = shared(r) ? 'rgba(175,185,255,0.55)' : 'rgba(150,160,255,0.34)';
+    if (!shared(r)) c.setLineDash([5, 4]);
+    dmRoundRect(c, mx(r.x), my(r.y), r.w * dmScale, r.h * dmScale, 5);
+    c.stroke();
+    c.restore();
+  }
+
+  // 5. Per-display labels (resolution, and whether it's shared at all).
+  for (const r of deskRects()) {
+    const x = mx(r.x), y = my(r.y), w = r.w * dmScale, h = r.h * dmScale;
+    if (w < 46 || h < 26) continue;
+    const isShared = shared(r);
+    c.save();
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.shadowColor = 'rgba(0,0,0,0.85)';
+    c.shadowBlur = 4;
+    c.font = '600 11px "Segoe UI", system-ui, sans-serif';
+    c.fillStyle = isShared ? 'rgba(233,235,245,0.92)' : 'rgba(154,160,192,0.75)';
+    c.fillText(r.w + ' × ' + r.h, x + w / 2, y + h / 2 - (h > 52 ? 8 : 0));
+    if (h > 52) {
+      c.font = '11px "Segoe UI", system-ui, sans-serif';
+      c.fillStyle = isShared ? 'rgba(154,160,192,0.9)' : 'rgba(154,160,192,0.6)';
+      c.fillText(
+        isShared ? (r.x === 0 && r.y === 0 ? 'primary · shared' : 'shared') : 'not shared',
+        x + w / 2, y + h / 2 + 8);
+    }
+    c.restore();
+  }
+
+  // 6. The viewport itself.
+  c.save();
+  c.strokeStyle = '#6d8bff';
+  c.lineWidth = 2;
+  c.shadowColor = 'rgba(109,139,255,0.9)';
+  c.shadowBlur = 10;
+  dmRoundRect(c, vx + 1, vy + 1, Math.max(2, vw - 2), Math.max(2, vh - 2), 3);
+  c.stroke();
+  c.restore();
+
+  // Header: the desktop's true size, and what's being shared right now.
+  dmTitle.textContent = 'Host desktop ' + b.w + ' × ' + b.h;
+  const pct = Math.round((v.w * v.h) / Math.max(1, canvas.width * canvas.height) * 100);
+  const sharing = monCur === MON_ALL
+    ? 'entire desktop'
+    : (monCount > 1 ? 'display ' + (monCur + 1) + ' only' : 'the screen');
+  dmSub.textContent = 'sharing ' + sharing + ' · you see ' + Math.min(100, pct) + '% of it';
+}
+
+// Scroll the stage so (fx, fy) in framebuffer pixels sits in the middle.
+function centerOnFb(fx, fy) {
+  const c = canvas.getBoundingClientRect();
+  const st = stage.getBoundingClientRect();
+  if (!c.width) return;
+  const sc = c.width / canvas.width;
+  stage.scrollLeft += (c.left - st.left) + fx * sc - stage.clientWidth / 2;
+  stage.scrollTop += (c.top - st.top) + fy * sc - stage.clientHeight / 2;
+}
+
+// Drag anywhere on the map to bring that part of the desktop into view.
+function dmSeek(ev) {
+  if (!dmBounds) return;
+  const d = dmDeskAt(ev);
+  const cap = capRect();
+  const fx = ((d.x - cap.x) / cap.w) * canvas.width;
+  const fy = ((d.y - cap.y) / cap.h) * canvas.height;
+  centerOnFb(Math.max(0, Math.min(canvas.width, fx)), Math.max(0, Math.min(canvas.height, fy)));
+  drawDeskmap();
+}
+// Map point → desktop coordinates.
+function dmDeskAt(ev) {
+  const r = dmCanvas.getBoundingClientRect();
+  return {
+    x: dmBounds.x + (ev.clientX - r.left) / dmScale,
+    y: dmBounds.y + (ev.clientY - r.top) / dmScale,
+  };
+}
+
+// A tap is "take me there": zoom to the display you tapped and centre it, or
+// back out to the whole desktop when you tap the empty space around them. This
+// is the gesture that matters on a multi-monitor host — the default view fits
+// the entire desktop on screen, so there is nothing for a drag to pan until
+// you're actually zoomed into something.
+function dmGoTo(ev) {
+  if (!dmBounds) return;
+  const d = dmDeskAt(ev);
+  const hit = deskRects().find((m) => d.x >= m.x && d.x < m.x + m.w && d.y >= m.y && d.y < m.y + m.h);
+  if (!hit) { fitMode = true; applyScale(); drawDeskmap(); return; }
+  // Display rectangle → framebuffer pixels, then zoom so it fills the stage.
+  const cap = capRect();
+  const sx = canvas.width / cap.w, sy = canvas.height / cap.h;
+  const fx = (hit.x - cap.x) * sx, fy = (hit.y - cap.y) * sy;
+  const fw = Math.max(1, hit.w * sx), fh = Math.max(1, hit.h * sy);
+  // Fill the stage rather than fit inside it: a portrait display fitted into a
+  // landscape window lands on exactly the whole-desktop scale, so "go to
+  // display 2" would change nothing. Filling shows one axis end to end at the
+  // largest readable scale and leaves the other to pan.
+  const fill = Math.max(stage.clientWidth / fw, stage.clientHeight / fh);
+  if (isFinite(fill) && fill > 0) setZoom(fill);
+  centerOnFb(fx + fw / 2, fy + fh / 2);
+  drawDeskmap();
+}
+
+// Scale at which the whole framebuffer fits the stage — the floor the view
+// snaps back to, and the same number applyScale() uses in fit mode.
+function fitScaleOf() {
+  const availW = stage.clientWidth, availH = stage.clientHeight;
+  if (!canvas.width || !canvas.height || !availW || !availH) return 1;
+  return Math.min(availW / canvas.width, availH / canvas.height);
+}
+
+// Viewport size in framebuffer pixels at the current scale. Unlike viewFb this
+// isn't clipped to the canvas edges, so it stays stable for zoom arithmetic.
+function viewSizeFb() {
+  const sc = canvas.width ? canvas.clientWidth / canvas.width : 1;
+  return { w: stage.clientWidth / sc, h: stage.clientHeight / sc };
+}
+
+// Resize the viewable area from inside the map, so you never have to close it,
+// reach for the zoom buttons and come back. `factor` > 1 makes the view tighter
+// (the rectangle on the map shrinks); the desktop point under the cursor keeps
+// its place inside the rectangle, so scrolling over a spot closes in on it.
+function dmZoomBy(ev, factor) {
+  if (!dmBounds) return;
+  const d = dmDeskAt(ev);
+  const cap = capRect();
+  const fx = ((d.x - cap.x) / cap.w) * canvas.width;
+  const fy = ((d.y - cap.y) / cap.h) * canvas.height;
+  const before = viewFb();
+  // Where that point sits inside the current viewport, 0..1. A point outside
+  // clamps to the nearest edge, so scrolling over a display you can't see yet
+  // pulls the view towards it instead of leaping.
+  const rx = Math.max(0, Math.min(1, (fx - before.x) / Math.max(1, before.w)));
+  const ry = Math.max(0, Math.min(1, (fy - before.y) / Math.max(1, before.h)));
+  const cur = fitMode ? currentScale() : zoom;
+  const next = cur * factor;
+  // Zooming all the way out lands back on the whole desktop rather than
+  // stranding the view at some arbitrary sub-fit scale.
+  if (next <= fitScaleOf() * 1.001) {
+    fitMode = true;
+    applyScale();
+    drawDeskmap();
+    return;
+  }
+  setZoom(next);
+  const after = viewSizeFb();
+  centerOnFb(fx + (0.5 - rx) * after.w, fy + (0.5 - ry) * after.h);
+  drawDeskmap();
+}
+
+dmCanvas.addEventListener('wheel', (e) => {
+  e.preventDefault(); // never let it scroll the stage underneath
+  // The step scales with the delta, so a trackpad pinch or glide resizes
+  // smoothly while a mouse notch still takes a clear step.
+  dmZoomBy(e, wheelZoomFactor(wheelPx(e) * (e.ctrlKey ? 1 : 0.6)));
+}, { passive: false });
+
+// Pointer bookkeeping: one finger drags, two pinch to resize.
+const dmPts = new Map();
+let dmPinch = 0;
+let dmDownX = 0, dmDownY = 0, dmDragged = false;
+var dmTouch = null; // set below; `var` so the handlers above can read it early
+const dmSpread = () => {
+  const [a, b] = [...dmPts.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y);
+};
+const dmMid = () => {
+  const [a, b] = [...dmPts.values()];
+  return { clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 };
+};
+
+dmCanvas.addEventListener('pointerdown', (e) => {
+  if (dmTouch) return; // a touch pinch owns this gesture
+  e.preventDefault();
+  try { dmCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+  dmPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (dmPts.size === 2) {
+    dmPinch = dmSpread();
+    dmDragged = true; // a pinch must never be mistaken for a tap
+  } else {
+    dmDownX = e.clientX; dmDownY = e.clientY; dmDragged = false;
+  }
+});
+dmCanvas.addEventListener('pointermove', (e) => {
+  if (dmTouch) return; // a touch pinch owns this gesture
+  if (dmPts.has(e.pointerId)) dmPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (dmPts.size >= 2) {
+    const d = dmSpread();
+    if (dmPinch > 0 && d > 0 && Math.abs(d / dmPinch - 1) > 0.01) {
+      dmZoomBy(dmMid(), d / dmPinch);
+      dmPinch = d;
+    }
+    return; // pinching, not panning
+  }
+  if (!e.buttons) return;
+  // A few pixels of slop so a tap with a shaky finger isn't read as a drag.
+  if (!dmDragged && Math.abs(e.clientX - dmDownX) + Math.abs(e.clientY - dmDownY) < 6) return;
+  dmDragged = true;
+  dmSeek(e);
+});
+function dmPointerEnd(e) {
+  if (dmTouch) return; // a touch pinch owns this gesture
+  const wasPinching = dmPts.size >= 2;
+  dmPts.delete(e.pointerId);
+  if (dmPts.size < 2) dmPinch = 0;
+  if (e.type === 'pointerup' && !wasPinching && !dmDragged) dmGoTo(e);
+}
+dmCanvas.addEventListener('pointerup', dmPointerEnd);
+dmCanvas.addEventListener('pointercancel', dmPointerEnd);
+
+// Pinch runs on TOUCH events, not pointer events. The canvas pinch further up
+// this file is built the same way for the same reason: on a phone a two-finger
+// pointer sequence doesn't arrive intact — the pointer path only ever sees one
+// finger, so a pointer-based pinch silently never fires. Touch events carry the
+// whole gesture in `e.touches`, and `fingerDist`/`touchMid` above already do
+// the arithmetic. The pointer handlers stay for mouse and stylus.
+// dmTouch ('pinch' while two fingers are on the map) is declared with the
+// other gesture state above.
+const DM_PINCH_SLOP = 6;            // px of spread change before we act, so a
+                                    // two-finger hold doesn't jitter the zoom
+dmCanvas.addEventListener('touchstart', (e) => {
+  if (e.touches.length < 2) return; // one finger stays on the pointer path
+  e.preventDefault();
+  dmTouch = 'pinch';
+  dmPinch = fingerDist(e);
+  // Take the pointer path out of play for the rest of this gesture, and make
+  // sure lifting the fingers can't be mistaken for a tap.
+  dmPts.clear();
+  dmDragged = true;
+}, { passive: false });
+
+dmCanvas.addEventListener('touchmove', (e) => {
+  if (dmTouch !== 'pinch') return;
+  e.preventDefault();
+  if (e.touches.length < 2) return;
+  const d = fingerDist(e);
+  if (dmPinch > 0 && d > 0 && Math.abs(d - dmPinch) > DM_PINCH_SLOP) {
+    const m = touchMid(e);
+    dmZoomBy({ clientX: m.x, clientY: m.y }, d / dmPinch);
+    dmPinch = d;
+  }
+}, { passive: false });
+
+function dmTouchEnd(e) {
+  if (dmTouch === 'pinch' && e.touches.length < 2) { dmTouch = null; dmPinch = 0; }
+}
+dmCanvas.addEventListener('touchend', dmTouchEnd);
+dmCanvas.addEventListener('touchcancel', dmTouchEnd);
+// Clicking the backdrop closes a pinned map.
+dmEl.addEventListener('pointerdown', (e) => { if (e.target === dmEl) hideDeskmap(); });
+
+function dmTick() {
+  if (!dmOpen) return;
+  drawDeskmap();
+  dmRaf = requestAnimationFrame(dmTick);
+}
+function showDeskmap(pinned) {
+  dmPinned = dmPinned || !!pinned;
+  if (!dmOpen) {
+    dmOpen = true;
+    dmEl.classList.remove('hidden');
+    dmEl.setAttribute('aria-hidden', 'false');
+    dmRaf = requestAnimationFrame(dmTick);
+  }
+  dmHint.innerHTML = dmPinned
+    ? 'Tap a display to go there · scroll or pinch to resize · drag to pan · <b>Esc</b> to close'
+    : 'Tap a display to go there · scroll or pinch to resize · drag to pan';
+  dmBtn.classList.toggle('active', dmPinned);
+  drawDeskmap();
+}
+function hideDeskmap() {
+  if (!dmOpen) return;
+  dmOpen = false;
+  dmPinned = false;
+  // Drop any gesture still in flight. A finger that never got its pointerup —
+  // the overlay can close underneath one — would otherwise linger and make the
+  // next single touch look like the second finger of a pinch.
+  dmPts.clear();
+  dmPinch = 0;
+  dmDragged = false;
+  dmTouch = null;
+  cancelAnimationFrame(dmRaf);
+  dmEl.classList.add('hidden');
+  dmEl.setAttribute('aria-hidden', 'true');
+  dmBtn.classList.remove('active');
+}
+dmBtn.title = "Desktop map — where your view sits on the host's screens (hold " + PEEK_CHORD + ')';
+dmBtn.addEventListener('click', () => { if (dmPinned) hideDeskmap(); else showDeskmap(true); });
+
+// The peek chord is modifiers only: Ctrl+Alt+Shift held together. Any chord
+// with a letter in it belongs to the host — a viewer that swallows Ctrl+P
+// breaks printing in the remote app — and modifiers alone are free because the
+// host already receives them normally. The third modifier is what makes this
+// one safe: Ctrl+Alt on its own is AltGr on international layouts, and
+// Ctrl+Shift / Alt+Shift are Windows' keyboard-layout switchers. Press any key
+// while peeking and the map gets out of the way, so Ctrl+Alt+Shift+<key> still
+// reaches the host intact.
+function dmIsPeekMod(e) { return e.key === 'Control' || e.key === 'Alt' || e.key === 'Shift'; }
+function dmIsPeekChord(e) { return e.ctrlKey && e.altKey && e.shiftKey && dmIsPeekMod(e); }
+// These listeners sit on the window, not the canvas, so the chord works
+// wherever focus is, and nothing is preventDefault'd — modifier keys have no
+// browser default to suppress, and the host should still see them.
+window.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return; // typing, not navigating
+  if (dmIsPeekChord(e)) { showDeskmap(false); return; }
+  if (!dmOpen) return;
+  if (e.key === 'Escape') hideDeskmap();
+  else if (!dmPinned) hideDeskmap(); // a real chord for the host, not a peek
+}, true);
+window.addEventListener('keyup', (e) => {
+  if (!dmPinned && dmIsPeekMod(e)) hideDeskmap();
+}, true);
+window.addEventListener('blur', () => { if (!dmPinned) hideDeskmap(); });
+
+document.body.classList.add('fit');
+applyScale();
+
+connectCollab();

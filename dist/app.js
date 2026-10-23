@@ -1,0 +1,3915 @@
+// ============================================================
+// CollabVNC frontend — workspaces of concurrent VNC sessions
+// Binary frames via `frame://` protocol: ?sid=N&last=M →
+// 20-byte LE header + raw RGBA region. No JSON, no base64.
+// ============================================================
+
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+
+function log(msg) {
+  const el = $('debugLog');
+  if (!el) return;
+  const line = document.createElement('div');
+  line.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+  el.appendChild(line);
+  while (el.childNodes.length > 400) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+// Troubleshooting switch (persisted): hardware H.264 decode via WebCodecs can
+// crash the WebView2 GPU process on some GPUs/drivers — the kind of failure
+// that only appears on certain machines. When set, the expanded view skips the
+// video pipeline and stays on the frame:// transport. Toggle from the ⋯ menu.
+let videoDisabled = localStorage.getItem('collabvnc.noVideo') === '1';
+
+function toast(msg, kind) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (kind ? ' ' + kind : '');
+  t.textContent = msg;
+  $('toastRegion').appendChild(t);
+  setTimeout(() => {
+    t.style.transition = 'opacity 0.3s';
+    t.style.opacity = '0';
+    setTimeout(() => t.remove(), 350);
+  }, 2800);
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ============================================================
+// Brand emblem — a swarm of connected light-points that morphs through
+// shapes: portal (remote access) → key (access) → link (collaboration) →
+// puzzle (collaboration). The morph + connecting lines carry the "alive,
+// connected" feel; the literal shapes are intentionally abstract at logo size.
+// ============================================================
+
+/// Distribute `n` points evenly (by arc length) around a closed polygon.
+function samplePolygon(verts, n) {
+  const segs = [];
+  let total = 0;
+  for (let i = 0; i < verts.length; i++) {
+    const a = verts[i], b = verts[(i + 1) % verts.length];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    segs.push({ a, b, len });
+    total += len;
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    let d = (i / n) * total;
+    for (let s = 0; s < segs.length; s++) {
+      const seg = segs[s];
+      if (d <= seg.len || s === segs.length - 1) {
+        const t = seg.len > 0 ? d / seg.len : 0;
+        out.push([seg.a[0] + (seg.b[0] - seg.a[0]) * t, seg.a[1] + (seg.b[1] - seg.a[1]) * t]);
+        break;
+      }
+      d -= seg.len;
+    }
+  }
+  return out;
+}
+
+function emblemShapes(n) {
+  // Portal: two concentric rings (outer + inner). Spun continuously in the
+  // frame loop so it reads as a swirling remote-access portal/vortex.
+  const ring = [];
+  {
+    const outer = Math.round(n * 0.62);
+    for (let i = 0; i < outer; i++) {
+      const a = (i / outer) * Math.PI * 2;
+      ring.push([0.5 + 0.40 * Math.cos(a), 0.5 + 0.40 * Math.sin(a)]);
+    }
+    const inner = n - outer;
+    for (let i = 0; i < inner; i++) {
+      const a = (i / inner) * Math.PI * 2;
+      ring.push([0.5 + 0.20 * Math.cos(a), 0.5 + 0.20 * Math.sin(a)]);
+    }
+  }
+
+  const key = []; // round bow (left) + blade (middle) + downward teeth (right)
+  const head = Math.round(n * 0.40);
+  for (let i = 0; i < head; i++) {
+    const a = (i / head) * Math.PI * 2;
+    key.push([0.24 + 0.15 * Math.cos(a), 0.5 + 0.15 * Math.sin(a)]); // bow
+  }
+  const shaft = Math.round(n * 0.30);
+  for (let i = 0; i < shaft; i++) {
+    key.push([0.40 + (i / (shaft - 1)) * 0.48, 0.5]); // blade along the centre
+  }
+  // Teeth: short prongs hanging off the blade's right end, varied bitting so
+  // they read as a key. Each connects up to the blade (distance < link range).
+  const teeth = n - key.length;
+  const bitting = [0.20, 0.12, 0.23, 0.14, 0.19, 0.11, 0.22];
+  for (let i = 0; i < teeth; i++) {
+    const x = 0.58 + (teeth > 1 ? i / (teeth - 1) : 0) * 0.30; // 0.58 → 0.88
+    key.push([x, 0.5 + bitting[i % bitting.length]]);
+  }
+  key.length = n;
+
+  const link = []; // two interlocking rings (collaboration / handshake)
+  const half = Math.floor(n / 2);
+  for (let i = 0; i < half; i++) {
+    const a = (i / half) * Math.PI * 2;
+    link.push([0.37 + 0.20 * Math.cos(a), 0.5 + 0.20 * Math.sin(a)]);
+  }
+  for (let i = half; i < n; i++) {
+    const a = ((i - half) / (n - half)) * Math.PI * 2;
+    link.push([0.63 + 0.20 * Math.cos(a), 0.5 + 0.20 * Math.sin(a)]);
+  }
+
+  const puzzle = []; // square outline with a bump on the top edge
+  for (let i = 0; i < n; i++) {
+    const t = i / n;
+    if (t < 0.25) {
+      const u = t / 0.25;
+      const bump = Math.max(0, 1 - Math.abs(u - 0.5) / 0.16) * 0.13;
+      puzzle.push([0.2 + u * 0.6, 0.2 - bump]);
+    } else if (t < 0.5) puzzle.push([0.8, 0.2 + ((t - 0.25) / 0.25) * 0.6]);
+    else if (t < 0.75) puzzle.push([0.8 - ((t - 0.5) / 0.25) * 0.6, 0.8]);
+    else puzzle.push([0.2, 0.8 - ((t - 0.75) / 0.25) * 0.6]);
+  }
+
+  // Mouse pointer (classic arrow cursor outline).
+  const pointer = samplePolygon(
+    [[0.28, 0.12], [0.28, 0.74], [0.40, 0.62], [0.50, 0.86],
+     [0.59, 0.82], [0.49, 0.58], [0.66, 0.55]],
+    n
+  );
+
+  // Window grid: a 2×2 of window outlines.
+  const windowGrid = [];
+  {
+    const size = 0.30;
+    const cells = [[0.15, 0.15], [0.55, 0.15], [0.15, 0.55], [0.55, 0.55]];
+    const per = Math.floor(n / 4);
+    for (let c = 0; c < 4; c++) {
+      const [x, y] = cells[c];
+      const verts = [[x, y], [x + size, y], [x + size, y + size], [x, y + size]];
+      const k = c < 3 ? per : n - windowGrid.length;
+      for (const p of samplePolygon(verts, k)) windowGrid.push(p);
+    }
+  }
+
+  // Bridge: a deck line, an arch above it, and a few suspenders between.
+  const bridge = [];
+  {
+    const deckY = 0.64;
+    const arch = (t) => deckY - 0.34 * 4 * t * (1 - t); // parabola peak above deck
+    const deckN = Math.round(n * 0.4);
+    for (let i = 0; i < deckN; i++) bridge.push([0.08 + (i / (deckN - 1)) * 0.84, deckY]);
+    const archN = Math.round(n * 0.4);
+    for (let i = 0; i < archN; i++) {
+      const t = i / (archN - 1);
+      bridge.push([0.12 + t * 0.76, arch(t)]);
+    }
+    const rest = n - bridge.length;
+    for (let i = 0; i < rest; i++) {
+      const t = (i + 1) / (rest + 1);
+      bridge.push([0.20 + t * 0.6, (arch(t) + deckY) / 2]); // suspenders
+    }
+  }
+
+  return [ring, pointer, key, windowGrid, bridge, link, puzzle];
+}
+
+function initBrandEmblem() {
+  const cv = document.getElementById('brandEmblem');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height, PAD = 6;
+  const N = 22;
+  const shapes = emblemShapes(N);
+  const pts = [];
+  for (let i = 0; i < N; i++) pts.push({ x: Math.random(), y: Math.random(), tx: 0, ty: 0 });
+
+  const PORTAL = 0;                 // index of the spinning-portal shape
+  const portalBase = shapes[PORTAL].map((p) => [p[0], p[1]]);
+  let spin = 0;
+
+  let idx = 0;
+  const setTargets = (si) => { for (let i = 0; i < N; i++) { pts[i].tx = shapes[si][i][0]; pts[i].ty = shapes[si][i][1]; } };
+  setTargets(0);
+  let holdUntil = performance.now() + 2800;
+
+  const sx = (v) => PAD + v * (W - 2 * PAD);
+  const sy = (v) => PAD + v * (H - 2 * PAD);
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) return;
+    // Hold the portal a little longer so the spin is visible.
+    if (now > holdUntil) {
+      idx = (idx + 1) % shapes.length;
+      setTargets(idx);
+      holdUntil = now + (idx === PORTAL ? 3600 : 2800);
+    }
+
+    // While the portal is showing, rotate its target points around the centre
+    // so the swarm chases a spinning ring.
+    if (idx === PORTAL) {
+      spin += 0.03;
+      const c = Math.cos(spin), s = Math.sin(spin);
+      for (let i = 0; i < N; i++) {
+        const bx = portalBase[i][0] - 0.5, by = portalBase[i][1] - 0.5;
+        pts[i].tx = 0.5 + bx * c - by * s;
+        pts[i].ty = 0.5 + bx * s + by * c;
+      }
+    }
+
+    for (const p of pts) { p.x += (p.tx - p.x) * 0.07; p.y += (p.ty - p.y) * 0.07; }
+
+    ctx.clearRect(0, 0, W, H);
+    // Connections between nearby points (the "network/swarm").
+    ctx.lineWidth = 1;
+    for (let i = 0; i < N; i++) {
+      for (let j = i + 1; j < N; j++) {
+        const dx = pts[i].x - pts[j].x, dy = pts[i].y - pts[j].y;
+        const d = Math.hypot(dx, dy);
+        if (d < 0.27) {
+          ctx.strokeStyle = 'rgba(140,150,255,' + (1 - d / 0.27) * 0.45 + ')';
+          ctx.beginPath();
+          ctx.moveTo(sx(pts[i].x), sy(pts[i].y));
+          ctx.lineTo(sx(pts[j].x), sy(pts[j].y));
+          ctx.stroke();
+        }
+      }
+    }
+    // Glowing dots.
+    for (let k = 0; k < N; k++) {
+      const p = pts[k];
+      const col = k % 2 ? '#a06bff' : '#6d8bff';
+      ctx.fillStyle = col;
+      ctx.shadowColor = col;
+      ctx.shadowBlur = 4;
+      ctx.beginPath();
+      ctx.arc(sx(p.x), sy(p.y), 1.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------- Platform ----------
+// macOS needs its own keyboard translation (keysymFor / handleKey) and its own
+// shortcut glyphs. navigator.platform is deprecated but remains the dependable
+// signal inside WKWebView, where userAgentData isn't available.
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '') ||
+               /Mac OS X/.test(navigator.userAgent || '');
+// The peek chord as it's pressed on THIS keyboard. Keys that are sent to the
+// host (Ctrl+Alt+Del, the on-screen Ctrl / Alt) keep their host names.
+const PEEK_CHORD = IS_MAC ? '⌃⌥⇧' : 'Ctrl+Alt+Shift';
+
+// ---------- Tauri bridge ----------
+let _invoke = null;
+
+function findTauriBridge() {
+  if (typeof window.__TAURI_INVOKE__ === 'function') { _invoke = window.__TAURI_INVOKE__; return true; }
+  if (window.__TAURI__) {
+    if (window.__TAURI__.tauri && typeof window.__TAURI__.tauri.invoke === 'function') {
+      _invoke = window.__TAURI__.tauri.invoke; return true;
+    }
+    if (typeof window.__TAURI__.invoke === 'function') { _invoke = window.__TAURI__.invoke; return true; }
+  }
+  return false;
+}
+
+function invoke(cmd, args) {
+  if (!_invoke) return Promise.reject(new Error('Tauri bridge not available'));
+  return _invoke(cmd, args);
+}
+
+// ---------- App state ----------
+let workspaces = [];            // [{id, name, connections:[{id,label,host,port,display,password}]}]
+let activeWsId = localStorage.getItem('collabvnc.activeWs') || null;
+let userName = localStorage.getItem('collabvnc.name') || '';
+
+// Per-connection chat-notification mute, persisted locally by connection id.
+let mutedSet = new Set(JSON.parse(localStorage.getItem('collabvnc.muted') || '[]'));
+function isMuted(connId) { return mutedSet.has(connId); }
+
+// connId → live session runtime
+// { sid, status: 'connecting'|'connected', fbW, fbH, lastFrame, fetching,
+//   tileCanvas, tileCtx }
+const live = new Map();
+
+// connId → DOM refs for cheap status updates
+const els = new Map();
+// wsId → unread-chat badge element on that workspace's tab
+const wsBadges = new Map();
+
+let expandedConn = null;
+let gridDrag = null; // { connId, tileEl, startX, startY, active, target, after }
+let frameUrl = null;
+let noteMode = false;
+let notes = [];
+let chat = [];
+
+// Whiteboard annotation state.
+let annoCanvas = null, annoCtx = null;
+let annoStrokes = [];
+let curStroke = null;
+let drawMode = false;
+let drawColor = '#ff5a5a';
+let drawWidthPx = 4;
+
+// Zoom / pan state for the expanded view (client-side canvas transform).
+let zoom = 1, panX = 0, panY = 0;
+let fitView = true; // true = fit/fill-to-window (re-fills on resize); false = manual zoom
+let panMode = false;
+let panning = null; // { startX, startY, baseX, baseY } while dragging the view
+// `zoom` is the scale relative to the server's NATIVE resolution: 1.0 = 100%
+// = one server pixel per screen pixel. "Fit to window" is whatever scale the
+// canvas is actually displayed at (often < 100%), tracked via fitScale().
+const ZOOM_MAX = 8;
+
+// Expanded-view layout: true = "collaboration view" (screen scaled with the
+// chat/notes/files sidebar docked beside it), false = fill the whole window.
+// Each connection remembers its own last-chosen layout; new connections
+// default to the collaboration view.
+let layoutByConn = {};
+try { layoutByConn = JSON.parse(localStorage.getItem('collabvnc.layoutByConn') || '{}') || {}; } catch (_) { layoutByConn = {}; }
+let layoutScaled = true; // current view's layout, resolved per-connection on open
+
+// connId → 2D context of its thumbnail canvas in the scaled-view dock.
+const dockThumbs = new Map();
+
+// File-transfer state (expanded view "Files" tab).
+let ftPath = '';                 // current remote (host) directory
+const ftTransfers = new Map();   // transfer_id → last TransferStatus
+let ftPollTimer = null;
+
+const FRAME_URLS = ['https://frame.localhost/poll', 'frame://localhost/poll'];
+
+let bigCanvas, bigCtx;
+
+function activeWs() { return workspaces.find((w) => w.id === activeWsId) || null; }
+function findConn(connId) {
+  for (const ws of workspaces) {
+    const c = ws.connections.find((c) => c.id === connId);
+    if (c) return c;
+  }
+  return null;
+}
+
+// ---------- Persistence ----------
+let saveWsTimer = null;
+function persistWorkspaces() {
+  clearTimeout(saveWsTimer);
+  saveWsTimer = setTimeout(() => {
+    invoke('save_workspaces', { workspaces }).catch((e) => log('save_workspaces failed: ' + e));
+  }, 400);
+}
+
+async function loadWorkspaces() {
+  try {
+    workspaces = await invoke('list_workspaces');
+  } catch (e) {
+    log('list_workspaces failed: ' + e);
+    workspaces = [];
+  }
+  if (!workspaces.length) {
+    workspaces = [{ id: uid(), name: 'Main', connections: [] }];
+    persistWorkspaces();
+  }
+  if (!workspaces.find((w) => w.id === activeWsId)) activeWsId = workspaces[0].id;
+  renderAll();
+}
+
+// ---------- Export / import workspace files ----------
+function exportWorkspaces() {
+  try {
+    const json = JSON.stringify(workspaces, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'collabvnc-workspaces-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Workspaces exported', 'success');
+  } catch (e) {
+    toast('Export failed: ' + (e.message || e), 'error');
+  }
+}
+
+/// Import a .json file: validates, regenerates ids (so it never clobbers
+/// existing entries), appends the workspaces, and switches to the first one.
+async function importWorkspacesFile(file) {
+  try {
+    const parsed = JSON.parse(await file.text());
+    const arr = Array.isArray(parsed)
+      ? parsed
+      : (parsed && Array.isArray(parsed.workspaces) ? parsed.workspaces : null);
+    if (!arr) throw new Error('not a workspaces file');
+
+    let added = 0;
+    let firstNewId = null;
+    for (const w of arr) {
+      if (!w || typeof w !== 'object') continue;
+      const conns = (Array.isArray(w.connections) ? w.connections : [])
+        .map((c) => ({
+          id: uid(),
+          label: String(c.label || c.host || 'Connection'),
+          host: String(c.host || ''),
+          port: parseInt(c.port, 10) || 5900,
+          display: c.display || ':0',
+          password: c.password || null,
+          collab_port: c.collab_port ? parseInt(c.collab_port, 10) : null,
+        }))
+        .filter((c) => c.host);
+      const id = uid();
+      if (!firstNewId) firstNewId = id;
+      workspaces.push({ id, name: String(w.name || 'Imported'), connections: conns });
+      added++;
+    }
+    if (!added) throw new Error('no workspaces found');
+
+    persistWorkspaces();
+    activeWsId = firstNewId;
+    localStorage.setItem('collabvnc.activeWs', activeWsId);
+    renderAll();
+    toast('Imported ' + added + ' workspace' + (added > 1 ? 's' : ''), 'success');
+  } catch (e) {
+    toast('Import failed: ' + (e.message || e), 'error');
+  }
+}
+
+// ============================================================
+// Rendering
+// ============================================================
+
+function renderAll() {
+  renderTabs();
+  renderRail();
+  renderGrid();
+}
+
+function renderTabs() {
+  const nav = $('wsTabs');
+  nav.innerHTML = '';
+  wsBadges.clear();
+  for (const ws of workspaces) {
+    const tab = document.createElement('div');
+    tab.className = 'ws-tab' + (ws.id === activeWsId ? ' active' : '');
+
+    const name = document.createElement('span');
+    name.className = 'ws-tab-name';
+    name.textContent = ws.name;
+    tab.appendChild(name);
+
+    // Unread-chat count for this workspace (filled by updateChatBadges).
+    const unread = document.createElement('span');
+    unread.className = 'ws-unread';
+    unread.hidden = true;
+    unread.title = 'Unread chat messages in this workspace';
+    tab.appendChild(unread);
+    wsBadges.set(ws.id, unread);
+
+    const liveCount = ws.connections.filter((c) => {
+      const s = live.get(c.id);
+      return s && s.status === 'connected';
+    }).length;
+    if (liveCount > 0) {
+      const badge = document.createElement('span');
+      badge.className = 'ws-live';
+      badge.textContent = liveCount;
+      tab.appendChild(badge);
+    }
+
+    const rename = document.createElement('button');
+    rename.className = 'ws-rename';
+    rename.textContent = '✎';
+    rename.title = 'Rename workspace';
+    rename.addEventListener('click', (e) => {
+      e.stopPropagation();
+      renameWorkspace(ws, tab, name);
+    });
+    tab.appendChild(rename);
+
+    const close = document.createElement('button');
+    close.className = 'ws-close';
+    close.textContent = '×';
+    close.title = 'Delete workspace';
+    close.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteWorkspace(ws.id);
+    });
+    tab.appendChild(close);
+
+    tab.title = 'Double-click to rename';
+    tab.addEventListener('click', () => switchWorkspace(ws.id));
+    tab.addEventListener('dblclick', () => renameWorkspace(ws, tab, name));
+    nav.appendChild(tab);
+  }
+  updateChatBadges();
+}
+
+function renameWorkspace(ws, tab, nameEl) {
+  const input = document.createElement('input');
+  input.value = ws.name;
+  input.maxLength = 30;
+  tab.replaceChild(input, nameEl);
+  input.focus();
+  input.select();
+  const commit = () => {
+    ws.name = input.value.trim() || ws.name;
+    persistWorkspaces();
+    renderTabs();
+  };
+  input.addEventListener('blur', commit);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') input.blur();
+    if (e.key === 'Escape') { input.value = ws.name; input.blur(); }
+    e.stopPropagation();
+  });
+}
+
+function switchWorkspace(id) {
+  if (id === activeWsId) return;
+  closeExpand();
+  activeWsId = id;
+  localStorage.setItem('collabvnc.activeWs', id);
+  renderAll();
+}
+
+function deleteWorkspace(id) {
+  const ws = workspaces.find((w) => w.id === id);
+  if (!ws) return;
+  if (ws.connections.length && !confirm('Delete workspace "' + ws.name + '" and its saved connections?')) return;
+  for (const c of ws.connections) disconnectConn(c.id, true);
+  workspaces = workspaces.filter((w) => w.id !== id);
+  if (!workspaces.length) workspaces = [{ id: uid(), name: 'Main', connections: [] }];
+  if (activeWsId === id) activeWsId = workspaces[0].id;
+  persistWorkspaces();
+  renderAll();
+}
+
+function renderRail() {
+  const rail = $('connRail');
+  rail.innerHTML = '';
+  const ws = activeWs();
+  if (!ws) return;
+  for (const conn of ws.connections) {
+    const item = document.createElement('div');
+    item.className = 'rail-item';
+    item.innerHTML =
+      '<svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>';
+    const dot = document.createElement('span');
+    dot.className = 'status-dot';
+    const label = document.createElement('span');
+    label.className = 'rail-label';
+    label.textContent = conn.label || conn.host;
+    item.appendChild(label);
+    item.appendChild(dot);
+    item.addEventListener('click', () => {
+      const ref = els.get(conn.id);
+      if (ref && ref.tile) {
+        ref.tile.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        ref.tile.classList.remove('flash');
+        void ref.tile.offsetWidth; // restart animation
+        ref.tile.classList.add('flash');
+      }
+    });
+    item.addEventListener('dblclick', () => {
+      const s = live.get(conn.id);
+      if (s && s.status === 'connected') openExpand(conn.id);
+      else connectConn(conn.id);
+    });
+    rail.appendChild(item);
+
+    const ref = els.get(conn.id) || {};
+    ref.railItem = item;
+    ref.railDot = dot;
+    els.set(conn.id, ref);
+  }
+  updateStatusUI();
+}
+
+function renderGrid() {
+  const grid = $('grid');
+  grid.innerHTML = '';
+  const ws = activeWs();
+  const conns = ws ? ws.connections : [];
+  $('wsEmpty').hidden = conns.length > 0;
+
+  for (const conn of conns) {
+    const tile = document.createElement('div');
+    tile.className = 'tile';
+    tile.dataset.conn = conn.id;
+
+    // --- drag to reorder (pointer-based; HTML5 DnD is flaky in WebView2 and
+    //     the tile's <canvas> hijacks it as an image drag) ---
+    tile.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('button')) return; // let footer controls work
+      gridDrag = {
+        connId: conn.id,
+        tileEl: tile,
+        startX: e.clientX,
+        startY: e.clientY,
+        active: false,
+        target: null,
+        after: false,
+      };
+    });
+
+    // --- view area ---
+    const view = document.createElement('div');
+    view.className = 'tile-view';
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 800;
+    canvas.height = 500;
+    view.appendChild(canvas);
+
+    const ph = document.createElement('div');
+    ph.className = 'tile-placeholder';
+    ph.innerHTML =
+      '<svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>' +
+      '<span class="ph-text">Not connected</span>';
+    const phBtn = document.createElement('button');
+    phBtn.className = 'btn btn-primary';
+    phBtn.textContent = 'Connect';
+    phBtn.addEventListener('click', (e) => { e.stopPropagation(); connectConn(conn.id); });
+    ph.appendChild(phBtn);
+    view.appendChild(ph);
+
+    // Unread-chat badge (corner pill on the view)
+    const chatBadge = document.createElement('div');
+    chatBadge.className = 'tile-chat-badge';
+    chatBadge.hidden = true;
+    chatBadge.title = 'New chat messages — click to open';
+    chatBadge.innerHTML =
+      '<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>' +
+      '<span class="tcb-count">0</span>';
+    chatBadge.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const s = live.get(conn.id);
+      if (s && s.status === 'connected') openExpand(conn.id);
+    });
+    view.appendChild(chatBadge);
+
+    view.addEventListener('dblclick', () => {
+      const s = live.get(conn.id);
+      if (s && s.status === 'connected') openExpand(conn.id);
+      else connectConn(conn.id);
+    });
+
+    // --- footer ---
+    const foot = document.createElement('div');
+    foot.className = 'tile-foot';
+
+    const dot = document.createElement('span');
+    dot.className = 'status-dot';
+    foot.appendChild(dot);
+
+    const label = document.createElement('span');
+    label.className = 'tile-label';
+    label.textContent = conn.label || conn.host;
+    foot.appendChild(label);
+
+    const host = document.createElement('span');
+    host.className = 'tile-host';
+    host.textContent = conn.host + ':' + conn.port;
+    foot.appendChild(host);
+
+    const mutedIcon = document.createElement('span');
+    mutedIcon.className = 'tile-muted';
+    mutedIcon.title = 'Chat notifications muted';
+    mutedIcon.hidden = !isMuted(conn.id);
+    mutedIcon.innerHTML =
+      '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zM16 9l4 6m0-6l-4 6"/></svg>';
+    foot.appendChild(mutedIcon);
+
+    const expandBtn = document.createElement('button');
+    expandBtn.className = 'tile-btn';
+    expandBtn.title = 'Open (double-click tile)';
+    expandBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
+    expandBtn.addEventListener('click', () => {
+      const s = live.get(conn.id);
+      if (s && s.status === 'connected') openExpand(conn.id);
+      else toast('Connect first', 'error');
+    });
+    foot.appendChild(expandBtn);
+
+    const kebab = document.createElement('button');
+    kebab.className = 'tile-btn kebab';
+    kebab.title = 'Options';
+    kebab.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>';
+    kebab.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openTileMenu(conn.id, e.clientX, e.clientY);
+    });
+    foot.appendChild(kebab);
+
+    tile.appendChild(view);
+    tile.appendChild(foot);
+    grid.appendChild(tile);
+
+    const ref = els.get(conn.id) || {};
+    ref.tile = tile;
+    ref.tileDot = dot;
+    ref.placeholder = ph;
+    ref.chatBadge = chatBadge;
+    ref.mutedIcon = mutedIcon;
+    els.set(conn.id, ref);
+
+    // Bind (or rebind) the live session's canvas; force a full repaint.
+    const s = live.get(conn.id);
+    if (s) {
+      s.tileCanvas = canvas;
+      s.tileCtx = canvas.getContext('2d', { alpha: false }); // opaque framebuffer, see bigCtx
+      if (s.fbW) { canvas.width = s.fbW; canvas.height = s.fbH; }
+      s.lastFrame = 0;
+    }
+  }
+  updateStatusUI();
+  updateChatBadges();
+}
+
+function clearDropMarkers() {
+  document.querySelectorAll('.tile.drop-before, .tile.drop-after')
+    .forEach((t) => t.classList.remove('drop-before', 'drop-after'));
+}
+
+// Lift the tile out of the grid into a free-floating "ghost" that tracks the
+// cursor, leaving a placeholder to hold its slot so the grid doesn't reflow.
+function beginGridDrag() {
+  gridDrag.active = true;
+  const tile = gridDrag.tileEl;
+  const r = tile.getBoundingClientRect();
+  gridDrag.offsetX = gridDrag.startX - r.left;
+  gridDrag.offsetY = gridDrag.startY - r.top;
+
+  const ph = document.createElement('div');
+  ph.className = 'tile-drag-slot';
+  ph.style.height = r.height + 'px';
+  tile.parentNode.insertBefore(ph, tile);
+  gridDrag.placeholder = ph;
+
+  tile.classList.add('drag-ghost');
+  tile.style.position = 'fixed';
+  tile.style.margin = '0';
+  tile.style.width = r.width + 'px';
+  tile.style.height = r.height + 'px';
+  tile.style.left = r.left + 'px';
+  tile.style.top = r.top + 'px';
+  document.body.classList.add('grid-dragging');
+}
+
+// Slide the placeholder to the prospective drop position, animating every other
+// tile into its new cell (FLIP) so the future order is previewed live.
+function previewSlot(targetTile, after) {
+  const grid = $('grid');
+  const ref = after ? targetTile.nextElementSibling : targetTile;
+  // Already in that position? Nothing to do.
+  if (ref === gridDrag.placeholder || gridDrag.placeholder.nextElementSibling === ref) return;
+
+  const movers = [...grid.children].filter((el) => el !== gridDrag.tileEl);
+  // FIRST: current visual position (may include an in-flight transform).
+  const first = new Map();
+  for (const el of movers) first.set(el, el.getBoundingClientRect());
+
+  grid.insertBefore(gridDrag.placeholder, ref); // ref === null appends
+
+  // LAST: natural new-cell position, transforms cleared.
+  for (const el of movers) {
+    el.style.transition = 'none';
+    el.style.transform = '';
+  }
+  void grid.offsetWidth; // force reflow so the cleared transforms apply
+
+  // INVERT: offset each element back to where it visually was.
+  for (const el of movers) {
+    const f = first.get(el);
+    const l = el.getBoundingClientRect();
+    const dx = f.left - l.left;
+    const dy = f.top - l.top;
+    if (dx || dy) el.style.transform = `translate(${dx}px, ${dy}px)`;
+  }
+
+  // PLAY: glide to the new cell.
+  requestAnimationFrame(() => {
+    for (const el of movers) {
+      el.style.transition = 'transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)';
+      el.style.transform = '';
+    }
+  });
+}
+
+function onGridPointerMove(e) {
+  if (!gridDrag) return;
+  if (!gridDrag.active) {
+    // Only begin a drag after a deliberate movement, so plain clicks /
+    // double-clicks (to connect / expand) still work.
+    if (Math.hypot(e.clientX - gridDrag.startX, e.clientY - gridDrag.startY) < 6) return;
+    beginGridDrag();
+  }
+
+  // The ghost follows the cursor (anchored at the original grab point).
+  const tile = gridDrag.tileEl;
+  tile.style.left = (e.clientX - gridDrag.offsetX) + 'px';
+  tile.style.top = (e.clientY - gridDrag.offsetY) + 'px';
+
+  // The ghost is pointer-events:none, so this finds the tile underneath.
+  const el = document.elementFromPoint(e.clientX, e.clientY);
+  const targetTile = el && el.closest('.tile');
+  if (targetTile && targetTile !== tile && targetTile.dataset.conn) {
+    const r = targetTile.getBoundingClientRect();
+    const after = (e.clientX - r.left) > r.width / 2;
+    if (gridDrag.target !== targetTile.dataset.conn || gridDrag.after !== after) {
+      gridDrag.target = targetTile.dataset.conn;
+      gridDrag.after = after;
+      previewSlot(targetTile, after);
+    }
+  }
+}
+
+function onGridPointerUp() {
+  if (!gridDrag) return;
+  const st = gridDrag;
+  gridDrag = null;
+  document.body.classList.remove('grid-dragging');
+  if (!st.active) return;
+
+  // Restore the lifted tile + clear any residual FLIP transforms (a reorder
+  // re-renders the grid anyway, so this only matters for a no-op drop).
+  const tile = st.tileEl;
+  tile.classList.remove('drag-ghost');
+  for (const p of ['position', 'margin', 'width', 'height', 'left', 'top']) {
+    tile.style.removeProperty(p);
+  }
+  if (st.placeholder && st.placeholder.parentNode) st.placeholder.remove();
+  for (const el of $('grid').children) {
+    el.style.transform = '';
+    el.style.transition = '';
+  }
+  if (st.target) reorderConn(st.connId, st.target, st.after);
+}
+
+/// Move connection `srcId` to just before/after `targetId` within the active
+/// workspace, persist the new order, and re-render.
+function reorderConn(srcId, targetId, after) {
+  if (!srcId || srcId === targetId) return;
+  const ws = activeWs();
+  if (!ws) return;
+  const from = ws.connections.findIndex((c) => c.id === srcId);
+  if (from < 0) return;
+  const [moved] = ws.connections.splice(from, 1);
+  const to = ws.connections.findIndex((c) => c.id === targetId);
+  if (to < 0) ws.connections.push(moved);
+  else ws.connections.splice(after ? to + 1 : to, 0, moved);
+  persistWorkspaces();
+  renderGrid();
+  renderRail();
+}
+
+/// Refresh status dots / placeholders / tab badges without rebuilding DOM.
+function updateStatusUI() {
+  const ws = activeWs();
+  if (!ws) return;
+  for (const conn of ws.connections) {
+    const ref = els.get(conn.id);
+    if (!ref) continue;
+    const s = live.get(conn.id);
+    const status = s ? s.status : 'off';
+    const dotClass = 'status-dot' +
+      (status === 'connected' ? ' connected' : status === 'connecting' ? ' connecting' : '');
+    if (ref.tileDot) ref.tileDot.className = dotClass;
+    if (ref.railDot) ref.railDot.className = dotClass;
+    if (ref.placeholder) ref.placeholder.hidden = status === 'connected';
+    if (ref.tile) ref.tile.classList.toggle('live', status === 'connected');
+    if (ref.railItem) ref.railItem.classList.toggle('live', status === 'connected');
+  }
+}
+
+// ---------- Tile kebab menu ----------
+let menuEl = null;
+
+function closeTileMenu() {
+  if (menuEl) { menuEl.remove(); menuEl = null; }
+}
+
+function openTileMenu(connId, x, y) {
+  closeTileMenu();
+  const conn = findConn(connId);
+  if (!conn) return;
+  const s = live.get(connId);
+  const connected = s && s.status === 'connected';
+
+  menuEl = document.createElement('div');
+  menuEl.className = 'tile-menu';
+
+  const mk = (text, fn, danger) => {
+    const b = document.createElement('button');
+    b.textContent = text;
+    if (danger) b.className = 'danger';
+    b.addEventListener('click', () => { closeTileMenu(); fn(); });
+    menuEl.appendChild(b);
+  };
+
+  if (connected) {
+    mk('Open session', () => openExpand(connId));
+    mk('Disconnect', () => disconnectConn(connId));
+  } else {
+    mk('Connect', () => connectConn(connId));
+  }
+  mk(isMuted(connId) ? 'Unmute chat notifications' : 'Mute chat notifications', () => toggleMute(connId));
+  mk('Edit connection…', () => openConnModal(connId));
+  mk('Remove from workspace', () => removeConn(connId), true);
+
+  document.body.appendChild(menuEl);
+  const rect = menuEl.getBoundingClientRect();
+  menuEl.style.left = Math.min(x, window.innerWidth - rect.width - 8) + 'px';
+  menuEl.style.top = Math.min(y, window.innerHeight - rect.height - 8) + 'px';
+}
+
+/// App menu (workspaces: export / import, plus the debug log), anchored under
+/// the ⋯ button in the tab bar.
+function openAppMenu() {
+  closeTileMenu();
+  const btn = $('menuBtn');
+  const rect = btn.getBoundingClientRect();
+
+  menuEl = document.createElement('div');
+  menuEl.className = 'tile-menu';
+  const mk = (text, fn) => {
+    const b = document.createElement('button');
+    b.textContent = text;
+    b.addEventListener('click', () => { closeTileMenu(); fn(); });
+    menuEl.appendChild(b);
+  };
+
+  mk('Export workspaces…', exportWorkspaces);
+  mk('Import workspaces…', () => $('importFile').click());
+  mk('Debug log', () => { $('debugDrawer').hidden = !$('debugDrawer').hidden; });
+  mk((videoDisabled ? '☑' : '☐') + ' Disable H.264 video (fixes some crashes)', () => {
+    videoDisabled = !videoDisabled;
+    localStorage.setItem('collabvnc.noVideo', videoDisabled ? '1' : '0');
+    if (videoDisabled) stopVideo();
+    toast(videoDisabled
+      ? 'H.264 video disabled. Re-open a session full-size to test.'
+      : 'H.264 video re-enabled.', 'success');
+  });
+
+  document.body.appendChild(menuEl);
+  const mr = menuEl.getBoundingClientRect();
+  menuEl.style.left = Math.max(8, rect.right - mr.width) + 'px';
+  menuEl.style.top = (rect.bottom + 6) + 'px';
+}
+
+document.addEventListener('click', (e) => {
+  if (menuEl && !menuEl.contains(e.target)) closeTileMenu();
+});
+
+// ============================================================
+// Connections lifecycle
+// ============================================================
+
+async function resolveFrameUrl() {
+  for (const base of FRAME_URLS) {
+    try {
+      const r = await fetch(base + '?sid=0&last=0', { cache: 'no-store' });
+      if (r.status === 200 || r.status === 204) return base;
+    } catch (_) { /* try next */ }
+  }
+  return null;
+}
+
+async function connectConn(connId) {
+  const conn = findConn(connId);
+  if (!conn) return;
+  const existing = live.get(connId);
+  if (existing && existing.status !== 'off') return;
+
+  live.set(connId, { sid: 0, status: 'connecting', fbW: 0, fbH: 0, lastFrame: 0, fetching: false });
+  updateStatusUI();
+  renderTabs();
+
+  try {
+    const canBrowserDecode =
+      typeof createImageBitmap === 'function' && typeof DecompressionStream === 'function';
+    const res = await invoke('connect_vnc', {
+      host: conn.host,
+      port: conn.port,
+      display: conn.display || ':0',
+      password: conn.password || null,
+      collabPort: conn.collab_port || null,
+      name: userName || 'Guest',
+      browserDecode: canBrowserDecode,
+    });
+    const s = live.get(connId);
+    if (!s) { invoke('disconnect_vnc', { sid: res.sid }).catch(() => {}); return; }
+    s.sid = res.sid;
+    s.status = 'connected';
+    s.fbW = res.width;
+    s.fbH = res.height;
+    s.collab = !!res.collab;
+    s.browserDecode = !!res.browser_decode; // backend forwards compressed tiles
+    s.lastFrame = 0;
+    if (s.browserDecode) log('browser-side tile decode active (sid ' + res.sid + ')');
+    const ref = els.get(connId);
+    if (ref && ref.tile) {
+      const canvas = ref.tile.querySelector('canvas');
+      s.tileCanvas = canvas;
+      s.tileCtx = canvas.getContext('2d', { alpha: false }); // opaque framebuffer, see bigCtx
+      canvas.width = res.width;
+      canvas.height = res.height;
+    }
+    if (!frameUrl) {
+      frameUrl = await resolveFrameUrl();
+      if (!frameUrl) toast('Frame transport unavailable', 'error');
+      else log('frame transport: ' + frameUrl);
+    }
+    toast((conn.label || conn.host) + ' connected', 'success');
+  } catch (err) {
+    live.delete(connId);
+    toast('Connect failed: ' + (err.message || err), 'error');
+    log('connect error (' + conn.host + '): ' + (err.message || err));
+  }
+  updateStatusUI();
+  renderTabs();
+}
+
+async function disconnectConn(connId, silent) {
+  const s = live.get(connId);
+  if (!s) return;
+  // Close the expanded view BEFORE dropping the session: closeExpand releases
+  // any modifier the on-screen keyboard is holding down, and that needs a
+  // session it can still send to.
+  if (expandedConn === connId) closeExpand();
+  live.delete(connId);
+  if (s.sid) { try { await invoke('disconnect_vnc', { sid: s.sid }); } catch (_) {} }
+  if (!silent) {
+    const conn = findConn(connId);
+    toast((conn ? conn.label || conn.host : 'session') + ' disconnected');
+  }
+  updateStatusUI();
+  renderTabs();
+}
+
+function removeConn(connId) {
+  disconnectConn(connId, true);
+  const ws = activeWs();
+  if (!ws) return;
+  ws.connections = ws.connections.filter((c) => c.id !== connId);
+  els.delete(connId);
+  persistWorkspaces();
+  renderAll();
+}
+
+async function connectAll() {
+  const ws = activeWs();
+  if (!ws || !ws.connections.length) return;
+  await Promise.allSettled(ws.connections.map((c) => connectConn(c.id)));
+}
+
+// Detect sessions whose backend frame loop died.
+setInterval(async () => {
+  if (!live.size || !_invoke) return;
+  try {
+    const statuses = await invoke('poll_sessions');
+    const bySid = new Map(statuses.map((s) => [s.sid, s]));
+    for (const [connId, s] of [...live.entries()]) {
+      if (s.status !== 'connected') continue;
+      const st = bySid.get(s.sid);
+      if (!st || !st.running) {
+        log('session ' + s.sid + ' ended');
+        disconnectConn(connId);
+      }
+    }
+  } catch (_) {}
+}, 3000);
+
+// Surface new chat messages from every connected session (badges + toasts).
+setInterval(pollAllChats, 2500);
+
+// ============================================================
+// Frame loop — one rAF loop drives every live session.
+// Expanded session: every tick (~60fps). Thumbnails: every 4th (~15fps).
+// ============================================================
+
+let tick = 0;
+
+async function fetchFrame(connId, s) {
+  if (s.fetching || !s.sid || !frameUrl) return;
+  s.fetching = true;
+  try {
+    if (s.browserDecode) {
+      await fetchTiles(connId, s);
+      return;
+    }
+    const r = await fetch(frameUrl + '?sid=' + s.sid + '&last=' + s.lastFrame, { cache: 'no-store' });
+    if (r.status !== 200) return;
+    const buf = await r.arrayBuffer();
+    if (buf.byteLength < 20) return;
+
+    const dv = new DataView(buf);
+    const frame = dv.getUint32(0, true);
+    const x = dv.getUint16(4, true);
+    const y = dv.getUint16(6, true);
+    const w = dv.getUint16(8, true);
+    const h = dv.getUint16(10, true);
+    const fbw = dv.getUint16(12, true);
+    const fbh = dv.getUint16(14, true);
+    const full = dv.getUint16(16, true) & 1;
+    if (fbw === 0 || fbh === 0 || buf.byteLength < 20 + w * h * 4) return;
+
+    const isExpanded = expandedConn === connId;
+
+    // Desktop resize / first frame
+    if (s.fbW !== fbw || s.fbH !== fbh) {
+      s.fbW = fbw;
+      s.fbH = fbh;
+      if (s.tileCanvas) { s.tileCanvas.width = fbw; s.tileCanvas.height = fbh; }
+      if (isExpanded) { bigCanvas.width = fbw; bigCanvas.height = fbh; renderNotesOverlay(); }
+      if (!full) { s.lastFrame = 0; return; }
+    }
+
+    const pixels = new Uint8ClampedArray(buf, 20, w * h * 4);
+    const img = new ImageData(pixels, w, h);
+    if (s.tileCtx) s.tileCtx.putImageData(img, x, y);
+    if (isExpanded) {
+      if (bigCanvas.width !== fbw) { bigCanvas.width = fbw; bigCanvas.height = fbh; }
+      bigCtx.putImageData(img, x, y);
+      fpsCount++;
+    }
+    s.lastFrame = frame;
+  } catch (_) {
+    // transient — frame protocol hiccup
+  } finally {
+    s.fetching = false;
+  }
+}
+
+// ---------- Browser-side tile decode ----------
+// The backend forwards COMPRESSED tiles; we decode (createImageBitmap / zlib)
+// and composite onto the session canvas, never touching raw RGBA on the wire.
+const TILE_FILL = 0, TILE_JPEG = 1, TILE_ZLIB_RGB = 2, TILE_RAW_RGBA = 3,
+      TILE_DESKTOP = 4, TILE_RGB24 = 5, TILE_COPYRECT = 6;
+
+async function inflateDeflate(u8) {
+  const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function rgb24ToImageData(rgb, w, h) {
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0, j = 0; i < w * h; i++, j += 4) {
+    out[j] = rgb[i * 3];
+    out[j + 1] = rgb[i * 3 + 1];
+    out[j + 2] = rgb[i * 3 + 2];
+    out[j + 3] = 255;
+  }
+  return new ImageData(out, w, h);
+}
+
+async function fetchTiles(connId, s) {
+  const url = frameUrl.replace('/poll', '/tiles') + '?sid=' + s.sid;
+  const r = await fetch(url, { cache: 'no-store' });
+  if (r.status !== 200) return;
+  const buf = await r.arrayBuffer();
+  if (buf.byteLength < 4) return;
+
+  const dv = new DataView(buf);
+  let off = 0;
+  const count = dv.getUint32(off, true); off += 4;
+
+  // Parse all tiles, kicking off async decodes in parallel.
+  const ops = [];
+  for (let i = 0; i < count; i++) {
+    if (off + 13 > buf.byteLength) break;
+    const kind = dv.getUint8(off); off += 1;
+    const x = dv.getUint16(off, true); off += 2;
+    const y = dv.getUint16(off, true); off += 2;
+    const w = dv.getUint16(off, true); off += 2;
+    const h = dv.getUint16(off, true); off += 2;
+    const len = dv.getUint32(off, true); off += 4;
+    if (off + len > buf.byteLength) break;
+    const data = new Uint8Array(buf, off, len); off += len;
+    ops.push({ kind, x, y, w, h, data });
+  }
+
+  await Promise.all(ops.map(async (op) => {
+    try {
+      if (op.kind === TILE_JPEG) {
+        op.bmp = await createImageBitmap(new Blob([op.data], { type: 'image/jpeg' }));
+      } else if (op.kind === TILE_ZLIB_RGB) {
+        op.img = rgb24ToImageData(await inflateDeflate(op.data), op.w, op.h);
+      } else if (op.kind === TILE_RGB24) {
+        op.img = rgb24ToImageData(op.data, op.w, op.h);
+      } else if (op.kind === TILE_RAW_RGBA) {
+        op.img = new ImageData(new Uint8ClampedArray(op.data.slice().buffer), op.w, op.h);
+      }
+    } catch (e) { op.err = true; log('tile decode failed: ' + e); }
+  }));
+
+  // Composite in receive order onto the session canvas (+ big canvas if open).
+  const isExpanded = expandedConn === connId;
+  const ctxs = [];
+  if (s.tileCtx) ctxs.push(s.tileCtx);
+  if (isExpanded && bigCtx) ctxs.push(bigCtx);
+
+  for (const op of ops) {
+    if (op.err) continue;
+    if (op.kind === TILE_DESKTOP) { s.fbW = op.w; s.fbH = op.h; }
+    for (const ctx of ctxs) drawTileOp(ctx, op);
+  }
+  if (isExpanded) fpsCount++;
+}
+
+function drawTileOp(ctx, op) {
+  switch (op.kind) {
+    case TILE_FILL:
+      ctx.fillStyle = 'rgb(' + op.data[0] + ',' + op.data[1] + ',' + op.data[2] + ')';
+      ctx.fillRect(op.x, op.y, op.w, op.h);
+      break;
+    case TILE_JPEG:
+      if (op.bmp) ctx.drawImage(op.bmp, op.x, op.y);
+      break;
+    case TILE_ZLIB_RGB:
+    case TILE_RGB24:
+    case TILE_RAW_RGBA:
+      if (op.img) ctx.putImageData(op.img, op.x, op.y);
+      break;
+    case TILE_COPYRECT: {
+      const sx = (op.data[0] << 8) | op.data[1];
+      const sy = (op.data[2] << 8) | op.data[3];
+      ctx.drawImage(ctx.canvas, sx, sy, op.w, op.h, op.x, op.y, op.w, op.h);
+      break;
+    }
+    case TILE_DESKTOP:
+      if (ctx.canvas.width !== op.w || ctx.canvas.height !== op.h) {
+        ctx.canvas.width = op.w;
+        ctx.canvas.height = op.h;
+      }
+      break;
+  }
+}
+
+let fpsCount = 0;
+let fpsTime = 0;
+
+function frameLoop() {
+  requestAnimationFrame(frameLoop);
+  tick++;
+
+  const ws = activeWs();
+  if (!ws || !frameUrl) return;
+
+  for (const conn of ws.connections) {
+    const s = live.get(conn.id);
+    if (!s || s.status !== 'connected') continue;
+    const isExpanded = expandedConn === conn.id;
+    // When the H.264 video pipeline is driving the expanded canvas, skip the
+    // frame:// fetch for it (the hidden thumbnail doesn't need updating).
+    if (isExpanded && videoActive) continue;
+    if (isExpanded || tick % 4 === 0) fetchFrame(conn.id, s);
+  }
+
+  // Live previews in the right-edge switcher drawer.
+  if (expandedConn && dockThumbs.size && tick % 4 === 0) renderDockThumbs();
+
+  // FPS badge for the expanded session
+  if (expandedConn) {
+    const now = performance.now();
+    if (now - fpsTime >= 1000) {
+      $('fpsBadge').textContent = Math.round(fpsCount * 1000 / (now - fpsTime || 1)) + ' fps';
+      fpsCount = 0;
+      fpsTime = now;
+    }
+  }
+}
+
+// ============================================================
+// Chat notifications — bubble new messages up to the grid
+// ============================================================
+
+let chatNotifBusy = false;
+
+function toggleMute(connId) {
+  if (mutedSet.has(connId)) mutedSet.delete(connId);
+  else mutedSet.add(connId);
+  localStorage.setItem('collabvnc.muted', JSON.stringify([...mutedSet]));
+  const ref = els.get(connId);
+  if (ref && ref.mutedIcon) ref.mutedIcon.hidden = !mutedSet.has(connId);
+}
+
+/// Refresh per-tile unread pills (active workspace) and the per-workspace-tab
+/// unread badge, so each tab shows the count of new chats originating in it.
+function updateChatBadges() {
+  for (const ws of workspaces) {
+    let wsTotal = 0;
+    for (const conn of ws.connections) {
+      const s = live.get(conn.id);
+      const n = (s && s.unread) || 0;
+      wsTotal += n;
+      if (ws.id === activeWsId) {
+        const ref = els.get(conn.id);
+        if (ref && ref.chatBadge) {
+          ref.chatBadge.hidden = n === 0;
+          const c = ref.chatBadge.querySelector('.tcb-count');
+          if (c) c.textContent = n > 99 ? '99+' : String(n);
+        }
+      }
+    }
+    const wb = wsBadges.get(ws.id);
+    if (wb) {
+      wb.hidden = wsTotal === 0;
+      wb.textContent = wsTotal > 99 ? '99+' : String(wsTotal);
+    }
+  }
+}
+
+/// Auto-dismissing pop-up for a new chat message; click opens that session.
+function chatToast(conn, msg) {
+  const region = $('toastRegion');
+  if (!region) return;
+  const t = document.createElement('div');
+  t.className = 'toast chat-toast';
+  t.innerHTML =
+    '<div class="ct-icon"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>' +
+    '<div class="ct-body">' +
+      '<div class="ct-head"><span class="ct-from">' + escapeHtml(msg.author || 'Guest') + '</span>' +
+      '<span class="ct-where">' + escapeHtml(conn.label || conn.host) + '</span></div>' +
+      '<div class="ct-text">' + escapeHtml(msg.text) + '</div>' +
+    '</div>';
+  t.addEventListener('click', () => {
+    dismiss();
+    const s = live.get(conn.id);
+    if (s && s.status === 'connected') {
+      if (activeWsId !== findWsOf(conn.id)) switchWorkspace(findWsOf(conn.id));
+      openExpand(conn.id);
+    }
+  });
+  let gone = false;
+  const dismiss = () => {
+    if (gone) return;
+    gone = true;
+    t.style.opacity = '0';
+    setTimeout(() => t.remove(), 350);
+  };
+  region.appendChild(t);
+  setTimeout(dismiss, 5500);
+}
+
+function findWsOf(connId) {
+  const ws = workspaces.find((w) => w.connections.some((c) => c.id === connId));
+  return ws ? ws.id : activeWsId;
+}
+
+/// Poll chat for every connected session so new messages surface even when
+/// that session isn't open. Baselines on first sight (no backfill spam).
+async function pollAllChats() {
+  if (chatNotifBusy || !live.size || !_invoke) return;
+  chatNotifBusy = true;
+  try {
+    for (const [connId, s] of [...live.entries()]) {
+      if (!s || s.status !== 'connected' || !s.sid) continue;
+      let msgs;
+      try { msgs = await invoke('list_chat', { sid: s.sid }); } catch (_) { continue; }
+      const isExpanded = expandedConn === connId;
+
+      if (s.chatSeen == null) { s.chatSeen = msgs.length; if (isExpanded) s.unread = 0; continue; }
+      if (msgs.length < s.chatSeen) s.chatSeen = msgs.length; // history trimmed
+
+      if (isExpanded) { s.chatSeen = msgs.length; s.unread = 0; continue; }
+
+      const fresh = msgs.slice(s.chatSeen);
+      s.chatSeen = msgs.length;
+      if (!fresh.length) continue;
+      const conn = findConn(connId);
+      for (const m of fresh) {
+        if (m.author === userName) continue; // don't notify on our own messages
+        s.unread = (s.unread || 0) + 1;
+        if (conn && !isMuted(connId)) chatToast(conn, m);
+      }
+    }
+  } finally {
+    chatNotifBusy = false;
+    updateChatBadges();
+  }
+}
+
+// ============================================================
+// Whiteboard annotations (shared marker strokes over the screen)
+// ============================================================
+
+function setDrawMode(on) {
+  if (on && collabOff) return; // no collab hub → drawing is disabled
+  drawMode = on;
+  const btn = $('drawModeBtn');
+  if (btn) btn.classList.toggle('active', on);
+  const fb = $('fsDrawBtn'); if (fb) fb.classList.toggle('active', on);
+  $('canvasWrap').classList.toggle('draw-mode', on);
+  $('drawTools').hidden = !on;
+  if (on) { setNoteMode(false); $('vncCursor').hidden = true; }
+}
+
+function annoNorm(e) {
+  const r = annoCanvas.getBoundingClientRect();
+  return [
+    Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+    Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+  ];
+}
+
+/// Redraw the whole annotation layer (synced to the framebuffer canvas size).
+function renderAnno() {
+  if (!annoCanvas || !annoCtx) return;
+  if (annoCanvas.width !== bigCanvas.width || annoCanvas.height !== bigCanvas.height) {
+    annoCanvas.width = bigCanvas.width;
+    annoCanvas.height = bigCanvas.height;
+  }
+  const W = annoCanvas.width, H = annoCanvas.height;
+  annoCtx.clearRect(0, 0, W, H);
+  annoCtx.lineJoin = 'round';
+  annoCtx.lineCap = 'round';
+  const drawOne = (s) => {
+    if (!s || !s.points || !s.points.length) return;
+    annoCtx.strokeStyle = s.color || '#ff5a5a';
+    annoCtx.lineWidth = Math.max(1, (s.width || 0.004) * W);
+    annoCtx.beginPath();
+    annoCtx.moveTo(s.points[0][0] * W, s.points[0][1] * H);
+    for (let i = 1; i < s.points.length; i++) annoCtx.lineTo(s.points[i][0] * W, s.points[i][1] * H);
+    if (s.points.length === 1) annoCtx.lineTo(s.points[0][0] * W + 0.01, s.points[0][1] * H); // dot
+    annoCtx.stroke();
+  };
+  for (const s of annoStrokes) drawOne(s);
+  drawOne(curStroke);
+}
+
+async function refreshStrokes() {
+  const s = expandedSession();
+  if (!s) return;
+  try {
+    const fresh = await invoke('list_strokes', { sid: s.sid });
+    if (JSON.stringify(fresh) !== JSON.stringify(annoStrokes)) {
+      annoStrokes = fresh;
+      renderAnno();
+    }
+  } catch (_) {}
+}
+
+function wireAnnotation() {
+  annoCanvas = $('annoCanvas');
+  if (!annoCanvas) return;
+  annoCtx = annoCanvas.getContext('2d');
+  let drawing = false;
+
+  annoCanvas.addEventListener('pointerdown', (e) => {
+    if (!drawMode) return;
+    drawing = true;
+    try { annoCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+    const r = annoCanvas.getBoundingClientRect();
+    curStroke = { color: drawColor, width: drawWidthPx / Math.max(1, r.width), points: [annoNorm(e)] };
+    renderAnno();
+    e.preventDefault();
+  });
+  annoCanvas.addEventListener('pointermove', (e) => {
+    if (!drawing || !curStroke) return;
+    curStroke.points.push(annoNorm(e));
+    renderAnno();
+  });
+  const finish = () => {
+    if (!drawing) return;
+    drawing = false;
+    if (curStroke && curStroke.points.length) {
+      annoStrokes.push(curStroke);
+      const s = expandedSession();
+      if (s) {
+        invoke('add_stroke', {
+          sid: s.sid,
+          stroke: { id: '', color: curStroke.color, width: curStroke.width, points: curStroke.points, author: userName || 'Guest', created_at: 0 },
+        }).catch(() => {});
+      }
+    }
+    curStroke = null;
+    renderAnno();
+  };
+  annoCanvas.addEventListener('pointerup', finish);
+  annoCanvas.addEventListener('pointercancel', finish);
+}
+
+function clearStrokes() {
+  const s = expandedSession();
+  annoStrokes = [];
+  curStroke = null;
+  renderAnno();
+  if (s) invoke('clear_strokes', { sid: s.sid }).catch(() => {});
+}
+
+// ============================================================
+// Expanded session view (input + chat + notes live here)
+// ============================================================
+
+function expandedSession() { return expandedConn ? live.get(expandedConn) : null; }
+
+function openExpand(connId) {
+  const conn = findConn(connId);
+  const s = live.get(connId);
+  if (!conn || !s || s.status !== 'connected') return;
+
+  expandedConn = connId;
+  $('expandTitle').textContent = (conn.label || conn.host) + '  ·  ' + conn.host + ':' + conn.port;
+  $('expandDot').className = 'status-dot connected';
+  $('expandView').hidden = false;
+  bigCanvas.width = s.fbW || 800;
+  bigCanvas.height = s.fbH || 600;
+  s.lastFrame = 0; // force full repaint into the big canvas (raw path)
+  // Browser-decode tiles are deltas — seed the big canvas from the live
+  // thumbnail so the expanded view starts complete, then deltas apply to both.
+  if (s.browserDecode && s.tileCanvas) {
+    try { bigCtx.drawImage(s.tileCanvas, 0, 0); } catch (_) {}
+  }
+  fpsCount = 0;
+  fpsTime = performance.now();
+  $('canvasWrap').focus();
+
+  notes = [];
+  chat = [];
+  renderNotesOverlay();
+  renderNotesList();
+  renderChat();
+  refreshMonitors();
+  refreshPresence(); // detect collab hub → hide collab UI against plain servers
+  annoStrokes = [];
+  curStroke = null;
+  setDrawMode(false);
+  // Restore this connection's saved layout. New connections default to the
+  // collaboration view, which docks (and auto-opens) the collab sidebar; fill
+  // view keeps the pane collapsed.
+  layoutScaled = (layoutByConn[connId] || 'scaled') === 'scaled';
+  applyLayout();
+  document.body.classList.toggle('sidebar-closed', !layoutScaled);
+  renderExpandDock();
+  resetZoom();
+  // Re-fit once layout has settled (stage size can be 0 the instant the view
+  // is unhidden), so the framebuffer fills the window on first open.
+  setTimeout(() => { if (expandedConn) { resetZoom(); if (zcCollapsed) { zcClamp(); zcApply(); } } }, 60);
+  // Reset the file browser for the new session.
+  ftPath = '';
+  ftTransfers.clear();
+  stopFtPoll();
+  $('ftList').innerHTML = '';
+  renderTransfers();
+  renderAnno();
+  refreshStrokes();
+  loadCollab();
+  refreshPresence();
+  startChatPolling();
+
+  // Opening a session marks its chat as read.
+  s.unread = 0;
+  updateChatBadges();
+
+  // Try the low-latency H.264 pipeline; frame:// keeps running as fallback.
+  log('expand sid ' + s.sid + ': fb ' + s.fbW + 'x' + s.fbH +
+      ', canvas ' + bigCanvas.width + 'x' + bigCanvas.height +
+      ', browserDecode=' + !!s.browserDecode + ', video=' + (videoDisabled ? 'off' : 'on'));
+  startVideo(conn, s);
+}
+
+function closeExpand() {
+  if (!expandedConn) return;
+  const s = live.get(expandedConn);
+  // Release held modifiers while the session is still addressable — clearing
+  // expandedConn first would leave a locked Ctrl stuck down on the host.
+  oskReleaseMods();
+  expandedConn = null;
+  if (isFullscreen()) { setOsFullscreen(false).catch(() => {}); applyFullscreenUI(false); }
+  stopVideo();
+  stopChatPolling();
+  setNoteMode(false);
+  setDrawMode(false);
+  setOsk(false);
+  hideDeskmap();
+  $('monitorWrap').hidden = true;
+  resetZoom();
+  dockThumbs.clear();
+  $('expandDock').innerHTML = '';
+  $('expandDock').classList.remove('show', 'open');
+  document.body.classList.remove('dock-open');
+  $('expandView').hidden = true;
+  if (s) s.lastFrame = 0; // tile gets a fresh full frame
+}
+
+// ============================================================
+// H.264 / WebCodecs video pipeline (expanded session)
+// ============================================================
+
+let videoWS = null;
+let videoDecoder = null;
+let videoActive = false;   // true once a stream is up (suppresses frame:// for the expanded tile)
+let videoStarted = false;  // true once the first keyframe has been decoded
+let videoTs = 0;
+
+/// Attempt to stream H.264 for the expanded session via WebCodecs. Returns
+/// silently and leaves the frame:// path running if anything is unavailable.
+function startVideo(conn, s) {
+  stopVideo();
+  if (videoDisabled) {
+    log('H.264 video disabled (troubleshooting) — using frame:// transport');
+    return;
+  }
+  if (typeof window.VideoDecoder === 'undefined' || typeof window.EncodedVideoChunk === 'undefined') {
+    log('WebCodecs unavailable — using frame:// transport');
+    return;
+  }
+  const port = conn.video_port || (conn.port + 2);
+  let ws;
+  try {
+    ws = new WebSocket('ws://' + conn.host + ':' + port);
+  } catch (e) {
+    log('video ws failed: ' + e);
+    return;
+  }
+  ws.binaryType = 'arraybuffer';
+  videoWS = ws;
+  videoStarted = false;
+  videoTs = 0;
+  let decoder = null;
+
+  ws.onmessage = async (ev) => {
+    if (ws !== videoWS) return; // stale socket
+    if (typeof ev.data === 'string') {
+      let cfg;
+      try { cfg = JSON.parse(ev.data); } catch (_) { return; }
+      if (cfg.type !== 'config') return;
+      // Ask for the platform's hardware decoder explicitly — VideoToolbox on
+      // macOS (the media engine on Apple silicon), Media Foundation on Windows.
+      // The default, 'no-preference', lets the engine quietly pick a software
+      // decoder. Software is kept only as the fallback when no hardware decoder
+      // accepts this stream.
+      let decConfig = { codec: cfg.codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' };
+      let hwDecode = true;
+      try {
+        let sup = await VideoDecoder.isConfigSupported(decConfig);
+        if (!sup || !sup.supported) {
+          hwDecode = false;
+          decConfig = { codec: cfg.codec, optimizeForLatency: true };
+          sup = await VideoDecoder.isConfigSupported(decConfig);
+        }
+        if (!sup || !sup.supported) { log('codec ' + cfg.codec + ' unsupported — frame:// fallback'); stopVideo(); return; }
+      } catch (_) { stopVideo(); return; }
+      decoder = new VideoDecoder({
+        output: (frame) => { drawVideoFrame(frame); },
+        error: (e) => { log('video decode error: ' + e); stopVideo(); },
+      });
+      try { decoder.configure(decConfig); } catch (e) { log('configure failed: ' + e); stopVideo(); return; }
+      videoDecoder = decoder;
+      videoActive = true;
+      log('H.264 video stream active (' + cfg.codec + ', ' + (hwDecode ? 'hardware' : 'software') + ' decode)');
+      return;
+    }
+    // Binary: [1-byte keyframe flag][Annex-B access unit]
+    if (!videoDecoder) return;
+    const bytes = new Uint8Array(ev.data);
+    const key = bytes[0] === 1;
+    if (!videoStarted && !key) return; // wait for the first keyframe
+    videoStarted = true;
+    try {
+      const chunk = new EncodedVideoChunk({
+        type: key ? 'key' : 'delta',
+        timestamp: videoTs,
+        data: bytes.subarray(1),
+      });
+      videoTs += 33333; // ~30fps in µs; only needs to be monotonic
+      videoDecoder.decode(chunk);
+    } catch (e) {
+      log('chunk decode threw: ' + e);
+    }
+  };
+  ws.onerror = () => { if (ws === videoWS) log('video ws error — frame:// fallback'); };
+  ws.onclose = () => { if (ws === videoWS) { videoActive = false; if (s) s.lastFrame = 0; } };
+}
+
+function drawVideoFrame(frame) {
+  try {
+    if (expandedConn && bigCtx && videoActive) {
+      const w = frame.displayWidth || frame.codedWidth;
+      const h = frame.displayHeight || frame.codedHeight;
+      if (bigCanvas.width !== w || bigCanvas.height !== h) {
+        bigCanvas.width = w;
+        bigCanvas.height = h;
+      }
+      bigCtx.drawImage(frame, 0, 0);
+      fpsCount++;
+    }
+  } finally {
+    frame.close();
+  }
+}
+
+function stopVideo() {
+  if (videoWS) { try { videoWS.close(); } catch (_) {} videoWS = null; }
+  if (videoDecoder) { try { videoDecoder.close(); } catch (_) {} videoDecoder = null; }
+  videoActive = false;
+  videoStarted = false;
+  // Force the frame:// path to repaint the canvas if we fell back.
+  const s = expandedSession();
+  if (s) s.lastFrame = 0;
+}
+
+// ---------- Input forwarding (expanded only) ----------
+
+let mouseButtons = 0;
+let lastMoveSent = 0;
+
+function fbCoords(e) {
+  const rect = bigCanvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(bigCanvas.width - 1, Math.round((e.clientX - rect.left) * bigCanvas.width / rect.width))),
+    y: Math.max(0, Math.min(bigCanvas.height - 1, Math.round((e.clientY - rect.top) * bigCanvas.height / rect.height))),
+  };
+}
+
+function sendPointer(buttons, x, y) {
+  const s = expandedSession();
+  if (!s) return;
+  invoke('send_input', { sid: s.sid, buttonMask: buttons, x, y }).catch(() => {});
+}
+
+const KEYSYMS = {
+  Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
+  Insert: 0xff63, Delete: 0xffff, Home: 0xff50, End: 0xff57,
+  PageUp: 0xff55, PageDown: 0xff56,
+  ArrowLeft: 0xff51, ArrowUp: 0xff52, ArrowRight: 0xff53, ArrowDown: 0xff54,
+  Shift: 0xffe1, Control: 0xffe3, Alt: 0xffe9, Meta: 0xffeb,
+  CapsLock: 0xffe5, ContextMenu: 0xff67, PrintScreen: 0xff61, Pause: 0xff13,
+  F1: 0xffbe, F2: 0xffbf, F3: 0xffc0, F4: 0xffc1, F5: 0xffc2, F6: 0xffc3,
+  F7: 0xffc4, F8: 0xffc5, F9: 0xffc6, F10: 0xffc7, F11: 0xffc8, F12: 0xffc9,
+};
+
+// The character a key produces with no modifiers, from its physical position.
+function baseCharFromCode(code, shift) {
+  let m = /^Key([A-Z])$/.exec(code || '');
+  if (m) return shift ? m[1] : m[1].toLowerCase();
+  m = /^Digit([0-9])$/.exec(code || '');
+  return m ? m[1] : null;
+}
+
+function keysymFor(e) {
+  // macOS: ⌘ does on the host what Ctrl does. A Mac user reaching for copy,
+  // paste or undo presses ⌘, and the host expects Ctrl — forwarding it as Super
+  // would turn ⌘C into Win+C.
+  if (IS_MAC && e.key === 'Meta') return 0xffe3;
+  if (KEYSYMS[e.key] !== undefined) return KEYSYMS[e.key];
+  // macOS: ⌥ composes characters (⌥F types "ƒ", ⌥E is a dead key), but on the
+  // host Alt+F means "open the File menu". Send the key physically pressed.
+  if (IS_MAC && e.altKey) {
+    const c = baseCharFromCode(e.code, e.shiftKey);
+    if (c) return c.codePointAt(0);
+  }
+  if (e.key.length === 1) {
+    const cp = e.key.codePointAt(0);
+    if (cp >= 0x20 && cp <= 0xff) return cp;
+    return 0x01000000 + cp;
+  }
+  return null;
+}
+
+// Send Ctrl+Alt+Del to the host as one chord (Ctrl+Alt held, Del tapped).
+function sendCtrlAltDel() {
+  const s = expandedSession();
+  if (!s) return;
+  const C = 0xffe3, A = 0xffe9, DEL = 0xffff;
+  const seq = [[C, true], [A, true], [DEL, true], [DEL, false], [A, false], [C, false]];
+  for (const [keysym, down] of seq) invoke('send_key', { sid: s.sid, down, keysym }).catch(() => {});
+}
+
+// ---------- In-page on-screen keyboard ----------
+// A glass keyboard drawn over the content; keys go to the host via send_key.
+// Shift/Ctrl/Alt latch (tap = one-shot, hold = stays held) so hotkeys are
+// reachable one finger at a time. Useful on touchscreens / 2-in-1s.
+const OSK_LAYERS = {
+  abc: [
+    ['Esc', 'Tab', '←', '↑', '↓', '→'],
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+    ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
+    ['Shift', 'z', 'x', 'c', 'v', 'b', 'n', 'm', 'Bksp'],
+    ['?123', 'Ctrl', 'Alt', 'Space', 'Enter'],
+  ],
+  sym: [
+    ['Esc', 'Tab', '←', '↑', '↓', '→'],
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['!', '@', '#', '$', '%', '^', '&', '*', '(', ')'],
+    ['-', '_', '=', '+', '[', ']', '{', '}', ';'],
+    [':', "'", '"', ',', '.', '/', '?', '\\', 'Bksp'],
+    ['ABC', 'Ctrl', 'Alt', 'Space', 'Enter'],
+  ],
+};
+const OSK_SPECIAL = {
+  Esc: 0xff1b, Tab: 0xff09, Bksp: 0xff08, Enter: 0xff0d,
+  '←': 0xff51, '↑': 0xff52, '↓': 0xff54, '→': 0xff53,
+};
+const OSK_GLYPH = { Bksp: '⌫', Enter: '⏎', Shift: '⇧' };
+const OSK_UTIL = new Set(['Esc', 'Tab', '←', '↑', '↓', '→']);
+
+// Modifiers latch, so a multi-key hotkey doesn't need three hands. Shift, Ctrl
+// and Alt are each in one of three states:
+//   off    — not applied
+//   armed  — wraps the NEXT keystroke only, then clears itself
+//   locked — actually held down on the host until you turn it off, so Ctrl+C
+//            then Ctrl+V, Shift+arrow selections and Ctrl+click all work
+// Tap cycles off → armed → locked → off; press and hold jumps straight to
+// locked. A locked modifier is a real key held on the host, so every path that
+// leaves the keyboard or the session has to let go of it (see oskReleaseMods).
+const MOD_OFF = 0, MOD_ARMED = 1, MOD_LOCKED = 2;
+const MOD_SHIFT = 0xffe1, MOD_CTRL = 0xffe3, MOD_ALT = 0xffe9;
+// Press order for wrapped modifiers; they're released in reverse.
+const OSK_MOD_ORDER = [MOD_CTRL, MOD_ALT, MOD_SHIFT];
+const OSK_MOD_KEY = { Ctrl: MOD_CTRL, Alt: MOD_ALT, Shift: MOD_SHIFT };
+const OSK_HOLD_MS = 400;
+const OSK_MOD_TITLE = 'Tap = next key only · tap again or press and hold = stays held';
+
+let oskOn = false, oskLayer = 'abc';
+let oskMods = {};   // keysym → MOD_OFF | MOD_ARMED | MOD_LOCKED
+function oskModState(sym) { return oskMods[sym] || MOD_OFF; }
+function oskShiftOn() { return oskModState(MOD_SHIFT) !== MOD_OFF; }
+
+function oskSend(down, keysym) {
+  const s = expandedSession(); if (!s) return;
+  invoke('send_key', { sid: s.sid, down, keysym }).catch(() => {});
+}
+
+// Move one modifier to a new state, pressing or releasing it on the host as it
+// enters or leaves the locked (held-down) state.
+function oskSetMod(sym, state) {
+  const was = oskModState(sym);
+  if (was === state) return;
+  if (state === MOD_LOCKED) oskSend(true, sym);
+  else if (was === MOD_LOCKED) oskSend(false, sym);
+  oskMods[sym] = state;
+  oskRefreshMods();
+}
+function oskCycleMod(sym) {
+  const st = oskModState(sym);
+  oskSetMod(sym, st === MOD_OFF ? MOD_ARMED : st === MOD_ARMED ? MOD_LOCKED : MOD_OFF);
+}
+// The host released this modifier by some other route (the user tapped the
+// physical Ctrl, say). Drop our lock without sending a second release, so the
+// keyboard doesn't advertise a hold the host no longer has.
+function oskForgetMod(sym) {
+  if (oskModState(sym) === MOD_OFF) return;
+  oskMods[sym] = MOD_OFF;
+  oskRefreshMods();
+}
+
+// Let go of anything still held on the host. Closing the keyboard or the
+// session must never strand a Ctrl in the down position.
+function oskReleaseMods() {
+  for (const sym of OSK_MOD_ORDER) {
+    if (oskModState(sym) === MOD_LOCKED) oskSend(false, sym);
+  }
+  oskMods = {};
+  oskRefreshMods();
+}
+
+// Send one keystroke wrapped in the armed modifiers — locked ones are already
+// down, so they're neither re-pressed nor cleared.
+function oskType(sym) {
+  const armed = OSK_MOD_ORDER.filter((m) => oskModState(m) === MOD_ARMED);
+  for (const m of armed) oskSend(true, m);
+  oskSend(true, sym); oskSend(false, sym);
+  for (let i = armed.length - 1; i >= 0; i--) oskSend(false, armed[i]);
+  if (armed.length) {
+    for (const m of armed) oskMods[m] = MOD_OFF;
+    oskRefreshMods();
+  }
+}
+function oskTypeChar(ch) { const cp = ch.codePointAt(0); oskType(cp <= 0xff ? cp : 0x01000000 + cp); }
+
+// Repaint modifier state and letter case in place. Rebuilding the keyboard here
+// would tear out the very button whose press-and-hold is still in progress.
+// Cached key nodes, refreshed by buildOsk, so typing never re-walks the DOM.
+let oskModEls = [], oskLetterEls = [];
+let oskShiftShown = null;  // Shift state currently rendered on the letter keys
+
+// Which key each finger is holding: press feedback has to come from script
+// (pointerdown is preventDefault'd, which also stops :active applying on
+// touch), and two-thumb typing needs both keys lit independently.
+const oskDown = new Map();
+function oskFlash(e) {
+  e.currentTarget.classList.add('pressed');
+  oskDown.set(e.pointerId, e.currentTarget);
+}
+function oskUnflash(e) {
+  const b = oskDown.get(e.pointerId);
+  if (!b) return;
+  b.classList.remove('pressed');
+  oskDown.delete(e.pointerId);
+}
+window.addEventListener('pointerup', oskUnflash, true);
+window.addEventListener('pointercancel', oskUnflash, true);
+
+function oskRefreshMods() {
+  for (const b of oskModEls) {
+    const st = oskModState(OSK_MOD_KEY[b.dataset.key]);
+    b.classList.toggle('active', st === MOD_ARMED);
+    b.classList.toggle('locked', st === MOD_LOCKED);
+    b.setAttribute('aria-pressed', st === MOD_OFF ? 'false' : 'true');
+  }
+  // Relabelling 26 keys rewrites text and forces layout — only do it when the
+  // Shift state actually changed, not after every keystroke.
+  const shifted = oskShiftOn();
+  if (shifted !== oskShiftShown) {
+    oskShiftShown = shifted;
+    for (const b of oskLetterEls) {
+      b.textContent = shifted ? b.dataset.key.toUpperCase() : b.dataset.key.toLowerCase();
+    }
+  }
+}
+
+function buildOsk() {
+  const osk = $('osk'); if (!osk) return;
+  osk.innerHTML = '';
+  for (const row of OSK_LAYERS[oskLayer]) {
+    const r = document.createElement('div'); r.className = 'osk-row';
+    for (const key of row) {
+      const b = document.createElement('button');
+      b.className = 'osk-key'; b.dataset.key = key;
+      let label = key;
+      if (key === 'Space') { b.classList.add('space'); label = ''; }
+      else if (key === 'Bksp' || key === 'Enter') { b.classList.add('wide'); label = OSK_GLYPH[key]; }
+      else if (key === 'Shift') { b.classList.add('wide', 'mod'); label = OSK_GLYPH.Shift; }
+      else if (key === '?123' || key === 'ABC') { b.classList.add('wide'); }
+      else if (key === 'Ctrl' || key === 'Alt') { b.classList.add('mod'); }
+      else if (OSK_UTIL.has(key)) { b.classList.add('util'); }
+      b.textContent = label;
+      if (OSK_MOD_KEY[key] !== undefined) {
+        b.dataset.mod = OSK_MOD_KEY[key];
+        b.title = OSK_MOD_TITLE;
+        b.addEventListener('pointerdown', oskModPress);
+      } else {
+        b.addEventListener('pointerdown', oskPress);
+      }
+      r.appendChild(b);
+    }
+    osk.appendChild(r);
+  }
+  const all = [...osk.querySelectorAll('.osk-key')];
+  oskModEls = all.filter((b) => OSK_MOD_KEY[b.dataset.key] !== undefined);
+  oskLetterEls = all.filter((b) => /^[a-z]$/i.test(b.dataset.key || ''));
+  oskShiftShown = null;  // fresh nodes: force one relabel
+  oskDown.clear();       // the nodes those fingers were holding are gone
+  oskRefreshMods();      // sets modifier highlighting and letter case
+}
+
+// Tap cycles the modifier; press and hold locks it immediately. The release
+// listener lives on the window so a finger that slides off the key — or a
+// relabel that swaps the key's text — can't strand the gesture.
+function oskModPress(e) {
+  e.preventDefault();
+  oskFlash(e);
+  const sym = parseInt(e.currentTarget.dataset.mod, 10);
+  let locked = false;
+  const timer = setTimeout(() => { locked = true; oskSetMod(sym, MOD_LOCKED); }, OSK_HOLD_MS);
+  const up = () => {
+    clearTimeout(timer);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    if (!locked) oskCycleMod(sym);
+  };
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+}
+
+function oskPress(e) {
+  e.preventDefault();
+  oskFlash(e); // light the key on this frame, before any other work
+  const key = e.currentTarget.dataset.key;
+  if (key === '?123') { oskLayer = 'sym'; buildOsk(); return; }
+  if (key === 'ABC') { oskLayer = 'abc'; buildOsk(); return; }
+  if (key === 'Space') { oskTypeChar(' '); return; }
+  if (OSK_SPECIAL[key] !== undefined) { oskType(OSK_SPECIAL[key]); return; }
+  // Letters follow the Shift state; everything else types as labelled.
+  oskTypeChar(oskShiftOn() && key.length === 1 ? key.toUpperCase() : key);
+}
+
+function setOsk(on) {
+  oskOn = on;
+  document.body.classList.toggle('osk-on', on);
+  const btn = $('oskBtn'); if (btn) btn.classList.toggle('active', on);
+  if (on) buildOsk();
+  else { oskReleaseMods(); oskLayer = 'abc'; }
+}
+
+function sendHostKey(down, keysym) {
+  const s = expandedSession();
+  if (s) invoke('send_key', { sid: s.sid, down, keysym }).catch(() => {});
+}
+
+// Every key the host has been told is down and not yet released.
+const hostDown = new Set();
+// macOS: keys pressed while ⌘ is held. WebKit never delivers the keyup of a key
+// released under ⌘, so without this ⌘C leaves "c" down on the host — repeating
+// until something else happens to release it.
+const underCmd = new Set();
+
+function releaseHostKeys(keys) {
+  for (const k of keys) { sendHostKey(false, k); hostDown.delete(k); }
+}
+
+function handleKey(e, down) {
+  if (!expandedConn || noteMode || drawMode || panMode) return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+  if (e.key === 'Escape') return; // reserved: close expand
+  const sym = keysymFor(e);
+  if (sym === null) return;
+  e.preventDefault();
+  // Releasing a modifier on the physical keyboard releases it on the host too,
+  // even if the on-screen keyboard was the one holding it down.
+  if (!down) oskForgetMod(sym);
+  if (IS_MAC) {
+    if (e.key === 'Meta') {
+      // Release what WebKit will never send a keyup for BEFORE ⌘ (→ Ctrl) comes
+      // up, so the host sees c-up then Ctrl-up: a clean chord.
+      if (!down) { releaseHostKeys([...underCmd].reverse()); underCmd.clear(); }
+    } else if (e.metaKey) {
+      if (down) underCmd.add(sym); else underCmd.delete(sym);
+    }
+  }
+  if (down) hostDown.add(sym); else hostDown.delete(sym);
+  sendHostKey(down, sym);
+}
+
+// Leaving the window mid-chord — ⌘Tab on a Mac, Alt+Tab on Windows — sends the
+// keyups to whatever app took focus, never to us. Release everything we still
+// hold on the host, newest first, or it stays held there.
+window.addEventListener('blur', () => {
+  if (!hostDown.size) return;
+  releaseHostKeys([...hostDown].reverse());
+  underCmd.clear();
+});
+
+// ---------- Wheel & trackpad ----------
+
+// A wheel event's delta in pixels, whatever unit it arrived in.
+function wheelPx(e, axis) {
+  const d = axis === 'x' ? e.deltaX : e.deltaY;
+  return e.deltaMode === 1 ? d * 33 : e.deltaMode === 2 ? d * 400 : d;
+}
+// Multiplicative zoom from a wheel delta: one 100px mouse notch ≈ ×1.25, and a
+// trackpad pinch's small deltas compound smoothly.
+function wheelZoomFactor(dy) { return Math.exp(-dy * 0.0022); }
+// Deltas at least this big come from a wheel notch, not a trackpad glide.
+const WHEEL_NOTCH_MIN = 40;
+// Trackpad pixels per host scroll step.
+const WHEEL_TRACKPAD_STEP = 80;
+let wheelAcc = 0;
+
+// ---------- Zoom & pan (client-side view transform) ----------
+
+// Scale at which the canvas is laid out to fit the stage (CSS max-width/height),
+// relative to native. offsetWidth is the layout size and is NOT affected by the
+// wrap's CSS transform, so this is stable to read at any time. <= 1 normally
+// (the canvas is only ever shrunk to fit, never upscaled by CSS).
+function fitScale() {
+  if (!bigCanvas || !bigCanvas.width) return 1;
+  const disp = bigCanvas.offsetWidth;
+  return disp > 0 ? disp / bigCanvas.width : 1;
+}
+// Smallest allowed zoom: you can't zoom out past "fit".
+function zoomMin() { return Math.min(1, fitScale()); }
+// The actual CSS transform multiplier applied on top of the fitted layout.
+function transformScale() { return zoom / fitScale(); }
+
+// Native-relative scale that makes the framebuffer FILL the available stage
+// area — allows upscaling above 100%, so a small remote still uses the whole
+// window/display instead of leaving a big empty gutter. Measures the stage's
+// CONTENT box (minus its padding) so the fill is exact at any padding.
+function fillZoom() {
+  const stage = $('canvasWrap') && $('canvasWrap').parentElement;
+  const natW = bigCanvas.width || 1, natH = bigCanvas.height || 1;
+  let vw = 0, vh = 0;
+  if (stage) {
+    const cs = getComputedStyle(stage);
+    vw = stage.clientWidth - parseFloat(cs.paddingLeft || 0) - parseFloat(cs.paddingRight || 0);
+    vh = stage.clientHeight - parseFloat(cs.paddingTop || 0) - parseFloat(cs.paddingBottom || 0);
+  }
+  if (!(vw > 0)) vw = window.innerWidth || natW;
+  if (!(vh > 0)) vh = window.innerHeight || natH;
+  return Math.min(vw / natW, vh / natH);
+}
+
+let lastCursorClientX = 0, lastCursorClientY = 0;
+// Keep the custom cursor a constant on-screen size at any zoom: the wrap is
+// scaled by t, so counter-scale the cursor by 1/t (tip anchored via origin 0,0).
+function positionCursor() {
+  const cursor = $('vncCursor');
+  const wrap = $('canvasWrap');
+  if (!cursor || !wrap || cursor.hidden) return;
+  const wr = wrap.getBoundingClientRect();
+  const t = transformScale() || 1;
+  const lx = (lastCursorClientX - wr.left - 5) / t;
+  const ly = (lastCursorClientY - wr.top - 2) / t;
+  cursor.style.transform = 'translate(' + lx + 'px,' + ly + 'px) scale(' + (1 / t) + ')';
+}
+
+function applyTransform() {
+  const wrap = $('canvasWrap');
+  if (!wrap) return;
+  const t = transformScale();
+  wrap.style.transform = `translate(${panX}px, ${panY}px) scale(${t})`;
+  const lvl = $('zoomLevel');
+  if (lvl) lvl.textContent = Math.round(zoom * 100) + '%';
+  // Pan only matters when the view is larger than the stage (transform > 1).
+  const overflow = t > 1.0001;
+  const panBtn = $('zoomPanBtn');
+  if (panBtn) panBtn.disabled = !overflow;
+  if (!overflow && panMode) setPanMode(false);
+  // Clamp the pan so a MANUALLY zoomed view can't be dragged off into empty
+  // gutters. Skip in fit mode (resetZoom already centers it) — a fill scale can
+  // be slightly >1, and clamping that near-zero overflow would shove the view
+  // off. Clamp per-axis, and only when that axis genuinely overflows (>1px).
+  if (overflow && !fitView) {
+    const stage = wrap.parentElement;
+    const sRect = stage.getBoundingClientRect();
+    const wRect = wrap.getBoundingClientRect();
+    const overX = wRect.width - stage.clientWidth;
+    const overY = wRect.height - stage.clientHeight;
+    let dpx = 0, dpy = 0;
+    if (overX > 1) {
+      const scrollLeft = sRect.left - wRect.left;
+      dpx = scrollLeft - Math.min(Math.max(0, scrollLeft), overX);
+    }
+    if (overY > 1) {
+      const scrollTop = sRect.top - wRect.top;
+      dpy = scrollTop - Math.min(Math.max(0, scrollTop), overY);
+    }
+    if (dpx || dpy) {
+      panX += dpx; panY += dpy;
+      wrap.style.transform = `translate(${panX}px, ${panY}px) scale(${t})`;
+    }
+  }
+  positionCursor();     // keep cursor size correct after a zoom change
+  updateScrollbars();   // reflect the zoomed viewport in the themed scrollbars
+}
+
+// Reflect the current zoomed viewport on the themed scrollbars (thumb size +
+// position from the on-screen content vs. stage rectangles).
+function updateScrollbars() {
+  const wrap = $('canvasWrap'); if (!wrap) return;
+  const stage = wrap.parentElement;
+  const hEl = $('zoomScrollH'), vEl = $('zoomScrollV');
+  const hTh = $('zoomThumbH'), vTh = $('zoomThumbV');
+  if (!stage || !hEl || !vEl) return;
+  const sRect = stage.getBoundingClientRect();
+  const wRect = wrap.getBoundingClientRect();
+  const viewW = stage.clientWidth, viewH = stage.clientHeight;
+  const overX = wRect.width - viewW, overY = wRect.height - viewH;
+  if (overX > 1) {
+    hEl.hidden = false; hEl.classList.add('show');
+    const track = hEl.clientWidth || 1;
+    const thumb = Math.max(30, track * (viewW / wRect.width));
+    const scrollLeft = Math.min(Math.max(0, sRect.left - wRect.left), overX);
+    hTh.style.width = thumb + 'px';
+    hTh.style.left = (scrollLeft / overX) * (track - thumb) + 'px';
+  } else { hEl.classList.remove('show'); hEl.hidden = true; }
+  if (overY > 1) {
+    vEl.hidden = false; vEl.classList.add('show');
+    const track = vEl.clientHeight || 1;
+    const thumb = Math.max(30, track * (viewH / wRect.height));
+    const scrollTop = Math.min(Math.max(0, sRect.top - wRect.top), overY);
+    vTh.style.height = thumb + 'px';
+    vTh.style.top = (scrollTop / overY) * (track - thumb) + 'px';
+  } else { vEl.classList.remove('show'); vEl.hidden = true; }
+}
+
+// Drag a scrollbar thumb to pan (maps thumb travel → panX/panY).
+function wireZoomScrollbar(thumbId, scrollId, horizontal) {
+  const thumb = document.getElementById(thumbId);
+  if (!thumb) return;
+  thumb.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const wrap = $('canvasWrap'); const stage = wrap.parentElement;
+    try { thumb.setPointerCapture(e.pointerId); } catch (_) {}
+    // Kill the wrap's transform transition while dragging — otherwise the
+    // animated transform lags and the thumb (measured from the live rect)
+    // chases a moving target and jitters.
+    wrap.classList.add('no-anim');
+    let last = horizontal ? e.clientX : e.clientY;
+    const move = (ev) => {
+      const cur = horizontal ? ev.clientX : ev.clientY;
+      const d = cur - last; last = cur;
+      const wRect = wrap.getBoundingClientRect();
+      const track = (horizontal ? $(scrollId).clientWidth : $(scrollId).clientHeight) || 1;
+      const over = (horizontal ? wRect.width - stage.clientWidth : wRect.height - stage.clientHeight);
+      const thumbLen = horizontal ? thumb.clientWidth : thumb.clientHeight;
+      if (over <= 0 || track - thumbLen <= 0) return;
+      const dScroll = d * over / (track - thumbLen);
+      if (horizontal) panX -= dScroll; else panY -= dScroll;
+      applyTransform();
+    };
+    const up = () => {
+      thumb.removeEventListener('pointermove', move);
+      thumb.removeEventListener('pointerup', up);
+      wrap.classList.remove('no-anim');
+    };
+    thumb.addEventListener('pointermove', move);
+    thumb.addEventListener('pointerup', up);
+  });
+}
+
+/// Set zoom (native-relative), keeping the screen point (cx, cy) fixed (focal).
+function setZoom(next, cx, cy) {
+  fitView = false; // user chose an explicit zoom → stop auto-refilling on resize
+  const z = Math.max(zoomMin(), Math.min(ZOOM_MAX, next));
+  const wrap = $('canvasWrap');
+  if (wrap && cx !== undefined) {
+    const fit = fitScale();
+    const tOld = zoom / fit, tNew = z / fit;
+    const r = wrap.getBoundingClientRect();
+    const localX = (cx - r.left) / tOld;
+    const localY = (cy - r.top) / tOld;
+    panX += localX * (tOld - tNew);
+    panY += localY * (tOld - tNew);
+  }
+  zoom = z;
+  if (transformScale() <= 1.0001) { panX = 0; panY = 0; }
+  applyTransform();
+}
+
+// "Fit" fills the available area in BOTH windowed and fullscreen modes —
+// upscaling a smaller remote so it uses the whole window/display rather than
+// sitting native-size in a sea of padding. The result is centered in the stage.
+function resetZoom() {
+  setPanMode(false);
+  fitView = true;
+  zoom = fillZoom();
+  // Center the (possibly upscaled) view. With transform-origin 0,0 and the
+  // wrap flex-centered at its layout size, this pan re-centers after scaling.
+  const t = transformScale();
+  const w = bigCanvas.offsetWidth || bigCanvas.width;
+  const h = bigCanvas.offsetHeight || bigCanvas.height;
+  panX = w * (1 - t) / 2;
+  panY = h * (1 - t) / 2;
+  applyTransform();
+}
+
+// "100%" — native 1:1 server resolution (may overflow the stage → pannable).
+function zoomNative() {
+  const wrap = $('canvasWrap');
+  if (wrap) {
+    const r = wrap.getBoundingClientRect();
+    setZoom(1, r.left + r.width / 2, r.top + r.height / 2);
+  } else {
+    setZoom(1);
+  }
+}
+
+function setPanMode(on) {
+  panMode = on && transformScale() > 1.0001;
+  const wrap = $('canvasWrap');
+  const btn = $('zoomPanBtn');
+  if (btn) btn.classList.toggle('active', panMode);
+  if (wrap) wrap.classList.toggle('pan-mode', panMode);
+  if (panMode) { $('vncCursor').hidden = true; setNoteMode(false); setDrawMode(false); }
+}
+
+function wireZoomControls() {
+  const inBtn = $('zoomInBtn'), outBtn = $('zoomOutBtn');
+  const panBtn = $('zoomPanBtn'), resetBtn = $('zoomResetBtn'), nativeBtn = $('zoomNativeBtn');
+  const wrap = $('canvasWrap');
+  const focal = () => {
+    const r = wrap.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  };
+  if (inBtn) inBtn.addEventListener('click', () => { const [x, y] = focal(); setZoom(zoom + 0.25, x, y); });
+  if (outBtn) outBtn.addEventListener('click', () => { const [x, y] = focal(); setZoom(zoom - 0.25, x, y); });
+  if (panBtn) panBtn.addEventListener('click', () => setPanMode(!panMode));
+  if (nativeBtn) nativeBtn.addEventListener('click', zoomNative);
+  wireZoomScrollbar('zoomThumbH', 'zoomScrollH', true);
+  wireZoomScrollbar('zoomThumbV', 'zoomScrollV', false);
+  wireControlCollapse();
+  // "Fit to window" is the window-fill view: clicking it from collaboration
+  // view switches straight to filling the window (no need to toggle collab off).
+  if (resetBtn) resetBtn.addEventListener('click', () => {
+    if (layoutScaled) setLayoutScaled(false);
+    else resetZoom();
+  });
+  // Keep the transform correct as the window resizes. In fullscreen, re-fill
+  // the display; windowed, just re-clamp the user's current zoom.
+  window.addEventListener('resize', () => {
+    if (!expandedConn) return;
+    // In fit/fill mode the scale depends on the window size, so re-fill on
+    // resize instead of keeping the stale scale (which looked "off"). A manual
+    // zoom is preserved; just re-clamp its pan to the new bounds.
+    if (isFullscreen() || fitView) { resetZoom(); return; }
+    zoom = Math.max(zoomMin(), Math.min(ZOOM_MAX, zoom));
+    applyTransform();
+  });
+}
+
+// ---------- Collapsible / draggable control cluster ----------
+const ZC_ICON_COLLAPSE = '<svg viewBox="0 0 24 24"><path d="M13 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>';
+const ZC_ICON_EXPAND = '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
+const ZC_SZ = 40;
+let zcCollapsed = localStorage.getItem('collabvnc.zcCollapsed') === '1';
+let zcX = parseFloat(localStorage.getItem('collabvnc.zcX'));
+let zcY = parseFloat(localStorage.getItem('collabvnc.zcY'));
+function zcStage() { const w = $('canvasWrap'); return w ? w.parentElement : null; }
+function zcClamp() {
+  const st = zcStage();
+  const vw = (st && st.clientWidth) || window.innerWidth;
+  const vh = (st && st.clientHeight) || window.innerHeight;
+  if (!isFinite(zcX)) zcX = 14;   // collapse to the LEFT edge by default
+  if (!isFinite(zcY)) zcY = 14;
+  zcX = Math.max(4, Math.min(vw - ZC_SZ, zcX));
+  zcY = Math.max(4, Math.min(vh - ZC_SZ, zcY));
+}
+function zcApply() { const el = $('zoomControls'); if (el) { el.style.left = zcX + 'px'; el.style.top = zcY + 'px'; } }
+function setZcCollapsed(c) {
+  zcCollapsed = c;
+  localStorage.setItem('collabvnc.zcCollapsed', c ? '1' : '0');
+  const el = $('zoomControls'), btn = $('zoomCollapse');
+  if (!el) return;
+  el.classList.toggle('collapsed', c);
+  if (btn) { btn.innerHTML = c ? ZC_ICON_EXPAND : ZC_ICON_COLLAPSE; btn.title = c ? 'Show controls' : 'Collapse controls'; }
+  if (c) { zcClamp(); zcApply(); } else { el.style.left = ''; el.style.top = ''; }
+}
+function wireControlCollapse() {
+  const el = $('zoomControls'), btn = $('zoomCollapse');
+  if (!el || !btn) return;
+  let drag = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0, suppress = false;
+  el.addEventListener('pointerdown', (e) => {
+    if (!zcCollapsed) return;   // expanded: buttons behave normally
+    drag = true; moved = false; sx = e.clientX; sy = e.clientY; ox = zcX; oy = zcY;
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    e.preventDefault();
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
+    zcX = ox + dx; zcY = oy + dy; zcClamp(); zcApply(); e.preventDefault();
+  });
+  const up = (e) => {
+    if (!drag) return; drag = false;
+    try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+    suppress = true;
+    if (moved) { localStorage.setItem('collabvnc.zcX', String(Math.round(zcX))); localStorage.setItem('collabvnc.zcY', String(Math.round(zcY))); }
+    else setZcCollapsed(false); // tap bubble → expand
+    e.preventDefault();
+  };
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', up);
+  btn.addEventListener('click', (e) => {
+    if (suppress) { suppress = false; return; }
+    if (!zcCollapsed) setZcCollapsed(true); // expanded → collapse to a bubble
+  });
+  setZcCollapsed(zcCollapsed); // apply persisted state + icon
+}
+
+// ---------- Layout: fill the window vs. a contained "scaled area" ----------
+
+function applyLayout() {
+  document.body.classList.toggle('layout-scaled', layoutScaled);
+  updateViewButtons();
+}
+
+// Highlight whichever view mode is currently active — fit-to-window,
+// collaboration, or fullscreen — mutually exclusive, like a segmented control.
+function updateViewButtons() {
+  const fs = isFullscreen();
+  const fitBtn = $('zoomResetBtn'), collabBtn = $('layoutScaleBtn'), fsBtn = $('fullscreenBtn');
+  if (fitBtn) fitBtn.classList.toggle('active', !fs && !layoutScaled);
+  if (collabBtn) collabBtn.classList.toggle('active', !fs && layoutScaled);
+  if (fsBtn) fsBtn.classList.toggle('active', fs);
+}
+
+function setLayoutScaled(on) {
+  layoutScaled = on;
+  applyLayout();
+  // Collaboration view auto-opens the collab sidebar; fill view collapses it.
+  document.body.classList.toggle('sidebar-closed', !on);
+  renderExpandDock();
+  // Remember this connection's choice for next time.
+  if (expandedConn) {
+    layoutByConn[expandedConn] = on ? 'scaled' : 'fill';
+    localStorage.setItem('collabvnc.layoutByConn', JSON.stringify(layoutByConn));
+  }
+  // The available area changed → re-fit, and again once layout settles.
+  if (expandedConn) { resetZoom(); setTimeout(() => { if (expandedConn) resetZoom(); }, 60); }
+}
+
+// The workspace-connections drawer is toggled by the #connDrawerBtn top-bar
+// button (open/closed), persisted across sessions.
+let dockOpen = localStorage.getItem('collabvnc.dockOpen') === '1';
+function dockAvailable() {
+  const ws = activeWs();
+  return !!expandedConn && !!ws && ws.connections.length >= 2;
+}
+function setDockOpen(on) {
+  dockOpen = on && dockAvailable();
+  localStorage.setItem('collabvnc.dockOpen', dockOpen ? '1' : '0');
+  const dock = $('expandDock'), btn = $('connDrawerBtn');
+  if (dock) dock.classList.toggle('open', dockOpen);
+  document.body.classList.toggle('dock-open', dockOpen); // reserve room / shift view
+  if (btn) btn.classList.toggle('active', dockOpen);
+  if (expandedConn) { resetZoom(); requestAnimationFrame(resetZoom); }
+}
+
+// Build the strip of the workspace's connections so you can switch between them.
+// Live previews are drawn each frame from each session's tile canvas.
+function renderExpandDock() {
+  const dock = $('expandDock'), btn = $('connDrawerBtn');
+  if (!dock) return;
+  dockThumbs.clear();
+  dock.innerHTML = '';
+  const avail = dockAvailable();
+  dock.classList.toggle('show', avail);
+  if (btn) btn.hidden = !avail;          // only offer the toggle with 2+ connections
+  if (!avail) {
+    dock.classList.remove('open');
+    document.body.classList.remove('dock-open');
+    return;
+  }
+  dock.classList.toggle('open', dockOpen);
+  document.body.classList.toggle('dock-open', dockOpen);
+  if (btn) btn.classList.toggle('active', dockOpen);
+  const conns = activeWs().connections;
+  // Render ALL connections in a STABLE order (the active one highlighted and
+  // non-clickable) so switching never reshuffles the strip under the cursor.
+  for (const conn of conns) {
+    const s = live.get(conn.id);
+    const isActive = conn.id === expandedConn;
+    const item = document.createElement('div');
+    item.className = 'dock-item' + (isActive ? ' active' : '');
+    const cv = document.createElement('canvas');
+    cv.width = 168; cv.height = 96;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = 'rgba(255,255,255,0.04)';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    if (!s || s.status !== 'connected') {
+      ctx.fillStyle = 'rgba(154,160,192,0.6)';
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(s && s.status === 'connecting' ? 'connecting…' : 'offline', cv.width / 2, cv.height / 2);
+    }
+    item.appendChild(cv);
+    const label = document.createElement('span');
+    label.className = 'dock-label';
+    label.textContent = conn.label || conn.host;
+    item.appendChild(label);
+    if (!isActive) {
+      item.addEventListener('click', () => {
+        const cur = live.get(conn.id);
+        if (cur && cur.status === 'connected') openExpand(conn.id);
+        else connectConn(conn.id);
+      });
+    }
+    dock.appendChild(item);
+    if (s && s.status === 'connected') dockThumbs.set(conn.id, ctx);
+  }
+}
+
+// Copy each connected session's latest frame into its dock thumbnail.
+function renderDockThumbs() {
+  for (const [connId, ctx] of dockThumbs) {
+    const s = live.get(connId);
+    if (!s || !s.tileCanvas || !s.tileCanvas.width) continue;
+    try { ctx.drawImage(s.tileCanvas, 0, 0, ctx.canvas.width, ctx.canvas.height); } catch (_) {}
+  }
+}
+
+// ---------- True fullscreen (the monitor becomes a remote portal) ----------
+//
+// Prefer the Tauri WINDOW fullscreen (covers the whole physical display,
+// hides the title bar + taskbar). The HTML Fullscreen API only filled the
+// app window on some setups, so it's just a fallback for the browser client.
+
+let controlsIdleTimer = null;
+let fsActive = false;
+
+function tauriAppWindow() {
+  try {
+    const t = window.__TAURI__;
+    if (t && t.window) {
+      if (t.window.appWindow) return t.window.appWindow;
+      if (typeof t.window.getCurrent === 'function') return t.window.getCurrent();
+    }
+  } catch (_) {}
+  return null;
+}
+
+function isFullscreen() { return fsActive || !!document.fullscreenElement; }
+
+async function setOsFullscreen(on) {
+  const win = tauriAppWindow();
+  if (win && typeof win.setFullscreen === 'function') {
+    await win.setFullscreen(on);          // true OS-window fullscreen
+    return true;
+  }
+  // Browser / no global Tauri: fall back to the element Fullscreen API.
+  const view = $('expandView');
+  if (on && view && view.requestFullscreen) { await view.requestFullscreen(); return true; }
+  if (!on && document.fullscreenElement && document.exitFullscreen) { await document.exitFullscreen(); return true; }
+  return false;
+}
+
+async function toggleFullscreen() {
+  const next = !isFullscreen();
+  try {
+    await setOsFullscreen(next);
+  } catch (e) {
+    log('fullscreen toggle failed: ' + e);
+    toast('Fullscreen not available', 'error');
+    return;
+  }
+  applyFullscreenUI(next);
+}
+
+function applyFullscreenUI(on) {
+  fsActive = on;
+  document.body.classList.toggle('is-fullscreen', on);
+  updateViewButtons();
+  if (on) {
+    // In fullscreen the only controls are the floating cluster — make sure it's
+    // expanded so the exit / back-to-grid buttons are reachable.
+    if (zcCollapsed) setZcCollapsed(false);
+    showFsControls();
+  } else {
+    if (controlsIdleTimer) { clearTimeout(controlsIdleTimer); controlsIdleTimer = null; }
+    document.body.classList.remove('controls-hidden');
+  }
+  // The viewport changes when the window enters/leaves OS fullscreen; re-fit
+  // now and again shortly after, since the OS resize can land a beat later.
+  // resetZoom() fills the display in fullscreen, or fits the window otherwise.
+  const refit = () => { if (expandedConn) resetZoom(); };
+  refit();
+  setTimeout(refit, 160);
+}
+
+function showFsControls() {
+  document.body.classList.remove('controls-hidden');
+  if (controlsIdleTimer) clearTimeout(controlsIdleTimer);
+  if (isFullscreen()) {
+    controlsIdleTimer = setTimeout(() => document.body.classList.add('controls-hidden'), 2800);
+  }
+}
+
+// Only fires for the HTML-API fallback path (browser); keeps state in sync
+// when the user exits that via Esc.
+function onFullscreenChange() {
+  if (tauriAppWindow()) return; // Tauri path manages state itself
+  applyFullscreenUI(!!document.fullscreenElement);
+}
+
+function wireExpandedInput() {
+  const wrap = $('canvasWrap');
+  const cursor = $('vncCursor');
+
+  bigCanvas.addEventListener('mousedown', (e) => {
+    wrap.focus();
+    if (panMode) {
+      panning = { startX: e.clientX, startY: e.clientY, baseX: panX, baseY: panY };
+      e.preventDefault();
+      return;
+    }
+    if (noteMode) { placeNoteAt(e); return; }
+    mouseButtons |= (1 << e.button);
+    const p = fbCoords(e);
+    sendPointer(mouseButtons, p.x, p.y);
+    e.preventDefault();
+  });
+
+  bigCanvas.addEventListener('mouseup', (e) => {
+    if (panning) { panning = null; return; }
+    if (noteMode) return;
+    mouseButtons &= ~(1 << e.button);
+    const p = fbCoords(e);
+    sendPointer(mouseButtons, p.x, p.y);
+  });
+
+  bigCanvas.addEventListener('mousemove', (e) => {
+    if (panning) {
+      panX = panning.baseX + (e.clientX - panning.startX);
+      panY = panning.baseY + (e.clientY - panning.startY);
+      applyTransform();
+      return;
+    }
+    // Custom cursor follows everywhere over the canvas. positionCursor()
+    // counter-scales it so it stays a constant on-screen size at any zoom.
+    lastCursorClientX = e.clientX; lastCursorClientY = e.clientY;
+    positionCursor();
+    if (noteMode) return;
+    const now = performance.now();
+    if (now - lastMoveSent < 12) return;
+    lastMoveSent = now;
+    const p = fbCoords(e);
+    sendPointer(mouseButtons, p.x, p.y);
+  });
+
+  bigCanvas.addEventListener('mouseenter', () => { if (!noteMode && !panMode) cursor.hidden = false; });
+  bigCanvas.addEventListener('mouseleave', () => { cursor.hidden = true; if (panning) panning = null; });
+
+  bigCanvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const dy = wheelPx(e);
+    // Ctrl + wheel zooms the local view about the cursor — and a trackpad pinch
+    // arrives as exactly that (browsers report pinch as a ctrlKey wheel). So the
+    // step scales with the delta: a mouse notch is still ×1.25, while a pinch's
+    // stream of tiny deltas zooms smoothly instead of in 25% jumps.
+    if (e.ctrlKey) {
+      setZoom(zoom * wheelZoomFactor(dy), e.clientX, e.clientY);
+      return;
+    }
+    const p = fbCoords(e);
+    const step = (btn) => {
+      sendPointer(mouseButtons | btn, p.x, p.y);
+      sendPointer(mouseButtons, p.x, p.y);
+    };
+    // A mouse wheel notch is one host scroll step, exactly as before.
+    if (Math.abs(dy) >= WHEEL_NOTCH_MIN) {
+      wheelAcc = 0;
+      step(dy < 0 ? 8 : 16);
+      return;
+    }
+    // A trackpad sends dozens of small deltas per swipe, and forwarding each
+    // one as a whole scroll step made remote scrolling race off the page.
+    // Accumulate them into steps instead.
+    wheelAcc += dy;
+    while (Math.abs(wheelAcc) >= WHEEL_TRACKPAD_STEP) {
+      step(wheelAcc < 0 ? 8 : 16);
+      wheelAcc -= Math.sign(wheelAcc) * WHEEL_TRACKPAD_STEP;
+    }
+  }, { passive: false });
+
+  bigCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  wrap.addEventListener('keydown', (e) => handleKey(e, true));
+  wrap.addEventListener('keyup', (e) => handleKey(e, false));
+}
+
+// ============================================================
+// Chat (scoped to the expanded session)
+// ============================================================
+
+let chatTimer = null;
+
+function startChatPolling() {
+  stopChatPolling();
+  chatTimer = setInterval(() => {
+    refreshChat();
+    refreshNotes();
+    refreshStrokes();
+    refreshPresence();
+    refreshMonitors();
+    renderAnno(); // keep the overlay sized to the (possibly resized) canvas
+  }, 2000);
+}
+
+/// True while the user is typing in or dragging a note — don't re-render.
+function notesLayerBusy() {
+  const ae = document.activeElement;
+  return (ae && $('notesLayer').contains(ae)) ||
+    document.querySelector('.sticky-note.dragging') !== null ||
+    document.querySelector('.sticky-note.resizing') !== null;
+}
+
+async function refreshNotes() {
+  const s = expandedSession();
+  if (!s) return;
+  try {
+    const fresh = await invoke('list_notes', { sid: s.sid });
+    if (!notesLayerBusy() && JSON.stringify(fresh) !== JSON.stringify(notes)) {
+      notes = fresh;
+      renderNotesOverlay();
+      renderNotesList();
+    }
+  } catch (_) {}
+}
+
+const MON_ALL = 65535; // matches the server's UNIFIED sentinel
+
+// The host's desktop geometry, from the collab hub: every display's rectangle
+// on the virtual desktop, and the rectangle the framebuffer covers. Both are in
+// desktop coordinates (the primary display sits at 0,0; others may be negative).
+// Empty when the host can't report geometry — the desktop map falls back to
+// treating the framebuffer as the whole desktop.
+let monCount = 0, monCur = 0;
+let deskLayout = [];
+let deskCap = null;
+
+async function refreshMonitors() {
+  const s = expandedSession();
+  const wrap = $('monitorWrap'), sel = $('monitorSelect');
+  if (!s || !wrap || !sel) return;
+  try {
+    const info = await invoke('list_monitors', { sid: s.sid });
+    const count = info.count | 0, current = info.current | 0;
+    monCount = count; monCur = current;
+    deskLayout = info.layout || [];
+    deskCap = info.captured || null;
+    if (dmOpen) drawDeskmap();
+    // Only offer the picker when the host has multiple displays to switch between.
+    if (!count || count < 2) { wrap.hidden = true; return; }
+    wrap.hidden = false;
+    // Rebuild options only if the count changed (avoids clobbering the open list).
+    if (sel.options.length !== count + 1) {
+      sel.innerHTML = '';
+      const all = document.createElement('option');
+      all.value = String(MON_ALL); all.textContent = 'Entire desktop';
+      sel.appendChild(all);
+      for (let i = 0; i < count; i++) {
+        const o = document.createElement('option');
+        o.value = String(i); o.textContent = 'Display ' + (i + 1);
+        sel.appendChild(o);
+      }
+    }
+    if (document.activeElement !== sel) sel.value = String(current);
+  } catch (_) { wrap.hidden = true; }
+}
+
+async function refreshPresence() {
+  const s = expandedSession();
+  if (!s) return;
+  try {
+    const st = await invoke('collab_status', { sid: s.sid });
+    // No collabvnc-server hub → remove all collab UI (chat/notes/draw/files).
+    setCollabAvailable(!!st.remote);
+    const bar = $('presenceBar');
+    if (st.remote) {
+      bar.textContent = '● shared session · ' +
+        (st.users.length ? st.users.length + ' online: ' + st.users.join(', ') : 'online');
+      bar.classList.add('live');
+    }
+  } catch (_) {}
+}
+
+// Show/hide the collaboration controls based on whether a collabvnc-server hub
+// is present. Against a plain VNC server there's no hub, so we hide chat, notes,
+// draw and files entirely (and exit any of those modes).
+let collabOff = false;
+function setCollabAvailable(available) {
+  const off = !available;
+  document.body.classList.toggle('collab-off', off);
+  if (off && !collabOff) {
+    // Just went collab-less: leave any collab mode and close the panel.
+    if (noteMode) setNoteMode(false);
+    if (drawMode) setDrawMode(false);
+    if (layoutScaled) setLayoutScaled(false);
+    document.body.classList.add('sidebar-closed');
+  }
+  collabOff = off;
+}
+function stopChatPolling() {
+  if (chatTimer) { clearInterval(chatTimer); chatTimer = null; }
+}
+
+async function refreshChat() {
+  const s = expandedSession();
+  if (!s) return;
+  try {
+    const msgs = await invoke('list_chat', { sid: s.sid });
+    if (msgs.length !== chat.length ||
+        (msgs.length && chat.length && msgs[msgs.length - 1].id !== chat[chat.length - 1].id)) {
+      chat = msgs;
+      renderChat();
+    }
+  } catch (_) {}
+}
+
+function renderChat() {
+  const list = $('chatList');
+  if (!chat.length) {
+    list.innerHTML = '<div class="chat-empty">No messages yet.<br>Say hello to your collaborators!</div>';
+    return;
+  }
+  list.innerHTML = chat.map((m) => {
+    const mine = m.author === userName;
+    const time = new Date(m.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return '<div class="chat-msg' + (mine ? ' mine' : '') + '">' +
+      '<div class="meta"><span>' + escapeHtml(m.author) + '</span><span>' + time + '</span></div>' +
+      '<div class="bubble">' + escapeHtml(m.text) + '</div></div>';
+  }).join('');
+  list.scrollTop = list.scrollHeight;
+}
+
+async function submitChat(e) {
+  e.preventDefault();
+  const s = expandedSession();
+  const input = $('chatText');
+  const text = input.value.trim();
+  if (!text || !s) return;
+  input.value = '';
+  try {
+    const msg = await invoke('send_chat', { sid: s.sid, author: userName || 'Guest', text });
+    chat.push(msg);
+    renderChat();
+  } catch (_) {
+    toast('Could not send message', 'error');
+  }
+}
+
+// ============================================================
+// Sticky notes (scoped to the expanded session)
+// ============================================================
+
+const NOTE_COLORS = ['note-yellow', 'note-mint', 'note-sky', 'note-rose', 'note-violet'];
+const saveTimers = {};
+
+async function loadCollab() {
+  const s = expandedSession();
+  if (!s) return;
+  try {
+    notes = await invoke('list_notes', { sid: s.sid });
+    renderNotesOverlay();
+    renderNotesList();
+  } catch (_) {}
+  refreshChat();
+}
+
+// ============================================================
+// File transfer (Files tab — client ⇄ host filesystem via the hub)
+// ============================================================
+
+function ftOpenPanel() {
+  const s = expandedSession();
+  const ok = !!(s && s.collab);
+  $('filesUnavailable').hidden = ok;
+  $('filesMain').hidden = !ok;
+  if (!ok) return;
+  if (!$('ftList').childElementCount) ftList(ftPath || '');
+}
+
+async function ftList(path) {
+  const s = expandedSession();
+  if (!s || !s.collab) return;
+  const listEl = $('ftList');
+  listEl.innerHTML = '<div class="ft-msg">Loading…</div>';
+  try {
+    const res = await invoke('ft_list_remote', { sid: s.sid, path });
+    ftPath = res.path;
+    $('ftPathInput').value = res.path;
+    if (res.error) { listEl.innerHTML = '<div class="ft-msg ft-err">' + escapeHtml(res.error) + '</div>'; return; }
+    renderFtList(res.entries);
+  } catch (e) {
+    listEl.innerHTML = '<div class="ft-msg ft-err">' + escapeHtml(String(e)) + '</div>';
+  }
+}
+
+function ftParent(p) {
+  if (!p) return '';
+  const s = p.replace(/[\/\\]+$/, '');
+  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  if (i < 0) return '';
+  if (i === 0) return s.slice(0, 1);            // unix root "/"
+  if (s[i - 1] === ':') return s.slice(0, i + 1); // windows drive root "C:\"
+  return s.slice(0, i);
+}
+
+function fmtSize(n) {
+  if (!n) return '';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v : v.toFixed(1)) + ' ' + u[i];
+}
+
+function renderFtList(entries) {
+  const listEl = $('ftList');
+  listEl.innerHTML = '';
+  if (!entries.length) { listEl.innerHTML = '<div class="ft-msg">Empty folder</div>'; return; }
+  for (const ent of entries) {
+    const row = document.createElement('div');
+    row.className = 'ft-row' + (ent.is_dir ? ' is-dir' : '');
+    const icon = ent.is_dir
+      ? '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+    row.innerHTML =
+      '<span class="ft-icon">' + icon + '</span>' +
+      '<span class="ft-name">' + escapeHtml(ent.name) + '</span>' +
+      '<span class="ft-size">' + (ent.is_dir ? '' : fmtSize(ent.size)) + '</span>';
+    if (ent.is_dir) row.addEventListener('click', () => ftList(ent.path));
+    else row.addEventListener('click', () => ftDownload(ent.path, ent.name));
+    listEl.appendChild(row);
+  }
+}
+
+async function ftDownload(path, name) {
+  const s = expandedSession();
+  if (!s) return;
+  try {
+    const id = await invoke('ft_download', { sid: s.sid, path });
+    ftTransfers.set(id, { kind: 'download', name: name || path, total: 0, received: 0, done: false, ok: false });
+    renderTransfers();
+    startFtPoll();
+  } catch (e) { toast('Download failed: ' + e, 'error'); }
+}
+
+function fileToB64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const res = String(r.result);
+      const comma = res.indexOf(',');
+      resolve(comma >= 0 ? res.slice(comma + 1) : res);
+    };
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+async function ftUploadFile(file) {
+  const s = expandedSession();
+  if (!s || !file) return;
+  try {
+    const dataB64 = await fileToB64(file);
+    const id = await invoke('ft_upload', { sid: s.sid, destPath: ftPath || '', name: file.name, dataB64 });
+    ftTransfers.set(id, { kind: 'upload', name: file.name, total: file.size, received: 0, done: false, ok: false });
+    renderTransfers();
+    startFtPoll();
+  } catch (e) { toast('Upload failed: ' + e, 'error'); }
+}
+
+function renderTransfers() {
+  const wrap = $('ftTransfers');
+  if (!ftTransfers.size) { wrap.innerHTML = ''; return; }
+  wrap.innerHTML = '';
+  for (const [, st] of [...ftTransfers].reverse()) {
+    const pct = st.total ? Math.min(100, Math.round(st.received * 100 / st.total)) : (st.done ? 100 : 0);
+    const div = document.createElement('div');
+    div.className = 'ft-xfer' + (st.done ? (st.ok ? ' done' : ' fail') : '');
+    const dir = st.kind === 'upload' ? '↑' : '↓';
+    const status = st.done
+      ? (st.ok ? (st.kind === 'download' ? 'Saved' : 'Sent') : ('Failed' + (st.error ? ': ' + st.error : '')))
+      : pct + '%';
+    div.innerHTML =
+      '<div class="ft-xfer-top"><span class="ft-xfer-name">' + dir + ' ' + escapeHtml(st.name || '') +
+      '</span><span class="ft-xfer-status">' + escapeHtml(status) + '</span></div>' +
+      '<div class="ft-bar"><div class="ft-bar-fill" style="width:' + pct + '%"></div></div>';
+    wrap.appendChild(div);
+  }
+}
+
+function startFtPoll() {
+  if (ftPollTimer) return;
+  ftPollTimer = setInterval(ftPoll, 350);
+}
+
+function stopFtPoll() {
+  if (ftPollTimer) { clearInterval(ftPollTimer); ftPollTimer = null; }
+}
+
+async function ftPoll() {
+  const s = expandedSession();
+  if (!s) { stopFtPoll(); return; }
+  let active = false;
+  for (const [id, prev] of ftTransfers) {
+    if (prev.done) continue;
+    try {
+      const st = await invoke('ft_status', { sid: s.sid, transferId: id });
+      ftTransfers.set(id, st);
+      if (!st.done) { active = true; continue; }
+      if (st.ok && st.kind === 'download') toast('Saved ' + st.name, 'success');
+      else if (st.ok && st.kind === 'upload') toast('Sent ' + st.name, 'success');
+      else if (!st.ok) toast('Transfer failed' + (st.error ? ': ' + st.error : ''), 'error');
+    } catch (_) {}
+  }
+  renderTransfers();
+  if (!active) stopFtPoll();
+}
+
+function setNoteMode(on) {
+  if (on && collabOff) return; // no collab hub → notes are disabled
+  noteMode = on;
+  $('noteModeBtn').classList.toggle('active', on);
+  const fb = $('fsNoteBtn'); if (fb) fb.classList.toggle('active', on);
+  $('canvasWrap').classList.toggle('note-mode', on);
+  $('noteModeHint').hidden = !on;
+  if (on) $('vncCursor').hidden = true;
+}
+
+function placeNoteAt(e) {
+  const s = expandedSession();
+  if (!s) return;
+  const p = fbCoords(e);
+  setNoteMode(false);
+  const note = {
+    id: '',
+    x: p.x, y: p.y,
+    color: NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)],
+    text: '',
+    author: userName || 'Guest',
+    created_at: 0, updated_at: 0,
+  };
+  invoke('save_note', { sid: s.sid, note }).then((saved) => {
+    notes.push(saved);
+    renderNotesOverlay();
+    renderNotesList();
+    const el = document.querySelector('.sticky-note[data-id="' + saved.id + '"] textarea');
+    if (el) el.focus();
+  }).catch(() => toast('Could not create note', 'error'));
+}
+
+function scheduleNoteSave(note) {
+  const s = expandedSession();
+  if (!s) return;
+  const sid = s.sid;
+  clearTimeout(saveTimers[note.id]);
+  saveTimers[note.id] = setTimeout(() => {
+    invoke('save_note', { sid, note }).catch(() => {});
+  }, 500);
+}
+
+function renderNotesOverlay() {
+  const layer = $('notesLayer');
+  layer.innerHTML = '';
+  const s = expandedSession();
+  if (!s || !s.fbW || !s.fbH) {
+    $('noteCount').hidden = true;
+    return;
+  }
+
+  for (const note of notes) {
+    const el = document.createElement('div');
+    el.className = 'sticky-note ' + (NOTE_COLORS.includes(note.color) ? note.color : 'note-yellow');
+    el.dataset.id = note.id;
+    el.style.left = (note.x / s.fbW * 100) + '%';
+    el.style.top = (note.y / s.fbH * 100) + '%';
+    if (note.w > 0) el.style.width = note.w + 'px';
+    if (note.h > 0) el.style.height = note.h + 'px';
+
+    const head = document.createElement('div');
+    head.className = 'note-head';
+    const author = document.createElement('span');
+    author.className = 'note-author';
+    author.textContent = note.author || 'note';
+    const del = document.createElement('button');
+    del.className = 'note-del';
+    del.title = 'Delete note';
+    del.textContent = '✕';
+    del.addEventListener('click', (ev) => { ev.stopPropagation(); deleteNote(note.id); });
+    head.appendChild(author);
+    head.appendChild(del);
+
+    const ta = document.createElement('textarea');
+    ta.placeholder = 'Write something…';
+    ta.value = note.text;
+    ta.rows = 3;
+    ta.addEventListener('input', () => { note.text = ta.value; scheduleNoteSave(note); });
+    ta.addEventListener('blur', () => renderNotesList());
+
+    const colors = document.createElement('div');
+    colors.className = 'note-colors';
+    for (const c of NOTE_COLORS) {
+      const b = document.createElement('button');
+      b.className = c;
+      b.title = c.replace('note-', '');
+      b.addEventListener('click', () => {
+        note.color = c;
+        el.className = 'sticky-note ' + c;
+        scheduleNoteSave(note);
+        renderNotesList();
+      });
+      colors.appendChild(b);
+    }
+
+    const grip = document.createElement('div');
+    grip.className = 'note-resize';
+    grip.title = 'Drag to resize';
+
+    el.appendChild(head);
+    el.appendChild(ta);
+    el.appendChild(colors);
+    el.appendChild(grip);
+    layer.appendChild(el);
+    wireNoteDrag(el, head, note);
+    wireNoteResize(el, grip, note);
+  }
+
+  const badge = $('noteCount');
+  badge.hidden = notes.length === 0;
+  badge.textContent = notes.length;
+}
+
+function wireNoteDrag(el, handle, note) {
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.target.classList.contains('note-del')) return;
+    const s = expandedSession();
+    if (!s) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    el.classList.add('dragging');
+
+    const move = (ev) => {
+      const rect = bigCanvas.getBoundingClientRect();
+      note.x = Math.max(0, Math.min(s.fbW - 1, (ev.clientX - rect.left) * s.fbW / rect.width));
+      note.y = Math.max(0, Math.min(s.fbH - 1, (ev.clientY - rect.top) * s.fbH / rect.height));
+      el.style.left = (note.x / s.fbW * 100) + '%';
+      el.style.top = (note.y / s.fbH * 100) + '%';
+    };
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      el.classList.remove('dragging');
+      scheduleNoteSave(note);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+  });
+}
+
+// Activate a sidebar tab (chat / notes / files) and reveal its panel.
+function activateSidebarTab(name) {
+  document.querySelectorAll('.sidebar-tabs .tab').forEach((t) => {
+    t.classList.toggle('active', t.dataset.tab === name);
+  });
+  $('panelChat').hidden = name !== 'chat';
+  $('panelNotes').hidden = name !== 'notes';
+  $('panelFiles').hidden = name !== 'files';
+  if (name === 'files') ftOpenPanel();
+}
+
+function wireNoteResize(el, grip, note) {
+  grip.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    grip.setPointerCapture(e.pointerId);
+    el.classList.add('resizing');
+    const startX = e.clientX, startY = e.clientY;
+    const rect = el.getBoundingClientRect();
+    const startW = rect.width, startH = rect.height;
+
+    const move = (ev) => {
+      const w = Math.max(132, startW + (ev.clientX - startX));
+      const h = Math.max(92, startH + (ev.clientY - startY));
+      note.w = Math.round(w);
+      note.h = Math.round(h);
+      el.style.width = note.w + 'px';
+      el.style.height = note.h + 'px';
+    };
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', up);
+      el.classList.remove('resizing');
+      scheduleNoteSave(note);
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up);
+  });
+}
+
+function renderNotesList() {
+  const list = $('notesList');
+  if (!notes.length) {
+    list.innerHTML = '<div class="chat-empty">No notes on this screen yet.<br>Press <b>N</b> and click to add one.</div>';
+    return;
+  }
+  list.innerHTML = '';
+  for (const note of notes) {
+    const item = document.createElement('div');
+    item.className = 'note-item ' + (NOTE_COLORS.includes(note.color) ? note.color : 'note-yellow');
+    item.innerHTML = '<div class="who">' + escapeHtml(note.author || 'note') + '</div>' +
+      escapeHtml(note.text || '(empty note)');
+    item.addEventListener('click', () => {
+      const el = document.querySelector('.sticky-note[data-id="' + note.id + '"] textarea');
+      if (el) el.focus();
+    });
+    list.appendChild(item);
+  }
+}
+
+function deleteNote(id) {
+  const s = expandedSession();
+  if (!s) return;
+  invoke('delete_note', { sid: s.sid, id }).then(() => {
+    notes = notes.filter((n) => n.id !== id);
+    renderNotesOverlay();
+    renderNotesList();
+  }).catch(() => toast('Could not delete note', 'error'));
+}
+
+// ============================================================
+// Connection modal (add / edit)
+// ============================================================
+
+let editingConnId = null;
+
+function openConnModal(connId) {
+  editingConnId = connId || null;
+  const conn = connId ? findConn(connId) : null;
+  $('connModalTitle').textContent = conn ? 'Edit connection' : 'Add connection';
+  $('cLabel').value = conn ? conn.label : '';
+  $('cHost').value = conn ? conn.host : '';
+  $('cPort').value = conn ? conn.port : 5900;
+  $('cPassword').value = conn && conn.password ? conn.password : '';
+  $('cCollabPort').value = conn && conn.collab_port ? conn.collab_port : '';
+  $('connModal').hidden = false;
+  $('cLabel').focus();
+}
+
+function saveConnModal() {
+  const host = $('cHost').value.trim();
+  if (!host) { toast('Enter a host', 'error'); return; }
+  const port = parseInt($('cPort').value, 10) || 5900;
+  const label = $('cLabel').value.trim() || host;
+  const password = $('cPassword').value || null;
+  const collab_port = parseInt($('cCollabPort').value, 10) || null;
+
+  // Never fail silently: if there's no active workspace yet (e.g. the backend
+  // hadn't loaded when the app started), create one so adding a connection works.
+  let ws = activeWs();
+  if (!ws) {
+    ws = { id: uid(), name: 'Main', connections: [] };
+    workspaces.push(ws);
+    activeWsId = ws.id;
+    localStorage.setItem('collabvnc.activeWs', ws.id);
+  }
+
+  if (editingConnId) {
+    const conn = findConn(editingConnId);
+    if (conn) Object.assign(conn, { label, host, port, password, collab_port });
+  } else {
+    ws.connections.push({ id: uid(), label, host, port, display: ':0', password, collab_port });
+  }
+  $('connModal').hidden = true;
+  persistWorkspaces();
+  renderAll();
+}
+
+// ============================================================
+// Boot
+// ============================================================
+
+// ============================================================
+// Desktop map — the host's whole screen arrangement, with this view outlined
+// inside it. Hold Ctrl+Alt+Shift to peek, or pin it from the zoom controls.
+// Once you're zoomed into a wide, stacked or mismatched multi-monitor desktop
+// there's no way to tell which corner you're looking at; this shows you, and
+// dragging on the map moves the view there.
+// ============================================================
+
+let dmOpen = false;      // overlay visible
+// Map gesture state: pointers down, pinch spread, tap-vs-drag tracking.
+const dmPts = new Map();
+let dmPinch = 0, dmDownX = 0, dmDownY = 0, dmDragged = false;
+let dmTouch = null;      // 'pinch' while a two-finger touch owns the gesture
+let dmPinned = false;    // opened by the button (stays open) vs. held with the chord
+let dmRaf = 0;           // live-redraw handle
+let dmScale = 1;         // desktop px → map px
+let dmBounds = null;     // desktop bounding box currently drawn
+
+// The framebuffer's rectangle on the desktop. Hosts that can't report geometry
+// (or plain VNC servers with no collab hub) send none — then the framebuffer
+// simply IS the whole desktop, which still gives a useful "where am I" map.
+function capRect() {
+  if (deskCap && deskCap.w > 0 && deskCap.h > 0) return deskCap;
+  return { x: 0, y: 0, w: bigCanvas.width, h: bigCanvas.height };
+}
+function deskRects() { return deskLayout.length ? deskLayout : [capRect()]; }
+
+// Bounding box of the whole virtual desktop (all displays ∪ captured region).
+function deskBounds() {
+  const rs = deskRects().concat([capRect()]);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const r of rs) {
+    x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y);
+    x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h);
+  }
+  return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+}
+
+// The part of the framebuffer currently on screen, in framebuffer pixels.
+function dmViewFb() {
+  const wrap = $('canvasWrap');
+  const c = bigCanvas.getBoundingClientRect();
+  const st = wrap ? wrap.parentElement.getBoundingClientRect() : c;
+  if (!c.width || !c.height) return { x: 0, y: 0, w: bigCanvas.width, h: bigCanvas.height };
+  const sx = bigCanvas.width / c.width, sy = bigCanvas.height / c.height;
+  const x0 = Math.max(0, (st.left - c.left) * sx);
+  const y0 = Math.max(0, (st.top - c.top) * sy);
+  const x1 = Math.min(bigCanvas.width, (st.right - c.left) * sx);
+  const y1 = Math.min(bigCanvas.height, (st.bottom - c.top) * sy);
+  return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+}
+
+// Framebuffer point → desktop point, via the captured rectangle.
+function dmFbToDesk(fx, fy) {
+  const cap = capRect();
+  return {
+    x: cap.x + (bigCanvas.width ? fx / bigCanvas.width : 0) * cap.w,
+    y: cap.y + (bigCanvas.height ? fy / bigCanvas.height : 0) * cap.h,
+  };
+}
+
+function dmRoundRect(c, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + rr, y);
+  c.arcTo(x + w, y, x + w, y + h, rr);
+  c.arcTo(x + w, y + h, x, y + h, rr);
+  c.arcTo(x, y + h, x, y, rr);
+  c.arcTo(x, y, x + w, y, rr);
+  c.closePath();
+}
+
+function drawDeskmap() {
+  const mapCanvas = $('deskmapCanvas');
+  if (!mapCanvas || !bigCanvas) return;
+  const c = mapCanvas.getContext('2d');
+  const b = deskBounds();
+  dmBounds = b;
+  // Fit the desktop's aspect into the available space; never so small that the
+  // labels stop being readable.
+  // Keep the card below the zoom controls, which draw above this overlay so they
+  // stay usable while it's open — measured, since they can be collapsed or moved.
+  const overlay = $('deskmap'), zc = $('zoomControls');
+  let topPad = 20;
+  if (overlay && zc && zc.offsetParent) {
+    const below = zc.getBoundingClientRect().bottom - overlay.getBoundingClientRect().top;
+    if (below > 0) topPad = below + 12;
+  }
+  if (overlay) overlay.style.paddingTop = topPad + 'px';
+  const availW = Math.min(window.innerWidth - 90, 900);
+  const availH = Math.min(window.innerHeight - topPad - 180, 620);
+  dmScale = Math.max(0.02, Math.min(availW / b.w, availH / b.h));
+  const cw = Math.max(160, Math.round(b.w * dmScale));
+  const ch = Math.max(100, Math.round(b.h * dmScale));
+  const dpr = window.devicePixelRatio || 1;
+  if (mapCanvas.width !== Math.round(cw * dpr) || mapCanvas.height !== Math.round(ch * dpr)) {
+    mapCanvas.width = Math.round(cw * dpr);
+    mapCanvas.height = Math.round(ch * dpr);
+  }
+  mapCanvas.style.width = cw + 'px';
+  mapCanvas.style.height = ch + 'px';
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, cw, ch);
+  const mx = (x) => (x - b.x) * dmScale;
+  const my = (y) => (y - b.y) * dmScale;
+
+  const cap = capRect();
+  // Which displays fall inside the shared region (fully or partly)?
+  const shared = (r) =>
+    r.x < cap.x + cap.w && r.x + r.w > cap.x && r.y < cap.y + cap.h && r.y + r.h > cap.y;
+
+  // 1. Every display as a slab. Anything outside them stays empty, so an
+  //    L-shaped or staggered desktop shows its true silhouette.
+  for (const r of deskRects()) {
+    c.fillStyle = shared(r) ? 'rgba(16,18,38,0.95)' : 'rgba(12,13,26,0.9)';
+    dmRoundRect(c, mx(r.x), my(r.y), r.w * dmScale, r.h * dmScale, 5);
+    c.fill();
+  }
+
+  // 2. The shared region, as a live thumbnail of what's actually on screen —
+  //    clipped to the displays, so a unified capture's dead corners don't paint
+  //    black over space that isn't part of the desktop.
+  const capX = mx(cap.x), capY = my(cap.y);
+  const capW = cap.w * dmScale, capH = cap.h * dmScale;
+  c.save();
+  c.beginPath();
+  for (const r of deskRects()) {
+    const x0 = Math.max(r.x, cap.x), y0 = Math.max(r.y, cap.y);
+    const x1 = Math.min(r.x + r.w, cap.x + cap.w), y1 = Math.min(r.y + r.h, cap.y + cap.h);
+    if (x1 > x0 && y1 > y0) c.rect(mx(x0), my(y0), (x1 - x0) * dmScale, (y1 - y0) * dmScale);
+  }
+  c.clip();
+  if (bigCanvas.width && bigCanvas.height) {
+    try {
+      c.drawImage(bigCanvas, 0, 0, bigCanvas.width, bigCanvas.height, capX, capY, capW, capH);
+    } catch (_) { /* canvas not painted yet */ }
+  }
+  c.restore();
+
+  // 3. Veil everything that isn't in view, so the viewport reads at a glance.
+  const v = dmViewFb();
+  const vTL = dmFbToDesk(v.x, v.y), vBR = dmFbToDesk(v.x + v.w, v.y + v.h);
+  const vx = mx(vTL.x), vy = my(vTL.y);
+  const vw = Math.max(2, mx(vBR.x) - vx), vh = Math.max(2, my(vBR.y) - vy);
+  c.save();
+  c.fillStyle = 'rgba(6,7,16,0.6)';
+  c.beginPath();
+  c.rect(0, 0, cw, ch);
+  c.rect(vx, vy, vw, vh);
+  c.fill('evenodd');
+  c.restore();
+
+  // 4. Display outlines, over the thumbnail so the seam between two monitors is
+  //    always visible; unshared displays keep a dashed border.
+  for (const r of deskRects()) {
+    c.save();
+    c.lineWidth = 1.5;
+    c.strokeStyle = shared(r) ? 'rgba(175,185,255,0.55)' : 'rgba(150,160,255,0.34)';
+    if (!shared(r)) c.setLineDash([5, 4]);
+    dmRoundRect(c, mx(r.x), my(r.y), r.w * dmScale, r.h * dmScale, 5);
+    c.stroke();
+    c.restore();
+  }
+
+  // 5. Per-display labels (resolution, and whether it's shared at all).
+  for (const r of deskRects()) {
+    const x = mx(r.x), y = my(r.y), w = r.w * dmScale, h = r.h * dmScale;
+    if (w < 46 || h < 26) continue;
+    const isShared = shared(r);
+    c.save();
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.shadowColor = 'rgba(0,0,0,0.85)';
+    c.shadowBlur = 4;
+    c.font = '600 11px "Inter", "Segoe UI", system-ui, sans-serif';
+    c.fillStyle = isShared ? 'rgba(233,235,245,0.92)' : 'rgba(154,161,192,0.75)';
+    c.fillText(r.w + ' × ' + r.h, x + w / 2, y + h / 2 - (h > 52 ? 8 : 0));
+    if (h > 52) {
+      c.font = '11px "Inter", "Segoe UI", system-ui, sans-serif';
+      c.fillStyle = isShared ? 'rgba(154,161,192,0.9)' : 'rgba(154,161,192,0.6)';
+      c.fillText(
+        isShared ? (r.x === 0 && r.y === 0 ? 'primary · shared' : 'shared') : 'not shared',
+        x + w / 2, y + h / 2 + 8);
+    }
+    c.restore();
+  }
+
+  // 6. The viewport itself.
+  c.save();
+  c.strokeStyle = '#6d8bff';
+  c.lineWidth = 2;
+  c.shadowColor = 'rgba(109,139,255,0.9)';
+  c.shadowBlur = 10;
+  dmRoundRect(c, vx + 1, vy + 1, Math.max(2, vw - 2), Math.max(2, vh - 2), 3);
+  c.stroke();
+  c.restore();
+
+  // Header: the desktop's true size, and what's being shared right now.
+  $('deskmapTitle').textContent = 'Host desktop ' + b.w + ' × ' + b.h;
+  const pct = Math.round((v.w * v.h) / Math.max(1, bigCanvas.width * bigCanvas.height) * 100);
+  const sharing = monCur === MON_ALL
+    ? 'entire desktop'
+    : (monCount > 1 ? 'display ' + (monCur + 1) + ' only' : 'the screen');
+  $('deskmapSub').textContent = 'sharing ' + sharing + ' · you see ' + Math.min(100, pct) + '% of it';
+}
+
+// Pan so (fx, fy) in framebuffer pixels sits in the middle of the stage. A view
+// that already fits has nothing to pan, so leave it alone.
+function dmCenterOnFb(fx, fy) {
+  const wrap = $('canvasWrap');
+  if (!wrap) return;
+  // Kill the wrap's transform transition first: a rect read mid-animation would
+  // make both this delta and applyTransform's clamp chase a moving target.
+  wrap.classList.add('no-anim');
+  const st = wrap.parentElement.getBoundingClientRect();
+  const c = bigCanvas.getBoundingClientRect();
+  // While the map is open the wrap stays un-animated (see showDeskmap); only
+  // restore the transition for a seek made with the map closed.
+  const done = () => requestAnimationFrame(() => { if (!dmOpen) wrap.classList.remove('no-anim'); });
+  if (!c.width || (c.width - st.width <= 1 && c.height - st.height <= 1)) { done(); return; }
+  const sc = c.width / bigCanvas.width;
+  fitView = false; // an explicit navigation — let applyTransform clamp the pan
+  panX += (st.left + st.width / 2) - (c.left + fx * sc);
+  panY += (st.top + st.height / 2) - (c.top + fy * sc);
+  applyTransform();
+  done();
+}
+
+// Map point → desktop coordinates.
+function dmDeskAt(ev) {
+  const r = $('deskmapCanvas').getBoundingClientRect();
+  return {
+    x: dmBounds.x + (ev.clientX - r.left) / dmScale,
+    y: dmBounds.y + (ev.clientY - r.top) / dmScale,
+  };
+}
+
+// The stage's content box — the area the remote view is laid out in.
+function stageContentSize() {
+  const stage = $('canvasWrap') && $('canvasWrap').parentElement;
+  if (!stage) return { w: window.innerWidth, h: window.innerHeight };
+  const cs = getComputedStyle(stage);
+  return {
+    w: stage.clientWidth - parseFloat(cs.paddingLeft || 0) - parseFloat(cs.paddingRight || 0),
+    h: stage.clientHeight - parseFloat(cs.paddingTop || 0) - parseFloat(cs.paddingBottom || 0),
+  };
+}
+
+// Drag anywhere on the map to bring that part of the desktop into view.
+function dmSeek(ev) {
+  if (!dmBounds) return;
+  const d = dmDeskAt(ev);
+  const cap = capRect();
+  const fx = ((d.x - cap.x) / cap.w) * bigCanvas.width;
+  const fy = ((d.y - cap.y) / cap.h) * bigCanvas.height;
+  dmCenterOnFb(Math.max(0, Math.min(bigCanvas.width, fx)),
+               Math.max(0, Math.min(bigCanvas.height, fy)));
+  drawDeskmap();
+}
+
+// A tap is "take me there": zoom to the display you tapped and centre it, or
+// back out to the whole desktop when you tap the empty space around them. This
+// is the gesture that matters on a multi-monitor host — the fitted view already
+// shows the entire desktop, so there's nothing for a drag to pan until you've
+// gone somewhere.
+function dmGoTo(ev) {
+  if (!dmBounds) return;
+  const d = dmDeskAt(ev);
+  const hit = deskRects().find((m) => d.x >= m.x && d.x < m.x + m.w && d.y >= m.y && d.y < m.y + m.h);
+  if (!hit) { resetZoom(); drawDeskmap(); return; }
+  const cap = capRect();
+  const sx = bigCanvas.width / cap.w, sy = bigCanvas.height / cap.h;
+  const fx = (hit.x - cap.x) * sx, fy = (hit.y - cap.y) * sy;
+  const fw = Math.max(1, hit.w * sx), fh = Math.max(1, hit.h * sy);
+  // Fill the stage rather than fit inside it: a portrait display fitted into a
+  // landscape window lands on exactly the whole-desktop scale, so "go to
+  // display 2" would change nothing. Filling shows one axis end to end and
+  // leaves the other to pan.
+  const st = stageContentSize();
+  const fill = Math.max(st.w / fw, st.h / fh);
+  if (isFinite(fill) && fill > 0) setZoom(fill);
+  dmCenterOnFb(fx + fw / 2, fy + fh / 2);
+  drawDeskmap();
+}
+
+// Resize the viewable area from inside the map, so you never have to close it,
+// change the zoom and come back. `factor` > 1 tightens the view; the desktop
+// point under the cursor keeps its place inside the rectangle, so scrolling
+// over a spot closes in on it.
+function dmZoomBy(ev, factor) {
+  if (!dmBounds) return;
+  const d = dmDeskAt(ev);
+  const cap = capRect();
+  const fx = ((d.x - cap.x) / cap.w) * bigCanvas.width;
+  const fy = ((d.y - cap.y) / cap.h) * bigCanvas.height;
+  const before = dmViewFb();
+  // Where that point sits inside the current viewport, 0..1. A point outside
+  // clamps to the nearest edge, so scrolling over a display you can't see yet
+  // pulls the view towards it instead of leaping.
+  const rx = Math.max(0, Math.min(1, (fx - before.x) / Math.max(1, before.w)));
+  const ry = Math.max(0, Math.min(1, (fy - before.y) / Math.max(1, before.h)));
+  const next = zoom * factor;
+  // All the way out lands back on the whole desktop, not some sub-fit scale.
+  if (next <= fillZoom() * 1.001) { resetZoom(); drawDeskmap(); return; }
+  setZoom(next);
+  // `zoom` is CSS px per framebuffer px, so the new viewport size follows
+  // directly — no need to read a rect back from the DOM.
+  const st = stageContentSize();
+  const vw = st.w / zoom, vh = st.h / zoom;
+  dmCenterOnFb(fx + (0.5 - rx) * vw, fy + (0.5 - ry) * vh);
+  drawDeskmap();
+}
+
+function dmFingerDist(e) {
+  const [a, b] = e.touches;
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+}
+function dmTouchMid(e) {
+  const [a, b] = e.touches;
+  return { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 };
+}
+
+function dmTick() {
+  if (!dmOpen) return;
+  drawDeskmap();
+  dmRaf = requestAnimationFrame(dmTick);
+}
+
+function showDeskmap(pinned) {
+  if (!expandedConn) return; // only meaningful for the expanded session
+  dmPinned = dmPinned || !!pinned;
+  if (!dmOpen) {
+    dmOpen = true;
+    $('deskmap').hidden = false;
+    $('deskmap').setAttribute('aria-hidden', 'false');
+    const wrap = $('canvasWrap');
+    if (wrap) wrap.classList.add('no-anim');
+    dmRaf = requestAnimationFrame(dmTick);
+  }
+  $('deskmapHint').innerHTML = dmPinned
+    ? 'Tap a display to go there · scroll or pinch to resize · drag to pan · <b>Esc</b> to close'
+    : 'Tap a display to go there · scroll or pinch to resize · drag to pan';
+  $('deskmapBtn').classList.toggle('active', dmPinned);
+  drawDeskmap();
+}
+
+function hideDeskmap() {
+  if (!dmOpen) return;
+  dmOpen = false;
+  dmPinned = false;
+  // Drop any gesture still in flight. A finger that never got its pointerup —
+  // the overlay can close underneath one — would otherwise linger and make the
+  // next single touch look like the second finger of a pinch.
+  dmPts.clear();
+  dmPinch = 0;
+  dmDragged = false;
+  dmTouch = null;
+  const wrap = $('canvasWrap');
+  if (wrap) wrap.classList.remove('no-anim');
+  cancelAnimationFrame(dmRaf);
+  $('deskmap').hidden = true;
+  $('deskmap').setAttribute('aria-hidden', 'true');
+  $('deskmapBtn').classList.remove('active');
+}
+
+// The peek chord is modifiers only: Ctrl+Alt+Shift held together. Any chord
+// with a letter in it belongs to the host — a viewer that swallows Ctrl+P
+// breaks printing in the remote app — and modifiers alone are free because the
+// host already receives them normally. The third modifier is what makes this
+// one safe: Ctrl+Alt on its own is AltGr on international layouts, and
+// Ctrl+Shift / Alt+Shift are Windows' keyboard-layout switchers. Press any key
+// while peeking and the map gets out of the way, so Ctrl+Alt+Shift+<key> still
+// reaches the host intact.
+function dmIsPeekMod(e) { return e.key === 'Control' || e.key === 'Alt' || e.key === 'Shift'; }
+function dmIsPeekChord(e) { return e.ctrlKey && e.altKey && e.shiftKey && dmIsPeekMod(e); }
+
+// Wire the overlay's own controls and the peek chord. Called from init.
+function wireDeskmap() {
+  const el = $('deskmap'), mapCanvas = $('deskmapCanvas');
+  if (!el || !mapCanvas) return;
+  // Wheel — or a trackpad pinch, which arrives as a ctrlKey wheel — resizes the
+  // view in place. The step scales with the delta so a pinch is smooth.
+  mapCanvas.addEventListener('wheel', (e) => {
+    e.preventDefault(); // never scroll anything underneath
+    dmZoomBy(e, wheelZoomFactor(wheelPx(e) * (e.ctrlKey ? 1 : 0.6)));
+  }, { passive: false });
+
+  // One pointer taps (travel) or drags (pan); two pinch.
+  mapCanvas.addEventListener('pointerdown', (e) => {
+    if (dmTouch) return; // a touch pinch owns this gesture
+    e.preventDefault();
+    try { mapCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+    dmPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (dmPts.size === 2) {
+      const [a, b] = [...dmPts.values()];
+      dmPinch = Math.hypot(a.x - b.x, a.y - b.y);
+      dmDragged = true; // a pinch must never be mistaken for a tap
+    } else {
+      dmDownX = e.clientX; dmDownY = e.clientY; dmDragged = false;
+    }
+  });
+  mapCanvas.addEventListener('pointermove', (e) => {
+    if (dmTouch) return;
+    if (dmPts.has(e.pointerId)) dmPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (dmPts.size >= 2) {
+      const [a, b] = [...dmPts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (dmPinch > 0 && d > 0 && Math.abs(d / dmPinch - 1) > 0.01) {
+        dmZoomBy({ clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 }, d / dmPinch);
+        dmPinch = d;
+      }
+      return;
+    }
+    if (!e.buttons) return;
+    // A few pixels of slop so a tap with a shaky finger isn't read as a drag.
+    if (!dmDragged && Math.abs(e.clientX - dmDownX) + Math.abs(e.clientY - dmDownY) < 6) return;
+    dmDragged = true;
+    dmSeek(e);
+  });
+  const pointerEnd = (e) => {
+    if (dmTouch) return;
+    const wasPinching = dmPts.size >= 2;
+    dmPts.delete(e.pointerId);
+    if (dmPts.size < 2) dmPinch = 0;
+    if (e.type === 'pointerup' && !wasPinching && !dmDragged) dmGoTo(e);
+  };
+  mapCanvas.addEventListener('pointerup', pointerEnd);
+  mapCanvas.addEventListener('pointercancel', pointerEnd);
+
+  // Touchscreen pinch runs on touch events: a two-finger pointer sequence
+  // doesn't arrive intact on real touch hardware, so a pointer-only pinch
+  // silently never fires there. The pointer path above covers mice and pens.
+  mapCanvas.addEventListener('touchstart', (e) => {
+    if (e.touches.length < 2) return; // one finger stays on the pointer path
+    e.preventDefault();
+    dmTouch = 'pinch';
+    dmPinch = dmFingerDist(e);
+    dmPts.clear();
+    dmDragged = true;
+  }, { passive: false });
+  mapCanvas.addEventListener('touchmove', (e) => {
+    if (dmTouch !== 'pinch' || e.touches.length < 2) return;
+    e.preventDefault();
+    const d = dmFingerDist(e);
+    if (dmPinch > 0 && d > 0 && Math.abs(d - dmPinch) > 6) {
+      dmZoomBy(dmTouchMid(e), d / dmPinch);
+      dmPinch = d;
+    }
+  }, { passive: false });
+  const touchEnd = (e) => {
+    if (dmTouch === 'pinch' && e.touches.length < 2) { dmTouch = null; dmPinch = 0; }
+  };
+  mapCanvas.addEventListener('touchend', touchEnd);
+  mapCanvas.addEventListener('touchcancel', touchEnd);
+  // Clicking the backdrop closes a pinned map.
+  el.addEventListener('pointerdown', (e) => { if (e.target === el) hideDeskmap(); });
+  $('deskmapBtn').title = "Desktop map — where your view sits on the host's screens (hold " + PEEK_CHORD + ')';
+  $('deskmapBtn').addEventListener('click', () => {
+    if (dmPinned) hideDeskmap(); else showDeskmap(true);
+  });
+
+  // Capture-phase so the chord works wherever focus is. Nothing is
+  // preventDefault'd — modifier keys have no default to suppress, and handleKey
+  // should still forward them. Escape is handled by the global shortcut handler.
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return; // typing, not navigating
+    if (dmIsPeekChord(e)) { showDeskmap(false); return; }
+    // Anything else is a real chord meant for the host, not a peek.
+    if (dmOpen && !dmPinned && e.key !== 'Escape') hideDeskmap();
+  }, true);
+  document.addEventListener('keyup', (e) => {
+    if (!dmPinned && dmIsPeekMod(e)) hideDeskmap();
+  }, true);
+  window.addEventListener('blur', () => { if (!dmPinned) hideDeskmap(); });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  bigCanvas = $('bigCanvas');
+  // Opaque: a remote framebuffer has no transparency, and telling the canvas so
+  // lets the compositor treat it as an opaque layer — no per-pixel blending
+  // against what's behind it on every composite (Core Animation / Metal on macOS,
+  // DirectComposition on Windows).
+  bigCtx = bigCanvas.getContext('2d', { alpha: false });
+
+  initBrandEmblem();
+
+  // Tab bar
+  $('wsAddBtn').addEventListener('click', () => {
+    const ws = { id: uid(), name: 'Workspace ' + (workspaces.length + 1), connections: [] };
+    workspaces.push(ws);
+    activeWsId = ws.id;
+    localStorage.setItem('collabvnc.activeWs', ws.id);
+    persistWorkspaces();
+    renderAll();
+  });
+
+  const nameInput = $('userNameInput');
+  nameInput.value = userName;
+  nameInput.addEventListener('change', () => {
+    userName = nameInput.value.trim();
+    localStorage.setItem('collabvnc.name', userName);
+  });
+
+  // Toolbar
+  $('addConnBtn').addEventListener('click', () => openConnModal(null));
+  $('emptyAddBtn').addEventListener('click', () => openConnModal(null));
+  $('connectAllBtn').addEventListener('click', connectAll);
+  // Export / import workspace files (triggered from the ⋯ app menu).
+  $('importFile').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) importWorkspacesFile(f);
+    e.target.value = ''; // allow re-importing the same file
+  });
+
+  // Connection rail is hidden by default; remember the user's choice.
+  if (localStorage.getItem('collabvnc.railClosed') === '0') {
+    document.body.classList.remove('rail-closed');
+  }
+  $('railToggleBtn').addEventListener('click', () => {
+    const closed = document.body.classList.toggle('rail-closed');
+    localStorage.setItem('collabvnc.railClosed', closed ? '1' : '0');
+  });
+  $('tileSize').addEventListener('input', (e) => {
+    document.documentElement.style.setProperty('--tile-size', e.target.value + 'px');
+  });
+
+  // Connection modal
+  $('connCancelBtn').addEventListener('click', () => { $('connModal').hidden = true; });
+  $('connSaveBtn').addEventListener('click', saveConnModal);
+  $('connModal').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') saveConnModal();
+    if (e.key === 'Escape') $('connModal').hidden = true;
+    e.stopPropagation();
+  });
+
+  // Expanded view
+  $('expandCloseBtn').addEventListener('click', closeExpand);
+  $('noteModeBtn').addEventListener('click', () => setNoteMode(!noteMode));
+  $('drawModeBtn').addEventListener('click', () => setDrawMode(!drawMode));
+  $('sidebarBtn').addEventListener('click', () => document.body.classList.toggle('sidebar-closed'));
+  $('filesBtn').addEventListener('click', () => {
+    const open = !document.body.classList.contains('sidebar-closed');
+    const onFiles = !$('panelFiles').hidden;
+    if (open && onFiles) {
+      document.body.classList.add('sidebar-closed'); // already showing Files → close
+    } else {
+      document.body.classList.remove('sidebar-closed');
+      activateSidebarTab('files');
+    }
+  });
+  $('cadBtn').addEventListener('click', sendCtrlAltDel);
+  $('oskBtn').addEventListener('click', () => setOsk(!oskOn));
+  $('monitorSelect').addEventListener('change', (e) => {
+    const s = expandedSession();
+    if (s) invoke('select_monitor', { sid: s.sid, index: parseInt(e.target.value, 10) || 0 }).catch(() => {});
+  });
+  $('chatForm').addEventListener('submit', submitChat);
+
+  // Fullscreen ("remote portal") controls
+  $('fullscreenBtn').addEventListener('click', toggleFullscreen);
+  $('fsNoteBtn').addEventListener('click', () => setNoteMode(!noteMode));
+  $('fsDrawBtn').addEventListener('click', () => setDrawMode(!drawMode));
+  $('fsChatBtn').addEventListener('click', () => document.body.classList.toggle('sidebar-closed'));
+  $('fsGridBtn').addEventListener('click', closeExpand);
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  document.addEventListener('mousemove', () => { if (isFullscreen()) showFsControls(); }, { passive: true });
+
+  // Zoom & pan controls
+  wireZoomControls();
+  $('connDrawerBtn').addEventListener('click', () => setDockOpen(!dockOpen));
+  $('layoutScaleBtn').addEventListener('click', () => setLayoutScaled(!layoutScaled));
+  applyLayout(); // reflect the persisted choice on the button
+
+  // Whiteboard tools
+  wireAnnotation();
+  for (const sw of document.querySelectorAll('.draw-tools .swatch')) {
+    sw.addEventListener('click', () => {
+      drawColor = sw.dataset.color;
+      document.querySelectorAll('.draw-tools .swatch').forEach((x) => x.classList.remove('active'));
+      sw.classList.add('active');
+    });
+  }
+  $('drawTools').querySelector('.swatch').classList.add('active');
+  $('drawWidth').addEventListener('input', (e) => { drawWidthPx = parseInt(e.target.value, 10) || 4; });
+  $('drawClearBtn').addEventListener('click', clearStrokes);
+
+  for (const tab of document.querySelectorAll('.sidebar-tabs .tab')) {
+    tab.addEventListener('click', () => activateSidebarTab(tab.dataset.tab));
+  }
+
+  // File transfer controls
+  $('ftUpBtn').addEventListener('click', () => ftList(ftParent(ftPath)));
+  $('ftGoBtn').addEventListener('click', () => ftList($('ftPathInput').value.trim()));
+  $('ftPathInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') ftList(e.target.value.trim()); });
+  $('ftUploadInput').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) ftUploadFile(f);
+  });
+
+  wireExpandedInput();
+  wireDeskmap();
+
+  // Pointer-based grid drag-reorder (works reliably in the WebView).
+  document.addEventListener('pointermove', onGridPointerMove);
+  document.addEventListener('pointerup', onGridPointerUp);
+  document.addEventListener('pointercancel', onGridPointerUp);
+
+  // Global shortcuts
+  document.addEventListener('keydown', (e) => {
+    const inField = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
+    if (e.key === 'Escape') {
+      if (dmOpen) { hideDeskmap(); return; }
+      if (noteMode) { setNoteMode(false); return; }
+      if (drawMode) { setDrawMode(false); return; }
+      if (menuEl) { closeTileMenu(); return; }
+      if (!$('connModal').hidden) { $('connModal').hidden = true; return; }
+      if (isFullscreen()) { setOsFullscreen(false).catch(() => {}); applyFullscreenUI(false); return; }
+      if (expandedConn) { closeExpand(); return; }
+    }
+    if (!inField && expandedConn && (e.key === 'n' || e.key === 'N') &&
+        document.activeElement !== $('canvasWrap')) {
+      setNoteMode(true);
+      e.preventDefault();
+    }
+    if (!inField && expandedConn && !e.ctrlKey && !e.shiftKey && (e.key === 'd' || e.key === 'D') &&
+        document.activeElement !== $('canvasWrap')) {
+      setDrawMode(!drawMode);
+      e.preventDefault();
+    }
+    if (!inField && expandedConn && !e.ctrlKey && !e.shiftKey && (e.key === 'f' || e.key === 'F') &&
+        document.activeElement !== $('canvasWrap')) {
+      toggleFullscreen();
+      e.preventDefault();
+    }
+    if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
+      $('debugDrawer').hidden = !$('debugDrawer').hidden;
+      e.preventDefault();
+    }
+  });
+  $('menuBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    openAppMenu();
+  });
+  $('debugCloseBtn').addEventListener('click', () => { $('debugDrawer').hidden = true; });
+
+  // Start the global frame loop
+  requestAnimationFrame(frameLoop);
+
+  // Bridge detection with retry (WebView2 can inject late)
+  let retries = 0;
+  (function tryBridge() {
+    if (findTauriBridge()) {
+      log('Tauri bridge ready');
+      loadWorkspaces();
+    } else if (++retries < 20) {
+      setTimeout(tryBridge, 400);
+    } else {
+      // Give up waiting, but still bring up the UI with a default workspace so
+      // the app is usable (loadWorkspaces tolerates the missing backend).
+      log('no Tauri bridge found — starting in local-only mode');
+      toast('Backend unavailable — UI only', 'error');
+      loadWorkspaces();
+    }
+  })();
+});

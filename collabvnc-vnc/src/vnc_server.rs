@@ -1,0 +1,873 @@
+//! VNC (RFB) server.
+//!
+//! Two things live here:
+//!
+//! 1. [`VncServer`] / [`VncServerConfig`] — the original lightweight handles
+//!    referenced by the Tauri app. Kept for API compatibility.
+//!
+//! 2. The real **RFB 3.8 server** used by the `collabvnc-server` binary to host
+//!    a live screen: [`Surface`] (the authoritative framebuffer with per-tile
+//!    version tracking), [`serve`] (the TCP accept loop + per-client protocol),
+//!    and [`InputSink`] (where decoded pointer/key events are delivered).
+//!
+//! Performance model:
+//! - The screen is split into 64×64 tiles. Capture diffs each tile and stamps
+//!   the ones that changed with a monotonically increasing sequence number.
+//! - Each connected client remembers the sequence number it last acknowledged,
+//!   so on every incremental `FramebufferUpdateRequest` it receives *only* the
+//!   tiles that changed since — correct for any number of simultaneous clients.
+//! - Tiles are encoded as Tight: a solid tile becomes a 4-byte "fill", anything
+//!   else is zlib-compressed (copy filter) over a per-client persistent stream.
+//!   This is byte-for-byte what `vnc_protocol.rs` already decodes.
+
+use anyhow::{bail, Result};
+use collabvnc_core::{CursorPosition, VncFrame};
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
+use jpeg_encoder::{ColorType as JpegColorType, Encoder as JpegEncoder};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch};
+use tracing::{info, warn};
+
+// ===========================================================================
+// Compatibility shim: the original VncServer handle used by the Tauri app.
+// It does not host anything itself; the real server is `serve()` below.
+// ===========================================================================
+
+/// VNC server configuration
+#[derive(Debug, Clone)]
+pub struct VncServerConfig {
+    pub host: String,
+    pub port: u16,
+    pub display: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub frame_rate: u32,
+}
+
+impl Default for VncServerConfig {
+    fn default() -> Self {
+        Self {
+            host: "0.0.0.0".to_string(),
+            port: 5900,
+            display: ":0".to_string(),
+            username: None,
+            password: None,
+            frame_rate: 30,
+        }
+    }
+}
+
+/// Lightweight VNC server handle (compatibility surface for the Tauri app).
+pub struct VncServer {
+    config: VncServerConfig,
+    _frame_receiver: mpsc::Receiver<VncFrame>,
+    _cursor_receiver: mpsc::Receiver<CursorPosition>,
+    frame_sender: mpsc::Sender<VncFrame>,
+    cursor_sender: mpsc::Sender<CursorPosition>,
+    running: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl VncServer {
+    /// Create a new VNC server handle.
+    pub fn new(config: VncServerConfig) -> Self {
+        let (frame_sender, frame_receiver) = mpsc::channel(100);
+        let (cursor_sender, cursor_receiver) = mpsc::channel(100);
+        Self {
+            config,
+            _frame_receiver: frame_receiver,
+            _cursor_receiver: cursor_receiver,
+            frame_sender,
+            cursor_sender,
+            running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Get a frame sender handle.
+    pub fn frame_sender(&self) -> mpsc::Sender<VncFrame> {
+        self.frame_sender.clone()
+    }
+
+    /// Get a cursor sender handle.
+    pub fn cursor_sender(&self) -> mpsc::Sender<CursorPosition> {
+        self.cursor_sender.clone()
+    }
+
+    /// Mark the handle as running.
+    pub async fn start(&mut self) -> Result<()> {
+        self.running
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        info!(
+            "VNC server handle started for {}:{}",
+            self.config.host, self.config.port
+        );
+        Ok(())
+    }
+
+    /// Stop the handle.
+    pub async fn stop(&mut self) {
+        self.running
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Compatibility no-op.
+    pub async fn host(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Compatibility no-op.
+    pub async fn unhost(&self) {}
+}
+
+// ===========================================================================
+// RFB 3.8 server
+// ===========================================================================
+
+const TILE: usize = 64;
+
+const ENC_RAW: i32 = 0;
+const ENC_TIGHT: i32 = 7;
+const ENC_DESKTOP_SIZE: i32 = -223;
+
+/// Tight requires data shorter than this to be sent uncompressed (no length
+/// prefix, no zlib). Must match the decoder in `vnc_protocol.rs`.
+const TIGHT_MIN_TO_COMPRESS: usize = 12;
+
+/// Receives input events decoded from connected clients.
+///
+/// Implementations typically forward to an OS input-injection backend. Methods
+/// are called from async tasks and must not block for long.
+pub trait InputSink: Send + Sync + 'static {
+    /// Pointer state: `buttons` is the RFB button bitmask (bit0 left, bit1
+    /// middle, bit2 right, bit3 wheel-up, bit4 wheel-down), `x`/`y` in pixels.
+    fn pointer(&self, buttons: u8, x: u16, y: u16);
+    /// Key event. `keysym` is an X11 keysym.
+    fn key(&self, down: bool, keysym: u32);
+    /// Clipboard text from a client (ClientCutText) → set the host clipboard.
+    fn clipboard(&self, _text: String) {}
+}
+
+/// A no-op input sink (view-only servers).
+pub struct NullInput;
+impl InputSink for NullInput {
+    fn pointer(&self, _buttons: u8, _x: u16, _y: u16) {}
+    fn key(&self, _down: bool, _keysym: u32) {}
+}
+
+/// The authoritative framebuffer shared between the capture loop (writer) and
+/// every client encoder (readers).
+///
+/// Stored as RGBA8888. A 64×64 tile grid records, per tile, the `seq` at which
+/// it last changed; `seq` increases by one for every frame that touched at
+/// least one tile. `size_gen` bumps whenever the desktop is resized.
+pub struct Surface {
+    pub width: u16,
+    pub height: u16,
+    /// `width * height * 4` bytes, RGBA.
+    pub rgba: Vec<u8>,
+    cols: usize,
+    rows: usize,
+    tile_seq: Vec<u64>,
+    seq: u64,
+    size_gen: u64,
+}
+
+impl Surface {
+    pub fn new(width: u16, height: u16) -> Self {
+        let cols = (width as usize + TILE - 1) / TILE;
+        let rows = (height as usize + TILE - 1) / TILE;
+        Self {
+            width,
+            height,
+            rgba: vec![0u8; width as usize * height as usize * 4],
+            cols,
+            rows,
+            tile_seq: vec![1u64; cols.max(1) * rows.max(1)],
+            seq: 1,
+            size_gen: 1,
+        }
+    }
+
+    pub fn dims(&self) -> (u16, u16) {
+        (self.width, self.height)
+    }
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+    pub fn size_gen(&self) -> u64 {
+        self.size_gen
+    }
+
+    fn resize(&mut self, width: u16, height: u16) {
+        self.width = width;
+        self.height = height;
+        self.cols = (width as usize + TILE - 1) / TILE;
+        self.rows = (height as usize + TILE - 1) / TILE;
+        self.rgba = vec![0u8; width as usize * height as usize * 4];
+        self.seq += 1;
+        self.tile_seq = vec![self.seq; self.cols.max(1) * self.rows.max(1)];
+        self.size_gen += 1;
+    }
+
+    /// Update from a captured **BGRA** buffer (byte order B,G,R,A — what
+    /// `scrap`/DXGI delivers) with `stride` bytes per row. Only tiles whose
+    /// pixels actually changed are rewritten and re-stamped. Returns `true`
+    /// if anything changed.
+    pub fn update_bgra(&mut self, src: &[u8], stride: usize, src_w: u16, src_h: u16) -> bool {
+        if src_w != self.width || src_h != self.height {
+            self.resize(src_w, src_h);
+        }
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let dst_stride = w * 4;
+        let next_seq = self.seq.wrapping_add(1).max(1);
+        let mut any = false;
+
+        for trow in 0..self.rows {
+            let y0 = trow * TILE;
+            let y1 = (y0 + TILE).min(h);
+            for tcol in 0..self.cols {
+                let x0 = tcol * TILE;
+                let x1 = (x0 + TILE).min(w);
+
+                // Pass 1: detect change (read-only).
+                let mut changed = false;
+                'detect: for y in y0..y1 {
+                    let mut s = y * stride + x0 * 4;
+                    let mut d = y * dst_stride + x0 * 4;
+                    for _ in x0..x1 {
+                        if self.rgba[d] != src[s + 2]
+                            || self.rgba[d + 1] != src[s + 1]
+                            || self.rgba[d + 2] != src[s]
+                        {
+                            changed = true;
+                            break 'detect;
+                        }
+                        s += 4;
+                        d += 4;
+                    }
+                }
+
+                // Pass 2: copy only if changed.
+                if changed {
+                    for y in y0..y1 {
+                        let mut s = y * stride + x0 * 4;
+                        let mut d = y * dst_stride + x0 * 4;
+                        for _ in x0..x1 {
+                            self.rgba[d] = src[s + 2];
+                            self.rgba[d + 1] = src[s + 1];
+                            self.rgba[d + 2] = src[s];
+                            self.rgba[d + 3] = 255;
+                            s += 4;
+                            d += 4;
+                        }
+                    }
+                    self.tile_seq[trow * self.cols + tcol] = next_seq;
+                    any = true;
+                }
+            }
+        }
+
+        if any {
+            self.seq = next_seq;
+        }
+        any
+    }
+}
+
+/// Options controlling how the server encodes frames.
+#[derive(Debug, Clone, Copy)]
+pub struct ServeOpts {
+    /// Force Raw encoding instead of Tight. Larger on the wire but trivially
+    /// correct — useful for debugging.
+    pub raw: bool,
+    /// JPEG quality (1–100) for "rich" rectangles. `None` = fully lossless
+    /// (zlib only). `Some(q)` trades a little fidelity for video-grade speed.
+    pub jpeg_quality: Option<u8>,
+}
+
+impl Default for ServeOpts {
+    fn default() -> Self {
+        Self {
+            raw: false,
+            jpeg_quality: Some(80),
+        }
+    }
+}
+
+/// Rectangles smaller than this (in pixels) skip JPEG: its header overhead and
+/// blur aren't worth it for tiny/sharp regions — they go through zlib instead.
+const JPEG_MIN_AREA: usize = 256;
+
+/// Accept loop: hosts `surface` to every client that connects to `listener`.
+///
+/// `frame_rx` is signalled (value = latest `Surface::seq`) whenever the capture
+/// loop produces a new frame, so idle clients wake immediately. Decoded input
+/// is delivered to `input`.
+pub async fn serve(
+    listener: TcpListener,
+    surface: Arc<Mutex<Surface>>,
+    frame_rx: watch::Receiver<u64>,
+    input: Arc<dyn InputSink>,
+    clip_rx: watch::Receiver<String>,
+    desktop_name: String,
+    opts: ServeOpts,
+) -> Result<()> {
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(v) => v,
+            Err(e) => {
+                warn!("vnc accept error: {}", e);
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        let surface = surface.clone();
+        let frame_rx = frame_rx.clone();
+        let input = input.clone();
+        let clip_rx = clip_rx.clone();
+        let name = desktop_name.clone();
+        tokio::spawn(async move {
+            info!("vnc client connected: {}", peer);
+            match handle_client(stream, surface, frame_rx, input, clip_rx, name, opts).await {
+                Ok(()) => info!("vnc client disconnected: {}", peer),
+                Err(e) => warn!("vnc client {} ended: {}", peer, e),
+            }
+        });
+    }
+}
+
+fn server_pixel_format() -> [u8; 16] {
+    // 32bpp, depth 24, little-endian, true-colour, R/G/B max 255,
+    // shifts 0/8/16 — i.e. byte0=R, byte1=G, byte2=B. Matches the format the
+    // client forces via SetPixelFormat (`PixelFormat::rgbx_le`).
+    let mut b = [0u8; 16];
+    b[0] = 32; // bits-per-pixel
+    b[1] = 24; // depth
+    b[2] = 0; // big-endian flag
+    b[3] = 1; // true-colour flag
+    b[4..6].copy_from_slice(&255u16.to_be_bytes()); // red-max
+    b[6..8].copy_from_slice(&255u16.to_be_bytes()); // green-max
+    b[8..10].copy_from_slice(&255u16.to_be_bytes()); // blue-max
+    b[10] = 0; // red-shift
+    b[11] = 8; // green-shift
+    b[12] = 16; // blue-shift
+    b
+}
+
+async fn handle_client(
+    stream: TcpStream,
+    surface: Arc<Mutex<Surface>>,
+    mut frame_rx: watch::Receiver<u64>,
+    input: Arc<dyn InputSink>,
+    mut clip_rx: watch::Receiver<String>,
+    name: String,
+    opts: ServeOpts,
+) -> Result<()> {
+    stream.set_nodelay(true).ok();
+    let (read_half, mut wh) = stream.into_split();
+    let mut reader = BufReader::with_capacity(64 * 1024, read_half);
+
+    // --- ProtocolVersion ---
+    wh.write_all(b"RFB 003.008\n").await?;
+    wh.flush().await?;
+    let mut ver = [0u8; 12];
+    reader.read_exact(&mut ver).await?;
+
+    // --- Security: offer "None" (type 1) only ---
+    wh.write_all(&[1u8, 1u8]).await?; // count = 1, then type 1 (None)
+    wh.flush().await?;
+    let mut chosen = [0u8; 1];
+    reader.read_exact(&mut chosen).await?;
+    // SecurityResult: OK (RFB 3.8 sends it even for None).
+    wh.write_all(&[0u8; 4]).await?;
+    wh.flush().await?;
+
+    // --- ClientInit (shared-desktop flag) ---
+    let mut shared = [0u8; 1];
+    reader.read_exact(&mut shared).await?;
+
+    // --- ServerInit ---
+    let (w, h, init_size_gen) = {
+        let s = surface.lock().unwrap();
+        let (w, h) = s.dims();
+        (w, h, s.size_gen())
+    };
+    let mut init = Vec::with_capacity(24 + name.len());
+    init.extend_from_slice(&w.to_be_bytes());
+    init.extend_from_slice(&h.to_be_bytes());
+    init.extend_from_slice(&server_pixel_format());
+    init.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    init.extend_from_slice(name.as_bytes());
+    wh.write_all(&init).await?;
+    wh.flush().await?;
+    info!("vnc handshake complete: {}x{}", w, h);
+
+    // Reader task → writer: each FramebufferUpdateRequest forwards its
+    // `incremental` flag. Input events go straight to the sink.
+    let (req_tx, mut req_rx) = mpsc::unbounded_channel::<bool>();
+    let reader_input = input.clone();
+    let reader_task = tokio::spawn(async move {
+        if let Err(e) = client_read_loop(&mut reader, req_tx, reader_input).await {
+            warn!("vnc client read loop ended: {}", e);
+        }
+    });
+
+    // Writer: one FramebufferUpdate per request. `last_size_gen` starts at the
+    // size generation announced in ServerInit, so if capture resized the
+    // surface between the handshake and the first frame, the first update
+    // carries a DesktopSize rect instead of tiles the client would drop.
+    let mut acked_seq = 0u64;
+    let mut last_size_gen = init_size_gen;
+    let mut sends = 0u64;
+    // Don't push the host clipboard on connect (would clobber the viewer's);
+    // only forward subsequent changes.
+    let mut last_clip = clip_rx.borrow().clone();
+
+    while let Some(incremental) = req_rx.recv().await {
+        // Forward a host clipboard change as ServerCutText.
+        if send_clip_if_changed(&mut wh, &clip_rx, &mut last_clip).await.is_err() {
+            break;
+        }
+
+        // Block until there is something to send (full updates always send).
+        loop {
+            let (seq, size_gen) = {
+                let s = surface.lock().unwrap();
+                (s.seq(), s.size_gen())
+            };
+            if !incremental || size_gen != last_size_gen || seq != acked_seq {
+                break;
+            }
+            tokio::select! {
+                r = frame_rx.changed() => {
+                    if r.is_err() { reader_task.abort(); return Ok(()); }
+                }
+                r = clip_rx.changed() => {
+                    if r.is_ok()
+                        && send_clip_if_changed(&mut wh, &clip_rx, &mut last_clip).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Copy the tiles to send out of the surface under a BRIEF lock, then
+        // release it before doing any (potentially slow) compression — so the
+        // capture thread is never starved waiting on the encoder.
+        let (snap, new_seq, new_size_gen) = {
+            let s = surface.lock().unwrap();
+            let from = if incremental { acked_seq } else { 0 };
+            let snap = snapshot_update(&s, from, last_size_gen);
+            (snap, s.seq(), s.size_gen())
+        };
+        acked_seq = new_seq;
+        last_size_gen = new_size_gen;
+
+        let msg = encode_update(&snap, opts);
+
+        sends += 1;
+        if sends <= 3 || sends % 120 == 0 {
+            info!(
+                "fb update #{}: {} bytes, {} rects ({})",
+                sends,
+                msg.len(),
+                snap.tiles.len(),
+                if incremental { "incremental" } else { "full" }
+            );
+        }
+
+        if wh.write_all(&msg).await.is_err() {
+            break;
+        }
+        if wh.flush().await.is_err() {
+            break;
+        }
+    }
+
+    reader_task.abort();
+    Ok(())
+}
+
+/// Send the host clipboard as ServerCutText if it changed since `last`.
+async fn send_clip_if_changed(
+    wh: &mut OwnedWriteHalf,
+    clip_rx: &watch::Receiver<String>,
+    last: &mut String,
+) -> Result<()> {
+    let cur = clip_rx.borrow().clone();
+    if cur != *last {
+        *last = cur.clone();
+        if !cur.is_empty() {
+            let bytes = cur.as_bytes();
+            let mut msg = Vec::with_capacity(8 + bytes.len());
+            msg.push(3u8); // ServerCutText
+            msg.extend_from_slice(&[0u8; 3]); // padding
+            msg.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            msg.extend_from_slice(bytes);
+            wh.write_all(&msg).await?;
+            wh.flush().await?;
+        }
+    }
+    Ok(())
+}
+
+async fn client_read_loop(
+    reader: &mut BufReader<OwnedReadHalf>,
+    req_tx: mpsc::UnboundedSender<bool>,
+    input: Arc<dyn InputSink>,
+) -> Result<()> {
+    loop {
+        let mut t = [0u8; 1];
+        reader.read_exact(&mut t).await?;
+        match t[0] {
+            0 => {
+                // SetPixelFormat: 3 padding + 16 pixel-format bytes.
+                let mut b = [0u8; 19];
+                reader.read_exact(&mut b).await?;
+            }
+            2 => {
+                // SetEncodings: 1 padding + 2 count + count*4.
+                let mut b = [0u8; 3];
+                reader.read_exact(&mut b).await?;
+                let n = u16::from_be_bytes([b[1], b[2]]) as usize;
+                skip_exact(reader, n * 4).await?;
+            }
+            3 => {
+                // FramebufferUpdateRequest: incremental + x + y + w + h.
+                let mut b = [0u8; 9];
+                reader.read_exact(&mut b).await?;
+                let incremental = b[0] != 0;
+                if req_tx.send(incremental).is_err() {
+                    break;
+                }
+            }
+            4 => {
+                // KeyEvent: down + 2 padding + 4 keysym.
+                let mut b = [0u8; 7];
+                reader.read_exact(&mut b).await?;
+                let down = b[0] != 0;
+                let keysym = u32::from_be_bytes([b[3], b[4], b[5], b[6]]);
+                input.key(down, keysym);
+            }
+            5 => {
+                // PointerEvent: button-mask + x + y.
+                let mut b = [0u8; 5];
+                reader.read_exact(&mut b).await?;
+                let buttons = b[0];
+                let x = u16::from_be_bytes([b[1], b[2]]);
+                let y = u16::from_be_bytes([b[3], b[4]]);
+                input.pointer(buttons, x, y);
+            }
+            6 => {
+                // ClientCutText: 3 padding + 4 length + text → host clipboard.
+                let mut b = [0u8; 7];
+                reader.read_exact(&mut b).await?;
+                let len = u32::from_be_bytes([b[3], b[4], b[5], b[6]]) as usize;
+                let mut text = vec![0u8; len.min(1 << 20)];
+                reader.read_exact(&mut text).await?;
+                if len > text.len() {
+                    skip_exact(reader, len - text.len()).await?;
+                }
+                input.clipboard(String::from_utf8_lossy(&text).to_string());
+            }
+            other => bail!("unknown client message type: {}", other),
+        }
+    }
+    Ok(())
+}
+
+async fn skip_exact(reader: &mut BufReader<OwnedReadHalf>, mut n: usize) -> Result<()> {
+    let mut buf = [0u8; 4096];
+    while n > 0 {
+        let take = n.min(buf.len());
+        reader.read_exact(&mut buf[..take]).await?;
+        n -= take;
+    }
+    Ok(())
+}
+
+/// One changed tile copied out of the surface: position, size, and its pixels
+/// as a tight-packed RGBA buffer (`w * h * 4`, row stride `w * 4`).
+pub struct DirtyTile {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    rgba: Vec<u8>,
+}
+
+/// Everything needed to encode one `FramebufferUpdate`, copied out of the
+/// surface under a brief lock so the (slower) encoding runs lock-free.
+pub struct UpdateSnapshot {
+    pub width: u16,
+    pub height: u16,
+    pub send_size: bool,
+    tiles: Vec<DirtyTile>,
+}
+
+/// Collect (under the surface lock) every tile whose `seq` is greater than
+/// `from_seq` — copying its pixels out — plus whether a resize must be
+/// announced. Use `from_seq = 0` for a full frame.
+pub fn snapshot_update(s: &Surface, from_seq: u64, last_size_gen: u64) -> UpdateSnapshot {
+    let send_size = last_size_gen != 0 && last_size_gen != s.size_gen;
+    let w = s.width as usize;
+    let h = s.height as usize;
+    let mut tiles = Vec::new();
+
+    for trow in 0..s.rows {
+        let y0 = trow * TILE;
+        let th = (y0 + TILE).min(h) - y0;
+        // Coalesce consecutive dirty tiles in this row into a single rectangle,
+        // so a big change becomes a handful of wide rects (one zlib stream each)
+        // instead of dozens of tiny ones — far less per-rect overhead.
+        let mut tcol = 0;
+        while tcol < s.cols {
+            if s.tile_seq[trow * s.cols + tcol] <= from_seq {
+                tcol += 1;
+                continue;
+            }
+            let run_start = tcol;
+            while tcol < s.cols && s.tile_seq[trow * s.cols + tcol] > from_seq {
+                tcol += 1;
+            }
+            let x0 = run_start * TILE;
+            let tw = (tcol * TILE).min(w) - x0;
+            let mut rgba = Vec::with_capacity(tw * th * 4);
+            for row in 0..th {
+                let start = ((y0 + row) * w + x0) * 4;
+                rgba.extend_from_slice(&s.rgba[start..start + tw * 4]);
+            }
+            tiles.push(DirtyTile {
+                x: x0 as u16,
+                y: y0 as u16,
+                w: tw as u16,
+                h: th as u16,
+                rgba,
+            });
+        }
+    }
+
+    UpdateSnapshot {
+        width: s.width,
+        height: s.height,
+        send_size,
+        tiles,
+    }
+}
+
+/// Encode a snapshot into one `FramebufferUpdate` message. Runs WITHOUT the
+/// surface lock held.
+fn encode_update(snap: &UpdateSnapshot, opts: ServeOpts) -> Vec<u8> {
+    let mut rects: Vec<u8> = Vec::new();
+    let mut count: u16 = 0;
+
+    // Announce a resize before any pixel rects.
+    if snap.send_size {
+        push_rect_header(&mut rects, 0, 0, snap.width, snap.height, ENC_DESKTOP_SIZE);
+        count = count.saturating_add(1);
+    }
+
+    for t in &snap.tiles {
+        encode_tile(&mut rects, t, opts);
+        count = count.saturating_add(1);
+    }
+
+    let mut out = Vec::with_capacity(rects.len() + 4);
+    out.push(0u8); // FramebufferUpdate
+    out.push(0u8); // padding
+    out.extend_from_slice(&count.to_be_bytes());
+    out.extend_from_slice(&rects);
+    out
+}
+
+fn push_rect_header(out: &mut Vec<u8>, x: u16, y: u16, w: u16, h: u16, enc: i32) {
+    out.extend_from_slice(&x.to_be_bytes());
+    out.extend_from_slice(&y.to_be_bytes());
+    out.extend_from_slice(&w.to_be_bytes());
+    out.extend_from_slice(&h.to_be_bytes());
+    out.extend_from_slice(&enc.to_be_bytes());
+}
+
+/// Append one web tile: [u8 kind][u16 x][u16 y][u16 w][u16 h][u32 len][data] (LE).
+fn push_web_tile(body: &mut Vec<u8>, kind: u8, x: u16, y: u16, w: u16, h: u16, data: &[u8]) {
+    body.push(kind);
+    body.extend_from_slice(&x.to_le_bytes());
+    body.extend_from_slice(&y.to_le_bytes());
+    body.extend_from_slice(&w.to_le_bytes());
+    body.extend_from_slice(&h.to_le_bytes());
+    body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    body.extend_from_slice(data);
+}
+
+/// Encode a snapshot as the browser-friendly tile batch the JS decoder reads:
+///   [u32 count] then per tile via [`push_web_tile`]. Kinds match `TILE_*`.
+pub fn encode_web_update(snap: &UpdateSnapshot, opts: ServeOpts) -> Vec<u8> {
+    use crate::vnc_protocol::{TILE_DESKTOP, TILE_FILL, TILE_JPEG, TILE_RGB24, TILE_ZLIB_RGB};
+
+    let mut body: Vec<u8> = Vec::new();
+    let mut count: u32 = 0;
+
+    if snap.send_size {
+        push_web_tile(&mut body, TILE_DESKTOP, 0, 0, snap.width, snap.height, &[]);
+        count += 1;
+    }
+
+    for t in &snap.tiles {
+        let (fr, fg, fb) = (t.rgba[0], t.rgba[1], t.rgba[2]);
+        let mut solid = true;
+        let mut rgb = Vec::with_capacity((t.rgba.len() / 4) * 3);
+        for px in t.rgba.chunks_exact(4) {
+            if solid && (px[0] != fr || px[1] != fg || px[2] != fb) {
+                solid = false;
+            }
+            rgb.push(px[0]);
+            rgb.push(px[1]);
+            rgb.push(px[2]);
+        }
+
+        let area = t.w as usize * t.h as usize;
+        let use_jpeg = !opts.raw && opts.jpeg_quality.is_some() && area >= JPEG_MIN_AREA;
+
+        if solid {
+            push_web_tile(&mut body, TILE_FILL, t.x, t.y, t.w, t.h, &[fr, fg, fb]);
+        } else if use_jpeg {
+            let q = opts.jpeg_quality.unwrap();
+            let mut jbuf: Vec<u8> = Vec::new();
+            if JpegEncoder::new(&mut jbuf, q)
+                .encode(&rgb, t.w, t.h, JpegColorType::Rgb)
+                .is_ok()
+                && !jbuf.is_empty()
+            {
+                push_web_tile(&mut body, TILE_JPEG, t.x, t.y, t.w, t.h, &jbuf);
+            } else {
+                push_web_tile(&mut body, TILE_RGB24, t.x, t.y, t.w, t.h, &rgb);
+            }
+        } else if rgb.len() < TIGHT_MIN_TO_COMPRESS {
+            push_web_tile(&mut body, TILE_RGB24, t.x, t.y, t.w, t.h, &rgb);
+        } else {
+            let mut enc =
+                ZlibEncoder::new(Vec::with_capacity(rgb.len() / 2 + 16), Compression::fast());
+            let z = if enc.write_all(&rgb).is_ok() {
+                enc.finish().ok()
+            } else {
+                None
+            };
+            match z {
+                Some(z) => push_web_tile(&mut body, TILE_ZLIB_RGB, t.x, t.y, t.w, t.h, &z),
+                None => push_web_tile(&mut body, TILE_RGB24, t.x, t.y, t.w, t.h, &rgb),
+            }
+        }
+        count += 1;
+    }
+
+    let mut out = Vec::with_capacity(body.len() + 4);
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Tight's 1–3 byte compact length, matching `read_compact_len` in the decoder.
+fn push_compact_len(out: &mut Vec<u8>, mut len: usize) {
+    let mut b0 = (len & 0x7f) as u8;
+    len >>= 7;
+    if len > 0 {
+        b0 |= 0x80;
+    }
+    out.push(b0);
+    if len > 0 {
+        let mut b1 = (len & 0x7f) as u8;
+        len >>= 7;
+        if len > 0 {
+            b1 |= 0x80;
+        }
+        out.push(b1);
+        if len > 0 {
+            out.push((len & 0xff) as u8);
+        }
+    }
+}
+
+/// Encode one rectangle, choosing the best Tight sub-encoding for it:
+/// solid → fill, rich + JPEG enabled → JPEG, otherwise lossless zlib. Raw mode
+/// overrides everything.
+fn encode_tile(out: &mut Vec<u8>, t: &DirtyTile, opts: ServeOpts) {
+    if opts.raw {
+        // Raw: the tile is already tight-packed RGBA (alpha 255) = the RGBX the
+        // client reads.
+        push_rect_header(out, t.x, t.y, t.w, t.h, ENC_RAW);
+        out.extend_from_slice(&t.rgba);
+        return;
+    }
+
+    // Build 3-byte (R,G,B) TPIXELs and detect a solid tile.
+    let (fr, fg, fb) = (t.rgba[0], t.rgba[1], t.rgba[2]);
+    let mut solid = true;
+    let mut rgb = Vec::with_capacity((t.rgba.len() / 4) * 3);
+    for px in t.rgba.chunks_exact(4) {
+        if solid && (px[0] != fr || px[1] != fg || px[2] != fb) {
+            solid = false;
+        }
+        rgb.push(px[0]);
+        rgb.push(px[1]);
+        rgb.push(px[2]);
+    }
+
+    push_rect_header(out, t.x, t.y, t.w, t.h, ENC_TIGHT);
+
+    if solid {
+        // Tight "fill": control byte 0x80 (comp nibble = 0x08), then 1 TPIXEL.
+        out.push(0x80);
+        out.push(fr);
+        out.push(fg);
+        out.push(fb);
+        return;
+    }
+
+    // JPEG for rich, reasonably large rectangles — the path to video framerates.
+    let area = t.w as usize * t.h as usize;
+    if let Some(quality) = opts.jpeg_quality {
+        if area >= JPEG_MIN_AREA {
+            let mut jbuf: Vec<u8> = Vec::new();
+            let encoder = JpegEncoder::new(&mut jbuf, quality);
+            if encoder
+                .encode(&rgb, t.w, t.h, JpegColorType::Rgb)
+                .is_ok()
+                && !jbuf.is_empty()
+            {
+                // Tight "JPEG": control byte 0x90 (comp nibble = 0x09), then a
+                // compact length and the JFIF stream.
+                out.push(0x90);
+                push_compact_len(out, jbuf.len());
+                out.extend_from_slice(&jbuf);
+                return;
+            }
+            // Encoding failed — fall through to lossless zlib.
+        }
+    }
+
+    if rgb.len() < TIGHT_MIN_TO_COMPRESS {
+        // Control byte 0x00: basic, stream 0, copy filter, no reset. Sent
+        // verbatim — no length prefix and NOT through zlib.
+        out.push(0x00);
+        out.extend_from_slice(&rgb);
+        return;
+    }
+
+    // Control byte 0x01: basic / stream 0 / copy filter, plus the low-nibble
+    // bit-0 "reset stream 0" flag. Each tile is an INDEPENDENT, complete zlib
+    // stream (the client drops & recreates its stream on the reset bit), so
+    // there is no fragile cross-rectangle stream state — and `ZlibEncoder`
+    // cannot hang the way a hand-rolled flush loop could.
+    out.push(0x01);
+    let mut enc = ZlibEncoder::new(Vec::with_capacity(rgb.len() / 2 + 16), Compression::fast());
+    enc.write_all(&rgb).expect("zlib write to Vec is infallible");
+    let z = enc.finish().expect("zlib finish to Vec is infallible");
+    push_compact_len(out, z.len());
+    out.extend_from_slice(&z);
+}

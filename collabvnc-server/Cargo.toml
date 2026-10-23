@@ -1,0 +1,51 @@
+[package]
+name = "collabvnc-server"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "collabvnc-server"
+path = "src/main.rs"
+
+[dependencies]
+collabvnc-core = { path = "../collabvnc-core" }
+collabvnc-vnc = { path = "../collabvnc-vnc" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+base64 = { workspace = true }
+
+# Self-contained VNC server: screen capture + input injection + clipboard.
+scrap = "0.5"
+enigo = "0.2"
+arboard = "3"
+
+# Browser web client: HTTP page + WebSocket transport (always available).
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
+
+# Optional H.264/WebCodecs video pipeline (enable with --features video).
+# OpenH264's `source` feature builds the bundled encoder — needs nasm + a C
+# toolchain on the build machine.
+openh264 = { version = "0.9", features = ["source"], optional = true }
+
+# Query per-display rotation (DEVMODE.dmDisplayOrientation) so rotated monitors
+# are captured upright regardless of orientation.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+video = ["dep:openh264"]

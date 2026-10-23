@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CollabVNC - Collaborative Remote Desktop</title>
+    <link rel="stylesheet" href="styles.css">
+    <style>
+        /* Loading Overlay */
+        #loading-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: var(--bg-primary);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: var(--z-modal-backdrop);
+            transition: opacity var(--transition-base);
+        }
+
+        #loading-overlay.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .loading-spinner {
+            width: 64px;
+            height: 64px;
+            border: 4px solid var(--bg-tertiary);
+            border-top-color: var(--accent-primary);
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-bottom: var(--spacing-lg);
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        .loading-text {
+            font-size: 1.25rem;
+            font-weight: 600;
+            color: var(--text-primary);
+            margin-bottom: var(--spacing-sm);
+        }
+
+        .loading-subtext {
+            font-size: 0.875rem;
+            color: var(--text-secondary);
+        }
+
+        /* Error Overlay */
+        #error-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(15, 17, 21, 0.95);
+            backdrop-filter: blur(10px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: var(--z-modal-backdrop);
+            opacity: 0;
+            visibility: hidden;
+            transition: all var(--transition-base);
+        }
+
+        #error-overlay.active {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        .error-container {
+            background: var(--bg-secondary);
+            border-radius: var(--radius-xl);
+            box-shadow: var(--shadow-xl);
+            max-width: 500px;
+            width: 90%;
+            padding: var(--spacing-xl);
+            transform: scale(0.9);
+            transition: transform var(--transition-base);
+        }
+
+        #error-overlay.active .error-container {
+            transform: scale(1);
+        }
+
+        .error-icon {
+            width: 64px;
+            height: 64px;
+            margin: 0 auto var(--spacing-lg);
+            color: var(--accent-danger);
+        }
+
+        .error-title {
+            font-size: 1.5rem;
+            font-weight: 600;
+            color: var(--text-primary);
+            text-align: center;
+            margin-bottom: var(--spacing-md);
+        }
+
+        .error-message {
+            font-size: 1rem;
+            color: var(--text-secondary);
+            text-align: center;
+            margin-bottom: var(--spacing-lg);
+            line-height: 1.6;
+        }
+
+        /* Connection Modal */
+        #connection-modal {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.8);
+            backdrop-filter: blur(8px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: var(--z-modal-backdrop);
+            opacity: 0;
+            visibility: hidden;
+            transition: all var(--transition-base);
+        }
+
+        #connection-modal.active {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        .connection-modal-content {
+            background: var(--bg-secondary);
+            border-radius: var(--radius-xl);
+            box-shadow: var(--shadow-xl);
+            max-width: 500px;
+            width: 90%;
+            padding: var(--spacing-xl);
+            transform: scale(0.9);
+            transition: transform var(--transition-base);
+        }
+
+        #connection-modal.active .connection-modal-content {
+            transform: scale(1);
+        }
+
+        /* Cursor Styles */
+        .collab-cursor {
+            position: absolute;
+            pointer-events: none;
+            z-index: var(--z-tooltip);
+            transition: transform 0.05s linear;
+        }
+
+        .collab-cursor svg {
+            width: 20px;
+            height: 20px;
+            filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.3));
+        }
+
+        .cursor-label {
+            background: var(--text-primary);
+            color: var(--bg-primary);
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 600;
+            margin-left: 8px;
+            white-space: nowrap;
+        }
+
+        /* Cursor Colors */
+        .cursor-0 svg {
+            filter: drop-shadow(0 0 2px rgba(88, 166, 255, 0.5));
+        }
+
+        .cursor-1 svg {
+            filter: drop-shadow(0 0 2px rgba(35, 134, 54, 0.5));
+        }
+
+        .cursor-2 svg {
+            filter: drop-shadow(0 0 2px rgba(218, 54, 51, 0.5));
+        }
+
+        .cursor-3 svg {
+            filter: drop-shadow(0 0 2px rgba(210, 153, 34, 0.5));
+        }
+
+        .cursor-4 svg {
+            filter: drop-shadow(0 0 2px rgba(31, 111, 235, 0.5));
+        }
+
+        /* Annotation Canvas Layer */
+        #annotation-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            pointer-events: none;
+            z-index: 100;
+        }
+
+        #annotation-canvas.interactive {
+            pointer-events: auto;
+        }
+
+        /* Notification Toast */
+        .notification-container {
+            position: fixed;
+            bottom: var(--spacing-lg);
+            right: var(--spacing-lg);
+            display: flex;
+            flex-direction: column;
+            gap: var(--spacing-sm);
+            z-index: var(--z-tooltip);
+        }
+
+        .notification {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-lg);
+            padding: var(--spacing-md) var(--spacing-lg);
+            box-shadow: var(--shadow-lg);
+            display: flex;
+            align-items: center;
+            gap: var(--spacing-md);
+            min-width: 300px;
+            animation: slideInRight var(--transition-base);
+        }
+
+        @keyframes slideInRight {
+            from {
+                transform: translateX(100%);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+
+        .notification.success {
+            border-color: var(--accent-secondary);
+        }
+
+        .notification.error {
+            border-color: var(--accent-danger);
+        }
+
+        .notification.info {
+            border-color: var(--accent-primary);
+        }
+
+        .notification-icon {
+            width: 20px;
+            height: 20px;
+            flex-shrink: 0;
+        }
+
+        .notification.success .notification-icon {
+            color: var(--accent-secondary);
+        }
+
+        .notification.error .notification-icon {
+            color: var(--accent-danger);
+        }
+
+        .notification.info .notification-icon {
+            color: var(--accent-primary);
+        }
+
+        .notification-message {
+            flex: 1;
+            font-size: 0.875rem;
+            color: var(--text-primary);
+        }
+
+        .notification-close {
+            padding: var(--spacing-xs);
+            background: transparent;
+            border: none;
+            color: var(--text-muted);
+            cursor: pointer;
+            transition: color var(--transition-fast);
+        }
+
+        .notification-close:hover {
+            color: var(--text-primary);
+        }
+
+        /* Zoom Controls */
+        .zoom-controls {
+            position: absolute;
+            bottom: var(--spacing-lg);
+            right: var(--spacing-lg);
+            display: flex;
+            gap: var(--spacing-sm);
+            z-index: var(--z-tooltip);
+        }
+
+        .zoom-button {
+            width: 40px;
+            height: 40px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            color: var(--text-primary);
+            cursor: pointer;
+            transition: all var(--transition-fast);
+        }
+
+        .zoom-button:hover {
+            background: var(--bg-tertiary);
+            border-color: var(--border-hover);
+        }
+
+        .zoom-button svg {
+            width: 20px;
+            height: 20px;
+        }
+
+        .zoom-level {
+            width: 80px;
+            padding: 0 var(--spacing-sm);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            font-size: 0.875rem;
+            color: var(--text-secondary);
+        }
+
+        /* Minimap */
+        .minimap-container {
+            position: absolute;
+            bottom: var(--spacing-lg);
+            left: var(--spacing-lg);
+            width: 200px;
+            height: 150px;
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            overflow: hidden;
+            z-index: var(--z-tooltip);
+        }
+
+        .minimap-canvas {
+            width: 100%;
+            height: 100%;
+            opacity: 0.5;
+        }
+
+        .minimap-viewport {
+            position: absolute;
+            background: rgba(88, 166, 255, 0.3);
+            border: 2px solid var(--accent-primary);
+            pointer-events: none;
+        }
+
+        /* Keyboard Shortcuts */
+        .keyboard-shortcuts {
+            position: fixed;
+            bottom: var(--spacing-lg);
+            left: var(--spacing-lg);
+            z-index: var(--z-tooltip);
+        }
+
+        .keyboard-shortcuts button {
+            padding: var(--spacing-sm) var(--spacing-md);
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            color: var(--text-secondary);
+            cursor: pointer;
+            transition: all var(--transition-fast);
+        }
+
+        .keyboard-shortcuts button:hover {
+            background: var(--bg-tertiary);
+            color: var(--text-primary);
+        }
+
+        /* Connection Quality Indicator */
+        .connection-quality {
+            display: flex;
+            align-items: center;
+            gap: var(--spacing-xs);
+            padding: var(--spacing-xs) var(--spacing-sm);
+            background: var(--bg-tertiary);
+            border-radius: var(--radius-sm);
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+        }
+
+        .connection-quality-bar {
+            display: flex;
+            gap: 2px;
+            height: 6px;
+            align-items: flex-end;
+        }
+
+        .connection-quality-bar span {
+            width: 4px;
+            background: var(--accent-secondary);
+            border-radius: 1px;
+            animation: qualityBar 1s ease-in-out infinite;
+        }
+
+        @keyframes qualityBar {
+            0%, 100% {
+                opacity: 1;
+            }
+            50% {
+                opacity: 0.3;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- Loading Overlay -->
+    <div id="loading-overlay">
+        <div class="loading-spinner"></div>
+        <div class="loading-text">Connecting...</div>
+        <div class="loading-subtext">Establishing secure VNC connection</div>
+    </div>
+
+    <!-- Error Overlay -->
+    <div id="error-overlay">
+        <div class="error-container">
+            <svg class="error-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+            </svg>
+            <div class="error-title">Connection Failed</div>
+            <div class="error-message">Unable to establish a connection to the remote desktop. Please check your network connection and try again.</div>
+            <button class="btn btn-danger" onclick="app.showError('Connection Failed', 'Unable to establish a connection to the remote desktop. Please check your network connection and try again.')">Retry</button>
+        </div>
+    </div>
+
+    <!-- Connection Modal -->
+    <div id="connection-modal">
+        <div class="connection-modal-content">
+            <h2 style="text-align: center; font-size: 1.5rem; font-weight: 600; color: var(--text-primary); margin-bottom: var(--spacing-lg);">Connect to Remote Desktop</h2>
+            <form id="connection-form">
+                <div class="form-group">
+                    <label class="form-label">Host</label>
+                    <input type="text" class="form-input" id="host-input" placeholder="localhost" required>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Port</label>
+                    <input type="number" class="form-input" id="port-input" value="5900" required>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Display</label>
+                    <input type="text" class="form-input" id="display-input" value=":0" required>
+                </div>
+                <div style="display: flex; gap: var(--spacing-md);">
+                    <div class="form-group" style="flex: 1;">
+                        <label class="form-label">Username (optional)</label>
+                        <input type="text" class="form-input" id="username-input" placeholder="User">
+                    </div>
+                    <div class="form-group" style="flex: 1;">
+                        <label class="form-label">Password (optional)</label>
+                        <input type="password" class="form-input" id="password-input" placeholder="••••••">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Quality</label>
+                    <select class="form-input" id="quality-select">
+                        <option value="low">Low (8-bit)</option>
+                        <option value="medium" selected>Medium (16-bit)</option>
+                        <option value="high">High (24-bit)</option>
+                    </select>
+                </div>
+                <div style="display: flex; justify-content: flex-end; gap: var(--spacing-md); margin-top: var(--spacing-lg);">
+                    <button type="button" class="btn btn-secondary" id="cancel-connection">Cancel</button>
+                    <button type="submit" class="btn btn-primary" id="connect-button">
+                        <span>Connect</span>
+                        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                        </svg>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Main App -->
+    <div id="app">
+        <!-- Header -->
+        <header class="header">
+            <div class="header-left">
+                <div class="header-logo">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/>
+                    </svg>
+                    <span class="header-title">CollabVNC</span>
+                </div>
+                <div class="status-indicator connected">
+                    <span class="status-dot"></span>
+                    <span id="connection-status">Connected</span>
+                </div>
+                <div class="connection-quality">
+                    <div class="connection-quality-bar">
+                        <span></span>
+                        <span></span>
+                        <span></span>
+                        <span></span>
+                        <span></span>
+                    </div>
+                    <span id="connection-quality-text">Excellent</span>
+                </div>
+            </div>
+            <div class="header-right">
+                <button class="btn btn-secondary" id="disconnect-btn" disabled>
+                    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                    <span>Disconnect</span>
+                </button>
+                <button class="btn btn-secondary" id="settings-btn">
+                    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                    </svg>
+                </button>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <div class="main-content">
+            <!-- Canvas Container -->
+            <div class="canvas-container">
+                <div class="canvas-wrapper">
+                    <canvas id="vnc-canvas"></canvas>
+                    <canvas id="annotation-canvas"></canvas>
+                </div>
+                <div class="zoom-controls">
+                    <button class="zoom-button" id="zoom-out" title="Zoom Out">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 12H4"/>
+                        </svg>
+                    </button>
+                    <div class="zoom-level" id="zoom-level">100%</div>
+                    <button class="zoom-button" id="zoom-in" title="Zoom In">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Sidebar -->
+            <aside class="sidebar" id="sidebar">
+                <div class="sidebar-header">
+                    <h2 class="sidebar-title">Session Info</h2>
+                </div>
+                <div class="sidebar-content">
+                    <!-- Session Info -->
+                    <div class="session-info">
+                        <div class="session-info-title">Session ID</div>
+                        <div class="session-info-value" id="session-id">-</div>
+                    </div>
+                    <div class="session-info">
+                        <div class="session-info-title">Remote Host</div>
+                        <div class="session-info-value" id="remote-host">-</div>
+                    </div>
+                    <div class="session-info">
+                        <div class="session-info-title">Resolution</div>
+                        <div class="session-info-value" id="resolution">-</div>
+                    </div>
+
+                    <!-- Connected Clients -->
+                    <div style="margin-top: var(--spacing-lg);">
+                        <h3 style="font-size: 0.875rem; font-weight: 600; color: var(--text-secondary); margin-bottom: var(--spacing-sm);">Connected Users</h3>
+                        <div class="clients-list" id="clients-list">
+                            <div style="text-align: center; padding: var(--spacing-md); color: var(--text-muted);">
+                                No users connected
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Annotations -->
+                    <div style="margin-top: var(--spacing-lg);">
+                        <h3 style="font-size: 0.875rem; font-weight: 600; color: var(--text-secondary); margin-bottom: var(--spacing-sm);">Annotations</h3>
+                        <div class="annotations-list" id="annotations-list">
+                            <div style="text-align: center; padding: var(--spacing-md); color: var(--text-muted);">
+                                No annotations yet
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </aside>
+        </div>
+
+        <!-- Toolbar -->
+        <div class="toolbar">
+            <div class="toolbar-group">
+                <button class="tool-btn active" id="tool-cursor" title="Cursor (V)">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5M7.188 2.239l.777 2.897M5.136 7.965l-2.898-.777M13.95 4.05l-2.122 2.122m-5.657 5.656l-2.12 2.122"/>
+                    </svg>
+                </button>
+                <button class="tool-btn" id="tool-pan" title="Pan (H)">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 11.5V14m0-2.5v-6a1.5 1.5 0 113 0m-3 6a1.5 1.5 0 00-3 0v2a7.5 7.5 0 0015 0v-5a1.5 1.5 0 00-3 0m-6-3V11m0-5.5v-1a1.5 1.5 0 013 0v1m0 0V11m0-5.5a1.5 1.5 0 013 0v3m0 0V11"/>
+                    </svg>
+                </button>
+                <button class="tool-btn" id="tool-hand" title="Hand (G)">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 11.5V14m0-2.5v-6a1.5 1.5 0 113 0m-3 6a1.5 1.5 0 00-3 0v2a7.5 7.5 0 0015 0v-5a1.5 1.5 0 00-3 0m-6-3V11m0-5.5v-1a1.5 1.5 0 013 0v1m0 0V11m0-5.5a1.5 1.5 0 013 0v3m0 0V11"/>
+                    </svg>
+                </button>
+            </div>
+            <div class="toolbar-group">
+                <button class="tool-btn" id="tool-text" title="Text (T)">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z"/>
+                    </svg>
+                </button>
+                <button class="tool-btn" id="tool-rectangle" title="Rectangle (R)">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
+                    </svg>
+                </button>
+                <button class="tool-btn" id="tool-line" title="Line (L)">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 20L20 4"/>
+                    </svg>
+                </button>
+                <button class="tool-btn" id="tool-arrow" title="Arrow (A)">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
+                    </svg>
+                </button>
+                <button class="tool-btn" id="tool-freehand" title="Freehand (F)">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/>
+                    </svg>
+                </button>
+                <button class="tool-btn" id="tool-eraser" title="Eraser (E)">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                    </svg>
+                </button>
+            </div>
+            <div class="toolbar-group">
+                <div class="size-slider">
+                    <span style="font-size: 0.75rem; color: var(--text-muted);">Size</span>
+                    <input type="range" id="stroke-size" min="1" max="50" value="3">
+                </div>
+            </div>
+            <div class="toolbar-group">
+                <div class="color-picker">
+                    <div class="color-option active" style="background: #58a6ff;" data-color="#58a6ff"></div>
+                    <div class="color-option" style="background: #238636;" data-color="#238636"></div>
+                    <div class="color-option" style="background: #da3633;" data-color="#da3633"></div>
+                    <div class="color-option" style="background: #d29922;" data-color="#d29922"></div>
+                    <div class="color-option" style="background: #1f6feb;" data-color="#1f6feb"></div>
+                    <div class="color-option" style="background: #f0f6fc;" data-color="#f0f6fc"></div>
+                    <div class="color-option" style="background: #f85149;" data-color="#f85149"></div>
+                </div>
+            </div>
+            <div class="toolbar-group">
+                <button class="btn btn-secondary" id="clear-annotations" style="padding: var(--spacing-xs) var(--spacing-md); font-size: 0.875rem;">
+                    Clear All
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

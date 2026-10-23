@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CollabVNC</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="rail-closed">
+
+<!-- ======= Workspace tab bar ======= -->
+<header class="tabbar glass">
+  <div class="brand">
+    <span class="brand-emblem-box"><canvas class="brand-emblem" id="brandEmblem" width="64" height="64" aria-hidden="true"></canvas></span>
+    <span class="brand-name">Collab<em>VNC</em></span>
+  </div>
+
+  <nav class="ws-tabs" id="wsTabs"></nav>
+  <button class="ws-add" id="wsAddBtn" title="New workspace">+</button>
+
+  <div class="tabbar-right">
+    <input type="text" class="name-input" id="userNameInput" placeholder="Your name" maxlength="24" title="Display name for chat & notes">
+    <input type="file" id="importFile" accept="application/json,.json" hidden>
+    <button class="icon-btn" id="menuBtn" title="Menu — export / import workspaces, debug log">
+      <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+    </button>
+  </div>
+</header>
+
+<!-- ======= Toolbar ======= -->
+<div class="toolbar glass">
+  <button class="btn btn-primary" id="addConnBtn">
+    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+    Add connection
+  </button>
+  <button class="btn btn-ghost" id="connectAllBtn">
+    <svg viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7z"/></svg>
+    Connect all
+  </button>
+
+  <div class="toolbar-spacer"></div>
+
+  <div class="tile-size-ctl" title="Tile size">
+    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+    <input type="range" id="tileSize" min="220" max="560" value="320" step="20">
+  </div>
+
+  <button class="btn btn-ghost" id="railToggleBtn" title="Toggle connection list">
+    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg>
+  </button>
+</div>
+
+<!-- ======= Main workspace ======= -->
+<main class="workspace">
+  <aside class="connrail glass" id="connRail"></aside>
+
+  <section class="gridpane" id="gridPane">
+    <div class="grid" id="grid"></div>
+    <div class="ws-empty" id="wsEmpty" hidden>
+      <div class="empty-glyph">
+        <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+      </div>
+      <h2>This workspace is empty</h2>
+      <p>Add VNC connections to this workspace — they're saved<br>and can all run live at the same time.</p>
+      <button class="btn btn-primary" id="emptyAddBtn">Add a connection</button>
+    </div>
+  </section>
+</main>
+
+<!-- ======= Expanded session view ======= -->
+<div class="expand-view" id="expandView" hidden>
+  <!-- Semi-transparent "remote portal" frame, overlaid in true fullscreen -->
+  <div class="portal-frame" id="portalFrame" aria-hidden="true">
+    <span class="portal-badge"><span class="portal-spinner"></span>Remote portal</span>
+  </div>
+  <div class="expand-top glass">
+    <span class="status-dot" id="expandDot"></span>
+    <span class="expand-title" id="expandTitle">session</span>
+    <span class="fps-badge" id="fpsBadge">0 fps</span>
+    <div class="toolbar-spacer"></div>
+    <button class="btn btn-ghost" id="connDrawerBtn" title="Other connections in this workspace" hidden>
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/></svg>
+      Workspace
+    </button>
+    <button class="btn btn-ghost" id="noteModeBtn" title="Add a sticky note (N)">
+      <svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9l7-7V5a2 2 0 0 0-2-2zm-5 16v-5a1 1 0 0 1 1-1h5"/></svg>
+      Note
+    </button>
+    <button class="btn btn-ghost" id="drawModeBtn" title="Draw on screen (D)">
+      <svg viewBox="0 0 24 24"><path d="M15.2 5.2l3.6 3.6M16.7 3.7a2.5 2.5 0 0 1 3.6 3.6L7 21H3.5V17.5z"/></svg>
+      Draw
+    </button>
+    <button class="btn btn-ghost" id="sidebarBtn" title="Toggle panel">
+      <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      Chat
+    </button>
+    <button class="btn btn-ghost" id="filesBtn" title="Files — browse &amp; transfer host files">
+      <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      Files
+    </button>
+    <button class="btn btn-ghost" id="cadBtn" title="Send Ctrl+Alt+Del to the host">
+      <svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.4-3 8.3-7 9-4-.7-7-4.6-7-9V6z"/><path d="M9.5 11.5l1.8 1.8 3.2-3.6"/></svg>
+      Ctrl+Alt+Del
+    </button>
+    <label class="expand-monitor" id="monitorWrap" hidden title="Which display the host captures">
+      <svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9 20.5h6"/></svg>
+      <select id="monitorSelect"></select>
+    </label>
+
+    <!-- Return to the grid of all connections -->
+    <div class="win-controls">
+      <button class="win-ctl" id="expandCloseBtn" title="Back to grid view (Esc)" aria-label="Back to grid view">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Back to grid</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="expand-body">
+    <div class="expand-stage">
+      <div class="canvas-wrap" id="canvasWrap" tabindex="0">
+        <canvas id="bigCanvas" width="800" height="600"></canvas>
+        <canvas class="anno-canvas" id="annoCanvas" width="800" height="600"></canvas>
+        <div class="draw-tools glass" id="drawTools" hidden>
+          <span class="swatch" data-color="#ff5a5a" style="background:#ff5a5a"></span>
+          <span class="swatch" data-color="#ffd23f" style="background:#ffd23f"></span>
+          <span class="swatch" data-color="#3ddc97" style="background:#3ddc97"></span>
+          <span class="swatch" data-color="#6d8bff" style="background:#6d8bff"></span>
+          <span class="swatch" data-color="#f0f6fc" style="background:#f0f6fc"></span>
+          <input type="range" id="drawWidth" min="2" max="14" value="4" title="Pen width">
+          <button class="btn btn-ghost" id="drawClearBtn" title="Clear all annotations">Clear</button>
+        </div>
+        <div class="notes-layer" id="notesLayer"></div>
+        <div class="vnc-cursor" id="vncCursor" hidden>
+          <svg viewBox="0 0 24 24" width="22" height="22">
+            <defs>
+              <linearGradient id="curGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#7c9cff"/>
+                <stop offset="1" stop-color="#b07cff"/>
+              </linearGradient>
+            </defs>
+            <path d="M5 2 L19 12.5 L12.7 13.6 L16 20.5 L13.1 21.9 L9.9 14.9 L5.5 19.4 Z"
+                  fill="url(#curGrad)" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="note-mode-hint" id="noteModeHint" hidden>Click anywhere to place a note · Esc to cancel</div>
+      </div>
+
+      <!-- Floating zoom / pan controls (outside canvas-wrap so they aren't transformed) -->
+      <div class="zoom-controls glass" id="zoomControls">
+        <button class="zoom-btn" id="zoomCollapse" title="Collapse controls" aria-label="Collapse controls">
+          <svg viewBox="0 0 24 24"><path d="M13 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>
+        </button>
+        <button class="zoom-btn" id="zoomOutBtn" title="Zoom out (Ctrl + scroll)" aria-label="Zoom out">
+          <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+        </button>
+        <span class="zoom-level" id="zoomLevel" title="Current zoom">100%</span>
+        <button class="zoom-btn" id="zoomInBtn" title="Zoom in (Ctrl + scroll)" aria-label="Zoom in">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button class="zoom-btn zoom-text" id="zoomNativeBtn" title="Native 100% (1:1 server pixels)" aria-label="Native 100%">1:1</button>
+        <span class="zoom-sep"></span>
+        <button class="zoom-btn" id="zoomPanBtn" title="Pan mode — drag to move the view" aria-label="Pan" disabled>
+          <svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"/></svg>
+        </button>
+        <button class="zoom-btn" id="zoomResetBtn" title="Fit to window" aria-label="Fit to window">
+          <svg viewBox="0 0 24 24"><path d="M3 7V3h4M21 7V3h-4M3 17v4h4M21 17v4h-4"/></svg>
+        </button>
+        <button class="zoom-btn" id="deskmapBtn" title="Desktop map — where your view sits on the host's screens (hold Ctrl+Alt+Shift)" aria-label="Desktop map">
+          <svg viewBox="0 0 24 24"><rect x="2" y="5" width="12" height="9" rx="1.5"/><rect x="16" y="7" width="6" height="7" rx="1.5"/><path d="M6 18h5M18 17v1"/></svg>
+        </button>
+        <button class="zoom-btn" id="layoutScaleBtn" title="Collaboration view — screen scaled with chat/notes/files docked beside it (toggle to fill the window)" aria-label="Toggle collaboration view">
+          <!-- scaled screen + docked collab panel (chat lines) -->
+          <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="12.5" height="14" rx="1.5"/><rect x="17" y="5" width="4.5" height="14" rx="1.2"/><path d="M18.4 9h1.7M18.4 12h1.7M18.4 15h1.7"/></svg>
+        </button>
+        <button class="zoom-btn" id="oskBtn" title="On-screen keyboard" aria-label="On-screen keyboard">
+          <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 9.5h0M9 9.5h0M12 9.5h0M15 9.5h0M18 9.5h0M8 14h8"/></svg>
+        </button>
+        <button class="zoom-btn" id="fullscreenBtn" title="Fill the whole display (F)" aria-label="Toggle fullscreen">
+          <!-- Enter: a full display/monitor -->
+          <svg class="ic-enter" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9 20.5h6"/></svg>
+          <!-- Exit: back to a window (monitor with an inset window) -->
+          <svg class="ic-exit" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9 20.5h6"/><rect x="7.5" y="8" width="9" height="6" rx="1"/></svg>
+        </button>
+
+        <!-- Shown only in true fullscreen, where the top toolbar is hidden -->
+        <span class="zoom-sep fs-only"></span>
+        <button class="zoom-btn fs-only" id="fsNoteBtn" title="Add a sticky note (N)" aria-label="Note">
+          <svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9l7-7V5a2 2 0 0 0-2-2zm-5 16v-5a1 1 0 0 1 1-1h5"/></svg>
+        </button>
+        <button class="zoom-btn fs-only" id="fsDrawBtn" title="Draw on screen (D)" aria-label="Draw">
+          <svg viewBox="0 0 24 24"><path d="M15.2 5.2l3.6 3.6M16.7 3.7a2.5 2.5 0 0 1 3.6 3.6L7 21H3.5V17.5z"/></svg>
+        </button>
+        <button class="zoom-btn fs-only" id="fsChatBtn" title="Toggle panel" aria-label="Chat">
+          <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        </button>
+        <button class="zoom-btn fs-only" id="fsGridBtn" title="Back to grid (Esc)" aria-label="Back to grid">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </button>
+      </div>
+
+      <!-- Themed scrollbars, shown when the zoomed view overflows the stage -->
+      <div class="zoom-scroll zoom-scroll-h" id="zoomScrollH" hidden><div class="zoom-thumb" id="zoomThumbH"></div></div>
+      <div class="zoom-scroll zoom-scroll-v" id="zoomScrollV" hidden><div class="zoom-thumb" id="zoomThumbV"></div></div>
+    </div>
+
+    <aside class="sidebar glass" id="sidebar">
+      <nav class="sidebar-tabs">
+        <button class="tab active" data-tab="chat">Chat</button>
+        <button class="tab" data-tab="notes">Notes <span class="count-badge" id="noteCount" hidden>0</span></button>
+        <button class="tab" data-tab="files">Files</button>
+      </nav>
+      <div class="tab-panel" id="panelChat">
+        <div class="presence" id="presenceBar"></div>
+        <div class="chat-list" id="chatList"></div>
+        <form class="chat-input" id="chatForm" autocomplete="off">
+          <input type="text" id="chatText" placeholder="Message this session…" maxlength="2000">
+          <button type="submit" class="btn btn-primary btn-icon" title="Send">
+            <svg viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>
+          </button>
+        </form>
+      </div>
+      <div class="tab-panel" id="panelNotes" hidden>
+        <div class="notes-list" id="notesList"></div>
+        <div class="panel-footer-hint">Tip: press <kbd>N</kbd> then click the screen to pin a note.</div>
+      </div>
+      <div class="tab-panel" id="panelFiles" hidden>
+        <div class="files-unavailable" id="filesUnavailable" hidden>
+          File transfer needs a CollabVNC server. This session has no collab hub.
+        </div>
+        <div class="files-main" id="filesMain">
+          <div class="ft-nav">
+            <button class="btn btn-ghost btn-icon" id="ftUpBtn" title="Parent folder">
+              <svg viewBox="0 0 24 24"><path d="M5 12h14M5 12l6-6M5 12l6 6"/></svg>
+            </button>
+            <input type="text" id="ftPathInput" class="ft-path" placeholder="Host path…" spellcheck="false">
+            <button class="btn btn-ghost btn-icon" id="ftGoBtn" title="Go">
+              <svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </button>
+          </div>
+          <div class="ft-list" id="ftList"></div>
+          <div class="ft-upload">
+            <label class="btn btn-primary ft-upload-btn">
+              <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              Upload here
+              <input type="file" id="ftUploadInput" hidden>
+            </label>
+            <span class="ft-upload-hint">Sends to the folder shown above</span>
+          </div>
+          <div class="ft-transfers" id="ftTransfers"></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Workspace switcher: right-edge drawer that peeks and slides out on hover
+         (only when the workspace has other connections) -->
+    <div class="expand-dock" id="expandDock"></div>
+
+    <!-- Desktop map: the host's whole screen arrangement with this view outlined.
+         Held open while Ctrl+Alt+Shift is down, or pinned with the map button. -->
+    <div id="deskmap" hidden aria-hidden="true">
+      <div id="deskmapCard" class="glass-strong">
+        <div id="deskmapHead">
+          <span id="deskmapTitle">Host desktop</span>
+          <span id="deskmapSub"></span>
+        </div>
+        <canvas id="deskmapCanvas"></canvas>
+        <div id="deskmapHint">Tap a display to go there · scroll or pinch to resize · drag to pan</div>
+      </div>
+    </div>
+
+    <!-- In-page on-screen keyboard (glass, drawn over the content). Built by app.js. -->
+    <div id="osk" aria-hidden="true"></div>
+  </div>
+</div>
+
+<!-- ======= Connection modal ======= -->
+<div class="modal-backdrop" id="connModal" hidden>
+  <div class="modal-card glass-strong">
+    <h3 id="connModalTitle">Add connection</h3>
+    <label class="field">
+      <span>Label</span>
+      <input type="text" id="cLabel" placeholder="e.g. Build server" maxlength="40">
+    </label>
+    <div class="field-row">
+      <label class="field grow">
+        <span>Host</span>
+        <input type="text" id="cHost" placeholder="192.168.1.10">
+      </label>
+      <label class="field" style="width:110px">
+        <span>Port</span>
+        <input type="number" id="cPort" value="5900" min="1" max="65535">
+      </label>
+    </div>
+    <div class="field-row">
+      <label class="field grow">
+        <span>Password <small>(optional, stored locally)</small></span>
+        <input type="password" id="cPassword" placeholder="••••••••">
+      </label>
+      <label class="field" style="width:130px">
+        <span>Collab port <small>(auto)</small></span>
+        <input type="number" id="cCollabPort" placeholder="port + 1" min="1" max="65535">
+      </label>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="connCancelBtn">Cancel</button>
+      <button class="btn btn-primary" id="connSaveBtn">Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-region" id="toastRegion"></div>
+
+<div class="debug-drawer glass-strong" id="debugDrawer" hidden>
+  <div class="debug-head">Debug log <button id="debugCloseBtn">×</button></div>
+  <div id="debugLog"></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

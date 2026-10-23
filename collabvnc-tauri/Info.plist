@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged into the generated Info.plist by the Tauri bundler on macOS.
+
+  NSLocalNetworkUsageDescription is required, not decorative: since macOS 15
+  (Sequoia) an app that opens connections to hosts on the local network must
+  declare why, and the system shows this text in the permission prompt. Without
+  it, connections to LAN addresses — which is exactly where a VNC host usually
+  lives — can be blocked without any error reaching the app.
+-->
+<plist version="1.0">
+<dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>CollabVNC connects to remote desktops and collaboration servers on your local network.</string>
+</dict>
+</plist>

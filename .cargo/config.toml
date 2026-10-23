@@ -1,0 +1,10 @@
+# Statically link the MSVC C runtime into every binary so they don't depend on
+# the Visual C++ Redistributable (VCRUNTIME140.dll, etc.) being installed on the
+# target machine. Without this, copying the .exe to a clean Windows box fails to
+# launch with a missing-DLL error. Makes collabvnc-server.exe fully self-contained.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Same for 32-bit, in case you ever build for it.
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

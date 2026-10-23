@@ -1,0 +1,431 @@
+//! Browser web client. Serves the web UI over HTTP and streams pixels + input
+//! over WebSocket, so anyone can connect with just a browser — no install.
+//!
+//! Two ports: an HTTP port (default 8080) serving the page, and a WebSocket
+//! port (default 8081) carrying binary tile batches (server→browser) and text
+//! JSON input messages (browser→server). The page is told the WS port via a
+//! `__WS_PORT__` placeholder so it can dial back to the same host.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use collabvnc_vnc::{encode_web_update, snapshot_update, InputSink, ServeOpts, Surface};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+
+use crate::clipboard::ClipboardBridge;
+use crate::MonitorPos;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{info, warn};
+
+const INDEX_HTML: &str = include_str!("../web/index.html");
+const WEB_JS: &str = include_str!("../web/web.js");
+
+/// Start the HTTP page server and the WebSocket pixel/input server.
+#[allow(clippy::too_many_arguments)]
+pub async fn start_web(
+    surface: Arc<Mutex<Surface>>,
+    frame_rx: watch::Receiver<u64>,
+    input: Arc<dyn InputSink>,
+    clip: Arc<ClipboardBridge>,
+    clip_rx: watch::Receiver<String>,
+    http_addr: &str,
+    ws_addr: &str,
+    ws_port: u16,
+    opts: ServeOpts,
+    // Loopback address of the collab hub, e.g. "127.0.0.1:5901". Browser
+    // `/collab` WebSockets are bridged to it so web clients get chat/notes/
+    // strokes/file-transfer through the same Hub as desktop clients.
+    collab_connect: String,
+    // Shared, switchable capture-monitor index, and the number of displays.
+    monitor: Arc<AtomicUsize>,
+    monitor_count: usize,
+    // Where the framebuffer sits on the virtual desktop (for the desktop map).
+    mon_pos: Arc<MonitorPos>,
+) -> Result<()> {
+    let http = TcpListener::bind(http_addr)
+        .await
+        .with_context(|| format!("cannot bind web HTTP listener on {}", http_addr))?;
+    tokio::spawn(async move {
+        loop {
+            match http.accept().await {
+                Ok((stream, _)) => {
+                    tokio::spawn(serve_http(stream, ws_port));
+                }
+                Err(e) => {
+                    warn!("web http accept error: {}", e);
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+        }
+    });
+
+    let ws = TcpListener::bind(ws_addr)
+        .await
+        .with_context(|| format!("cannot bind web WS listener on {}", ws_addr))?;
+    tokio::spawn(async move {
+        loop {
+            match ws.accept().await {
+                Ok((stream, peer)) => {
+                    let surface = surface.clone();
+                    let frame_rx = frame_rx.clone();
+                    let input = input.clone();
+                    let clip = clip.clone();
+                    let clip_rx = clip_rx.clone();
+                    let collab_connect = collab_connect.clone();
+                    let monitor = monitor.clone();
+                    let mon_pos = mon_pos.clone();
+                    tokio::spawn(async move {
+                        info!("web viewer connected: {}", peer);
+                        if let Err(e) = handle_ws(
+                            stream, surface, frame_rx, input, clip, clip_rx, opts, collab_connect,
+                            monitor, monitor_count, mon_pos,
+                        )
+                        .await
+                        {
+                            info!("web viewer {} ended: {}", peer, e);
+                        }
+                    });
+                }
+                Err(e) => {
+                    warn!("web ws accept error: {}", e);
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+        }
+    });
+
+    Ok(())
+}
+
+async fn serve_http(mut stream: TcpStream, ws_port: u16) {
+    let mut buf = [0u8; 2048];
+    let n = match stream.read(&mut buf).await {
+        Ok(n) if n > 0 => n,
+        _ => return,
+    };
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let path = req
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("/");
+
+    let (content_type, body): (&str, String) = match path {
+        "/" | "/index.html" => (
+            "text/html; charset=utf-8",
+            INDEX_HTML.replace("__WS_PORT__", &ws_port.to_string()),
+        ),
+        "/web.js" => ("application/javascript", WEB_JS.to_string()),
+        _ => {
+            let _ = stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return;
+        }
+    };
+
+    // The page and its script are embedded in this binary and change with every
+    // server build, so they must never be served from a browser's cache: with no
+    // cache headers at all, heuristic caching keeps an upgraded server showing
+    // the previous UI until the user manually hard-reloads.
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store, must-revalidate\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        content_type,
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes()).await;
+    let _ = stream.write_all(body.as_bytes()).await;
+}
+
+#[derive(Deserialize)]
+struct InputMsg {
+    t: String,
+    buttons: Option<u8>,
+    x: Option<u16>,
+    y: Option<u16>,
+    down: Option<bool>,
+    keysym: Option<u32>,
+    text: Option<String>,
+    i: Option<usize>,
+}
+
+fn handle_input_msg(
+    text: &str,
+    input: &Arc<dyn InputSink>,
+    clip: &Arc<ClipboardBridge>,
+    monitor: &Arc<AtomicUsize>,
+) {
+    if let Ok(m) = serde_json::from_str::<InputMsg>(text) {
+        match m.t.as_str() {
+            "ptr" => {
+                if let (Some(b), Some(x), Some(y)) = (m.buttons, m.x, m.y) {
+                    input.pointer(b, x, y);
+                }
+            }
+            "key" => {
+                if let (Some(d), Some(k)) = (m.down, m.keysym) {
+                    input.key(d, k);
+                }
+            }
+            "clip" => {
+                if let Some(txt) = m.text {
+                    clip.set(txt);
+                }
+            }
+            "mon" => {
+                if let Some(i) = m.i {
+                    monitor.store(i, Ordering::Relaxed);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_ws(
+    stream: TcpStream,
+    surface: Arc<Mutex<Surface>>,
+    mut frame_rx: watch::Receiver<u64>,
+    input: Arc<dyn InputSink>,
+    clip: Arc<ClipboardBridge>,
+    mut clip_rx: watch::Receiver<String>,
+    opts: ServeOpts,
+    collab_connect: String,
+    monitor: Arc<AtomicUsize>,
+    monitor_count: usize,
+    mon_pos: Arc<MonitorPos>,
+) -> Result<()> {
+    stream.set_nodelay(true).ok();
+
+    // Capture the requested path during the handshake so we can route the
+    // pixel/input socket ("/") apart from the collaboration socket ("/collab").
+    let path = Arc::new(Mutex::new(String::new()));
+    let path_cb = path.clone();
+    let ws = tokio_tungstenite::accept_hdr_async(stream, move |req: &Request, resp: Response| {
+        *path_cb.lock().unwrap() = req.uri().path().to_string();
+        Ok::<Response, ErrorResponse>(resp)
+    })
+    .await?;
+    let path = path.lock().unwrap().clone();
+
+    if path.starts_with("/collab") {
+        return collab_bridge(ws, &collab_connect).await;
+    }
+
+    let (mut tx, mut rx) = ws.split();
+
+    // Hello: dimensions so the client can size its canvas, plus the host's
+    // desktop geometry so it can draw the desktop map.
+    let (w, h, init_size_gen) = {
+        let s = surface.lock().unwrap();
+        let (w, h) = s.dims();
+        (w, h, s.size_gen())
+    };
+    tx.send(Message::Text(format!(
+        "{{\"t\":\"hello\",\"w\":{},\"h\":{},{}}}",
+        w,
+        h,
+        monitors_fields(&monitor, monitor_count, &mon_pos)
+    )))
+    .await?;
+
+    // Input + incoming clipboard reader.
+    let input_reader = input.clone();
+    let clip_reader = clip.clone();
+    let monitor_reader = monitor.clone();
+    let reader = tokio::spawn(async move {
+        while let Some(msg) = rx.next().await {
+            match msg {
+                Ok(Message::Text(t)) => handle_input_msg(&t, &input_reader, &clip_reader, &monitor_reader),
+                Ok(Message::Close(_)) | Err(_) => break,
+                _ => {}
+            }
+        }
+    });
+
+    // Pixel push loop (server-driven, lowest latency). Also forwards host
+    // clipboard changes as text messages.
+    let mut acked = 0u64;
+    let mut last_size_gen = init_size_gen;
+    let mut first = true;
+    let mut last_clip = clip_rx.borrow().clone();
+    // Desktop geometry last sent, so a monitor switch (which moves and usually
+    // resizes the captured region) pushes a fresh map without polling. Rebuilding
+    // the payload enumerates the host's displays, so only do it when the capture
+    // target actually moved — or once every couple of seconds, which is what
+    // catches a display being rearranged under an unchanged capture target.
+    let mut last_mons = monitors_fields(&monitor, monitor_count, &mon_pos);
+    let mut last_key = mons_key(&monitor, &mon_pos);
+    let mut last_check = std::time::Instant::now();
+    loop {
+        loop {
+            let (seq, sg) = {
+                let s = surface.lock().unwrap();
+                (s.seq(), s.size_gen())
+            };
+            if first || sg != last_size_gen || seq != acked {
+                break;
+            }
+            tokio::select! {
+                r = frame_rx.changed() => {
+                    if r.is_err() { reader.abort(); return Ok(()); }
+                }
+                r = clip_rx.changed() => {
+                    if r.is_ok() && send_web_clip(&mut tx, &clip_rx, &mut last_clip).await.is_err() {
+                        reader.abort();
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
+        // Forward any host clipboard change before the frame.
+        if send_web_clip(&mut tx, &clip_rx, &mut last_clip).await.is_err() {
+            break;
+        }
+
+        // Push the desktop map whenever the captured region moved or resized.
+        let key = mons_key(&monitor, &mon_pos);
+        let stale = last_check.elapsed() >= std::time::Duration::from_secs(2);
+        if key != last_key || stale {
+            last_key = key;
+            last_check = std::time::Instant::now();
+            let mons = monitors_fields(&monitor, monitor_count, &mon_pos);
+            if mons != last_mons {
+                last_mons = mons;
+                let msg = format!("{{\"t\":\"mons\",{}}}", last_mons);
+                if tx.send(Message::Text(msg)).await.is_err() {
+                    break;
+                }
+            }
+        }
+
+        // Snapshot under the lock; encode (JPEG/zlib) AFTER releasing it so the
+        // capture thread is never starved.
+        let (snap, new_seq, new_size_gen) = {
+            let s = surface.lock().unwrap();
+            let from = if first { 0 } else { acked };
+            (snapshot_update(&s, from, last_size_gen), s.seq(), s.size_gen())
+        };
+        acked = new_seq;
+        last_size_gen = new_size_gen;
+        first = false;
+
+        let batch = encode_web_update(&snap, opts);
+        if tx.send(Message::Binary(batch)).await.is_err() {
+            break;
+        }
+    }
+
+    reader.abort();
+    Ok(())
+}
+
+/// Cheap change detector for the desktop map: the capture target plus the
+/// rectangle it covers, all from atomics. Enumerating displays is the expensive
+/// part, so it only happens once this changes.
+fn mons_key(monitor: &Arc<AtomicUsize>, mon_pos: &Arc<MonitorPos>) -> (usize, i32, i32, u32, u32) {
+    let r = mon_pos.rect().unwrap_or_default();
+    (monitor.load(Ordering::Relaxed), r.x, r.y, r.w, r.h)
+}
+
+/// The desktop-geometry fields shared by the `hello` and `mons` messages:
+/// display count, current selection, every display's rectangle on the virtual
+/// desktop, and the rectangle the framebuffer currently covers. Emitted as a
+/// JSON object body (no braces) so both messages can embed it.
+fn monitors_fields(
+    monitor: &Arc<AtomicUsize>,
+    monitor_count: usize,
+    mon_pos: &Arc<MonitorPos>,
+) -> String {
+    let layout: Vec<String> = crate::desktop_layout()
+        .into_iter()
+        .map(|r| format!("[{},{},{},{}]", r.x, r.y, r.w, r.h))
+        .collect();
+    let cap = match mon_pos.rect() {
+        Some(r) => format!("[{},{},{},{}]", r.x, r.y, r.w, r.h),
+        None => "null".to_string(),
+    };
+    format!(
+        "\"mons\":{},\"mon\":{},\"layout\":[{}],\"cap\":{}",
+        monitor_count,
+        monitor.load(Ordering::Relaxed),
+        layout.join(","),
+        cap
+    )
+}
+
+/// Bridge a browser `/collab` WebSocket to the collab Hub over loopback TCP.
+/// Each WS text frame is one collab JSON message → forwarded as a newline-
+/// terminated line to the Hub; each line the Hub sends back → one WS text frame.
+/// The Hub performs all chat/notes/strokes/file-transfer logic unchanged.
+async fn collab_bridge(
+    ws: tokio_tungstenite::WebSocketStream<TcpStream>,
+    collab_connect: &str,
+) -> Result<()> {
+    let tcp = TcpStream::connect(collab_connect)
+        .await
+        .with_context(|| format!("collab bridge: cannot reach hub at {}", collab_connect))?;
+    tcp.set_nodelay(true).ok();
+    let (tcp_read, mut tcp_write) = tcp.into_split();
+    let mut hub_lines = BufReader::new(tcp_read).lines();
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    // Hub → browser.
+    let to_ws = tokio::spawn(async move {
+        while let Ok(Some(line)) = hub_lines.next_line().await {
+            if ws_tx.send(Message::Text(line)).await.is_err() {
+                break;
+            }
+        }
+        let _ = ws_tx.send(Message::Close(None)).await;
+    });
+
+    // Browser → Hub.
+    while let Some(msg) = ws_rx.next().await {
+        match msg {
+            Ok(Message::Text(mut t)) => {
+                if !t.ends_with('\n') {
+                    t.push('\n');
+                }
+                if tcp_write.write_all(t.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => {}
+        }
+    }
+
+    to_ws.abort();
+    Ok(())
+}
+
+/// Send the host clipboard to the web client as a text message if it changed.
+async fn send_web_clip<S>(
+    tx: &mut S,
+    clip_rx: &watch::Receiver<String>,
+    last: &mut String,
+) -> Result<()>
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    let cur = clip_rx.borrow().clone();
+    if cur != *last {
+        *last = cur.clone();
+        if !cur.is_empty() {
+            let msg = serde_json::json!({ "t": "clip", "text": cur }).to_string();
+            tx.send(Message::Text(msg))
+                .await
+                .map_err(|_| anyhow::anyhow!("ws clip send failed"))?;
+        }
+    }
+    Ok(())
+}

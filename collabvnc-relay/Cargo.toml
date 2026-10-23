@@ -1,0 +1,21 @@
+[package]
+name = "collabvnc-relay"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+collabvnc-core = { path = "../collabvnc-core" }
+tokio = { workspace = true, features = ["full"] }
+tokio-tungstenite = { workspace = true }
+axum = { version = "0.7", features = ["ws"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+futures-util = { workspace = true }
+uuid = { version = "1.6", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }

@@ -1,0 +1,17 @@
+//! VNC client implementation
+//!
+//! This module provides the VNC client for connecting to remote desktops.
+
+pub mod vnc_client;
+pub mod vnc_server;
+pub mod vnc_protocol;
+
+pub use vnc_client::VncClient;
+pub use vnc_server::{
+    encode_web_update, serve as serve_vnc, snapshot_update, InputSink, NullInput, ServeOpts,
+    Surface, UpdateSnapshot, VncServer, VncServerConfig,
+};
+pub use vnc_protocol::{
+    InputEvent, Rect, SharedFramebuffer, TileMsg, TileQueue, VncClientConfig, VncProtocol,
+    VncState,
+};

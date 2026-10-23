@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>CollabVNC — Web</title>
+<style>
+  :root {
+    --accent: #6d8bff; --bg: #0a0b14; --text: #e9ebf5; --dim: #9aa0c0;
+    --surface: rgba(255,255,255,0.05); --surface-hover: rgba(255,255,255,0.09);
+    --border: rgba(150,160,255,0.18); --border-strong: rgba(150,160,255,0.3);
+    --danger: #ff6b6b; --success: #3ddc97;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden;
+    /* Touch-drag must never select page text. */
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  input, textarea { -webkit-user-select: text; user-select: text; }
+  /* dvh tracks the *visible* viewport (excludes the mobile address bar) so the
+     layout fits without vertical scrolling; vh is the fallback. */
+  #app { display: flex; height: 100vh; height: 100dvh; }
+  #stage { position: relative; flex: 1; min-width: 0; display: flex; align-items: safe center; justify-content: safe center;
+    background:
+      radial-gradient(900px 600px at 20% 0%, rgba(109,139,255,0.18), transparent 55%),
+      radial-gradient(900px 600px at 90% 10%, rgba(160,107,255,0.16), transparent 55%),
+      var(--bg); overflow: hidden; }
+  #stage { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--accent) transparent; }
+  #stage::-webkit-scrollbar { width: 12px; height: 12px; }
+  #stage::-webkit-scrollbar-track { background: rgba(10,11,20,0.6); }
+  #stage::-webkit-scrollbar-thumb {
+    background: linear-gradient(var(--accent), #a06bff);
+    border-radius: 8px; border: 3px solid transparent; background-clip: padding-box; }
+  #stage::-webkit-scrollbar-thumb:hover { background: var(--accent); background-clip: padding-box; }
+  #stage::-webkit-scrollbar-corner { background: transparent; }
+  #screenWrap { position: relative; line-height: 0; }
+  /* Default (fit) sizing; JS overrides width/height for zoom/native. */
+  #screen { display: block; image-rendering: auto; touch-action: none;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.6); outline: none; cursor: none; }
+  /* Fit mode sizes the canvas explicitly in JS (applyScale) so it scales UP as
+     well as down to fill the stage; no CSS max-* caps needed here. */
+  .overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #anno { z-index: 10; pointer-events: none; touch-action: none; }
+  #screenWrap.draw #anno { pointer-events: auto; cursor: crosshair; }
+  #notes { z-index: 11; pointer-events: none; }
+  #screenWrap.note #screen { cursor: copy; }
+
+  /* Custom remote pointer — gradient arrow matching the desktop client */
+  #cursor { position: fixed; left: 0; top: 0; z-index: 45; pointer-events: none;
+    filter: drop-shadow(0 2px 5px rgba(0,0,0,0.6)) drop-shadow(0 0 8px rgba(130,120,255,0.45));
+    will-change: transform; }
+  #cursor.hidden { display: none; }
+
+  /* View control bar (scaling + monitor) */
+  /* Above the desktop map (z-index 60): the map is a full-screen overlay, and
+     burying the bar under it makes the controls — the display selector most
+     obviously — look broken rather than covered. Switching displays while the
+     map is open is useful anyway; the map redraws to match. */
+  #viewbar { position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 70;
+    display: flex; align-items: center; flex-wrap: wrap; justify-content: center;
+    gap: 6px; row-gap: 5px; padding: 5px 9px; max-width: calc(100vw - 16px);
+    background: rgba(24,26,48,0.82); backdrop-filter: blur(12px);
+    border: 1px solid var(--border-strong); border-radius: 12px; font-size: 13px; }
+  /* Mobile / narrow layout: span the top edge, compact controls, icons only.
+     The bar still wraps so EVERY control stays visible and tappable. */
+  @media (max-width: 640px) {
+    #viewbar { left: calc(6px + env(safe-area-inset-left, 0px)); right: calc(6px + env(safe-area-inset-right, 0px));
+      top: calc(8px + env(safe-area-inset-top, 0px)); transform: none; max-width: none;
+      gap: 3px; row-gap: 4px; padding: 5px 6px; }
+    #viewbar .vb-label { display: none; }      /* hide text labels, keep glyphs */
+    #viewbar .vb-sep { display: none; }
+    .vb-mon > span { display: none; }          /* drop the "Display" word, keep select */
+  }
+  #viewbar .vbtn { background: transparent; border: none; color: var(--dim); cursor: pointer;
+    border-radius: 7px; padding: 4px 9px; font-size: 13px; }
+  /* Only show the hover background on real pointer (mouse) devices — otherwise
+     touch leaves a "stuck" gray background after tapping. */
+  @media (hover: hover) and (pointer: fine) {
+    #viewbar .vbtn:hover { background: var(--surface-hover); color: var(--text); }
+  }
+  #viewbar .vbtn { -webkit-tap-highlight-color: transparent; }
+  #viewbar .vbtn:focus { outline: none; }
+  #viewbar .vbtn.active { background: var(--accent); color: #fff; }
+  /* Latching modifiers in the viewbar: armed is a translucent fill, locked is
+     solid with a dot — same language as the on-screen keyboard. */
+  #viewbar .vbtn.mod-btn { position: relative; }
+  #viewbar .vbtn.mod-btn.active { background: rgba(109,139,255,0.55); color: #fff; }
+  #viewbar .vbtn.mod-btn.locked { background: var(--accent); color: #fff;
+    box-shadow: 0 0 0 2px rgba(109,139,255,0.5); }
+  #viewbar .vbtn.mod-btn.locked::after {
+    content: ''; position: absolute; top: 3px; right: 4px;
+    width: 5px; height: 5px; border-radius: 50%; background: #fff;
+    box-shadow: 0 0 4px rgba(255,255,255,0.9); }
+  /* Touch devices (phones + tablets): bigger, easier-to-hit buttons and icons.
+     Placed AFTER the base .vbtn rule so it wins (media queries add no
+     specificity; equal-specificity later rule wins). */
+  @media (pointer: coarse) {
+    #viewbar { gap: 5px; row-gap: 6px; }
+    #viewbar .vbtn { display: inline-flex; align-items: center; justify-content: center;
+      padding: 9px 12px; font-size: 15px; min-height: 42px; }
+    #viewbar .vbtn svg { width: 19px; height: 19px; }
+    #vbMon { font-size: 14px; padding: 6px 9px; }
+    /* Touch: hide the manual zoom controls (use two-finger zoom instead) and the
+       Ctrl/Alt/Shift modifiers (only useful with a real keyboard). The double
+       #id specificity beats the .vbtn display rule above. */
+    #viewbar #vbOut, #viewbar #vbIn, #viewbar #vbLevel,
+    #viewbar #vbCtrl, #viewbar #vbAlt, #viewbar #vbShift { display: none; }
+  }
+  /* Collapsed: a small round, draggable "bubble" (just the toggle icon). Its
+     left/top are set inline by JS from the dragged/saved position. */
+  #viewbar.collapsed { right: auto; max-width: none; gap: 0; padding: 0; transform: none;
+    width: 46px; height: 46px; border-radius: 50%;
+    align-items: center; justify-content: center;
+    cursor: grab; touch-action: none; }
+  #viewbar.collapsed:active { cursor: grabbing; }
+  #viewbar.collapsed > :not(#vbCollapse) { display: none; }
+  #viewbar.collapsed #vbCollapse { width: 100%; height: 100%; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; padding: 0; }
+  /* Modifier keys appear while the on-screen keyboard is up, and whenever one
+     is latched — a held Ctrl must never be invisible with no way to clear it.
+     (`kbd-on` was the old native-keyboard path and is no longer set.) */
+  .mod-btn { display: none; }
+  body.osk-on .mod-btn, body.mods-on .mod-btn { display: inline-flex; }
+
+  /* In-page on-screen keyboard — semi-transparent, drawn over the content so
+     it doesn't shift the viewport the way the native keyboard does. */
+  /* The backdrop here sits over the live remote canvas, which repaints ~35×/s,
+     so every frame re-runs this blur. One moderate blur over a more opaque
+     background costs a fraction of a wide one and still reads as glass.
+     touch-action: none (not manipulation) so the browser dispatches the tap
+     immediately instead of holding it to rule out a pan or double-tap. */
+  #osk { position: fixed; left: 0; right: 0; bottom: 0; z-index: 55;
+    display: none; flex-direction: column; gap: 5px;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+    background: rgba(14,16,30,0.72);
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    border-top: 1px solid rgba(255,255,255,0.12);
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    contain: layout style paint;   /* a key repaint stops at the keyboard */
+    box-shadow: 0 -8px 34px rgba(0,0,0,0.28); }
+  body.osk-on #osk { display: flex; }
+  .osk-row { display: flex; gap: 5px; justify-content: center; }
+  /* No per-key backdrop-filter: the container already provides the glass, and
+     fifty of them stacked over a live canvas is fifty blur passes every frame.
+     A flat translucent fill is indistinguishable here and costs nothing. */
+  .osk-key { flex: 1 1 0; min-width: 0; height: 42px; position: relative;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(255,255,255,0.13);
+    color: var(--text);
+    border: 1.5px solid rgba(255,255,255,0.42); border-radius: 8px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), 0 1px 2px rgba(0,0,0,0.3);
+    font-size: 15px; line-height: 1; cursor: pointer;
+    -webkit-tap-highlight-color: transparent; }
+  .osk-key:active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  /* Press feedback has to be driven from script: pointerdown is
+     preventDefault'd so a tap can't steal focus or scroll, and that also stops
+     :active from ever applying on touch — leaving keys looking dead under your
+     finger even though the keystroke already went out. */
+  .osk-key.pressed { background: var(--accent); color: #fff; border-color: var(--accent);
+    transform: scale(0.94); }
+  .osk-key.wide { flex-grow: 1.7; }
+  .osk-key.space { flex-grow: 6; }
+  .osk-key.util { font-size: 13px; color: var(--dim); }
+  /* Three readable states for a latching modifier: glass = off, translucent
+     accent = armed for the next key only, solid accent + dot = held down. */
+  .osk-key.mod.active { background: rgba(109,139,255,0.55); color: #fff; border-color: var(--accent); }
+  .osk-key.mod.locked { background: var(--accent); color: #fff; border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(109,139,255,0.5), inset 0 1px 0 rgba(255,255,255,0.25); }
+  .mod-locked-dot::after, .osk-key.mod.locked::after {
+    content: ''; position: absolute; top: 4px; right: 5px;
+    width: 5px; height: 5px; border-radius: 50%; background: #fff;
+    box-shadow: 0 0 4px rgba(255,255,255,0.9); }
+  /* Desktop / non-mobile: float the keyboard at a sensible size instead of
+     stretching full width (full-width keys are oversized on a wide screen). */
+  @media (min-width: 641px) {
+    #osk { left: 50%; right: auto; transform: translateX(-50%);
+      bottom: 16px; width: min(660px, 92vw);
+      padding: 8px; border-radius: 14px;
+      border: 1px solid rgba(255,255,255,0.14); }
+    .osk-key { height: 38px; font-size: 14px; }
+  }
+  #vbLevel { min-width: 42px; text-align: center; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .vb-sep { width: 1px; height: 18px; background: var(--border-strong); margin: 0 3px; }
+  .vb-sep.hidden { display: none; }
+  .vb-mon { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+  .vb-mon.hidden { display: none; }
+  #vbMon { background: #1a1c30; color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 3px 6px; font-size: 12px; }
+  /* Windows renders the native option list with the element's own colors —
+     give it a solid dark background + light text so it's readable. */
+  #vbMon option { background: #1a1c30; color: #e9ebf5; }
+
+  /* note overlay — readable sticky notes pinned to the screen */
+  .note-pin { position: absolute; transform: translate(-4px, -4px); pointer-events: none;
+    box-sizing: border-box; display: flex; flex-direction: column;
+    max-width: 180px; background: rgba(20,22,40,0.92); border-radius: 4px 10px 10px 10px;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.5); border-left: 4px solid #ffd23f;
+    padding: 4px 8px; font-size: 12px; line-height: 1.35; color: #f0f2ff; }
+  .note-pin.sized { max-width: none; }
+  .note-pin .who { font-size: 10px; color: var(--dim); }
+  .note-pin .body { white-space: pre-wrap; word-break: break-word; flex: 1 1 auto; max-height: 90px; overflow: hidden; }
+  .note-pin.sized .body { max-height: none; overflow: auto; }
+  /* Bottom-right resize grip — the only interactive part of the pin overlay. */
+  .note-pin .note-resize { position: absolute; right: 1px; bottom: 1px; width: 15px; height: 15px;
+    cursor: nwse-resize; pointer-events: auto; touch-action: none; opacity: 0.5; color: var(--dim);
+    background: linear-gradient(135deg, transparent 0 46%, currentColor 46% 54%, transparent 54% 70%, currentColor 70% 78%, transparent 78%); }
+  .note-pin .note-resize:hover { opacity: 0.9; }
+
+  /* status pill */
+  #status { position: fixed; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%);
+    background: rgba(24,26,48,0.7); backdrop-filter: blur(14px);
+    border: 1px solid var(--border-strong); border-radius: 999px;
+    padding: 6px 16px; font-size: 13px; transition: opacity 0.4s; z-index: 50; }
+  #status.hide { opacity: 0; pointer-events: none; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: #fbbf24; margin-right: 7px; vertical-align: middle; }
+  .dot.on { background: var(--success); box-shadow: 0 0 8px rgba(61,220,151,0.8); }
+
+  /* collab toggle (now lives inside the view bar as a .vbtn) */
+  #vbCollab { display: inline-flex; align-items: center; gap: 5px; }
+  #vbCollab .badge { background: var(--danger); color: #fff; border-radius: 999px;
+    font-size: 11px; line-height: 1; padding: 2px 6px; display: none; }
+  #vbCollab .badge.show { display: inline-block; }
+
+  /* Mobile chat bubble: a floating, draggable collab launcher. Hidden on
+     pointer-fine (desktop); there the in-bar Collab button is used instead. */
+  #chatBubble { display: none; position: fixed; z-index: 41;
+    width: 50px; height: 50px; border-radius: 50%;
+    align-items: center; justify-content: center;
+    background: rgba(24,26,48,0.82); backdrop-filter: blur(12px);
+    border: 1px solid var(--border-strong); color: var(--text);
+    cursor: grab; touch-action: none; -webkit-tap-highlight-color: transparent;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.4); }
+  #chatBubble:active { cursor: grabbing; }
+  #chatBubble.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #chatBubble svg { width: 23px; height: 23px; fill: none; stroke: currentColor;
+    stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #chatBubble .badge { position: absolute; top: -3px; right: -3px;
+    min-width: 18px; height: 18px; box-sizing: border-box; padding: 0 5px;
+    background: var(--danger); color: #fff; border-radius: 999px;
+    font-size: 11px; line-height: 1; display: none; align-items: center; justify-content: center; }
+  #chatBubble .badge.show { display: flex; }
+  @media (pointer: coarse) {
+    #chatBubble { display: flex; }
+    #viewbar #vbCollab, #viewbar #vbCollabSep { display: none; } /* moved to the bubble */
+  }
+
+  /* collab panel */
+  #panel { width: 340px; flex-shrink: 0; background: rgba(16,18,34,0.92); backdrop-filter: blur(18px);
+    border-left: 1px solid var(--border); display: flex; flex-direction: column; }
+  #panel.hidden { display: none; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .tabs { display: flex; gap: 4px; }
+  .tab { background: transparent; border: none; color: var(--dim); padding: 7px 12px;
+    border-radius: 8px; cursor: pointer; font-size: 13px; }
+  .tab:hover { background: var(--surface-hover); color: var(--text); }
+  .tab.active { background: var(--accent); color: #fff; }
+  #panelClose { background: transparent; border: none; color: var(--dim); font-size: 22px;
+    cursor: pointer; line-height: 1; padding: 0 4px; }
+
+  .presence { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .presence .me { margin-left: auto; }
+  .presence input { background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    border-radius: 7px; padding: 4px 8px; font-size: 12px; width: 110px; }
+  .chip { background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
+    padding: 2px 9px; color: var(--text); }
+
+  .tabpane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .tabpane.hidden { display: none; }
+
+  /* chat */
+  .chat-list { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; }
+  .msg .who { font-size: 11px; color: var(--dim); margin-bottom: 1px; }
+  .msg .body { background: var(--surface); border-radius: 9px; padding: 6px 10px; font-size: 13px;
+    line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+  .msg.mine .body { background: rgba(109,139,255,0.22); }
+  #chatForm { display: flex; gap: 7px; padding: 10px 12px; border-top: 1px solid var(--border); }
+  #chatForm input { flex: 1; background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    border-radius: 9px; padding: 8px 11px; font-size: 13px; }
+
+  /* buttons */
+  .btn { background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    border-radius: 9px; padding: 7px 12px; font-size: 13px; cursor: pointer; display: inline-flex;
+    align-items: center; gap: 6px; }
+  .btn:hover { background: var(--surface-hover); }
+  .btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+  .btn.active { background: var(--accent); border-color: transparent; color: #fff; }
+  .row { display: flex; flex-wrap: wrap; gap: 7px; padding: 10px 12px; border-bottom: 1px solid var(--border); align-items: center; }
+  .swatch { width: 17px; height: 17px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; }
+  .swatch.active { border-color: #fff; }
+
+  /* notes list */
+  .notes-list { flex: 1; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 9px; }
+  .note-card { border-left: 3px solid var(--accent); background: var(--surface); border-radius: 8px; padding: 8px 10px; }
+  .note-card textarea { width: 100%; background: transparent; border: none; color: var(--text);
+    resize: vertical; min-height: 36px; font: inherit; font-size: 13px; outline: none; }
+  .note-card .meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--dim); margin-top: 3px; }
+  .note-card .del { background: none; border: none; color: var(--dim); cursor: pointer; }
+  .note-card .del:hover { color: var(--danger); }
+
+  /* files */
+  .ft-nav { display: flex; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+  .ft-nav input { flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--border);
+    color: var(--text); border-radius: 8px; padding: 6px 9px; font-size: 12px; font-family: ui-monospace, monospace; }
+  .ft-list { flex: 1; overflow-y: auto; padding: 4px; min-height: 80px; }
+  .ft-row { display: flex; gap: 9px; align-items: center; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+  .ft-row:hover { background: var(--surface-hover); }
+  .ft-row .ic { width: 18px; text-align: center; }
+  .ft-row.dir .ic { color: var(--accent); }
+  .ft-row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ft-row .sz { color: var(--dim); font-size: 11px; }
+  .ft-msg { padding: 14px; color: var(--dim); font-size: 12px; white-space: pre-wrap; }
+  .ft-msg.err { color: var(--danger); }
+  .ft-up { padding: 9px 12px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
+  #ftXfers { padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 7px; max-height: 170px; overflow-y: auto; }
+  .xfer { font-size: 12px; }
+  .xfer-top { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 3px; }
+  .xfer-top .st { color: var(--dim); flex-shrink: 0; }
+  .bar { height: 4px; border-radius: 4px; background: var(--border-strong); overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
+  .xfer.done .bar > div { background: var(--success); }
+  .xfer.fail .bar > div { background: var(--danger); }
+
+  /* toasts */
+  #toasts { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 60;
+    display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  .toast { background: rgba(24,26,48,0.92); backdrop-filter: blur(12px); border: 1px solid var(--border-strong);
+    border-radius: 10px; padding: 9px 15px; font-size: 13px; max-width: 360px; }
+  .toast.error { border-color: var(--danger); }
+  .toast.success { border-color: var(--success); }
+
+  /* ---- Desktop map overlay (Ctrl+Alt+Shift) ---- */
+  #deskmap { position: fixed; inset: 0; z-index: 60; display: flex;
+    align-items: center; justify-content: center; padding: 20px;
+    /* JS raises padding-top to clear the view bar, which wraps to two rows on
+       a phone — the card must never slide under the controls. */
+    background: rgba(6,7,16,0.62); backdrop-filter: blur(3px);
+    animation: dmIn 120ms ease-out; }
+  #deskmap.hidden { display: none; }
+  @keyframes dmIn { from { opacity: 0; } to { opacity: 1; } }
+  /* touch-action: none so a two-finger pinch on the map is ours, not the
+     browser's page zoom. */
+  #deskmapCard { touch-action: none; display: flex; flex-direction: column; gap: 10px;
+    padding: 14px 14px 11px; max-width: 100%;
+    background: rgba(24,26,48,0.9); backdrop-filter: blur(14px);
+    border: 1px solid var(--border-strong); border-radius: 14px;
+    box-shadow: 0 24px 70px rgba(0,0,0,0.6); }
+  #deskmapHead { display: flex; align-items: baseline; gap: 10px;
+    flex-wrap: wrap; font-size: 13px; }
+  #deskmapTitle { font-weight: 600; }
+  #deskmapSub { color: var(--dim); font-size: 12px; }
+  #deskmapCanvas { display: block; border-radius: 8px; cursor: crosshair;
+    touch-action: none; }
+  #deskmapHint { color: var(--dim); font-size: 11.5px; text-align: center; }
+  #deskmapHint b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+  <div id="app">
+    <div id="stage">
+      <div id="screenWrap">
+        <canvas id="screen" width="800" height="600" tabindex="0"></canvas>
+        <canvas id="anno" class="overlay" width="800" height="600"></canvas>
+        <div id="notes" class="overlay"></div>
+      </div>
+    </div>
+
+    <!-- View controls: scaling + monitor selector -->
+    <div id="viewbar">
+      <button class="vbtn" id="vbCollapse" title="Collapse the bar"></button>
+      <button class="vbtn" id="vbFit" title="Fit to window">Fit</button>
+      <button class="vbtn" id="vbOut" title="Zoom out">−</button>
+      <span id="vbLevel">100%</span>
+      <button class="vbtn" id="vbIn" title="Zoom in">+</button>
+      <button class="vbtn" id="vbNative" title="Native 100% (1:1)">1:1</button>
+      <button class="vbtn" id="vbFull" title="Fullscreen"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <button class="vbtn" id="vbPan" title="Pan mode — drag to move the zoomed view (two fingers always pan)">✥<span class="vb-label"> Pan</span></button>
+      <button class="vbtn" id="vbMap" title="Desktop map — where your view sits on the host's screens (hold Ctrl+Alt+Shift)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="2" y="5" width="12" height="9" rx="1.5"/><rect x="16" y="7" width="6" height="7" rx="1.5"/><path d="M6 18h5M18 17v1"/></svg><span class="vb-label"> Map</span></button>
+      <button class="vbtn" id="vbMouse" title="Touch mode"></button>
+      <button class="vbtn" id="vbKbd" title="On-screen keyboard (type on touch devices)">⌨</button>
+      <button class="vbtn" id="vbCad" title="Send Ctrl+Alt+Del to the host"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M12 3l7 3v5c0 4.4-3 8.3-7 9-4-.7-7-4.6-7-9V6z"/><path d="M9.5 11.5l1.8 1.8 3.2-3.6"/></svg><span class="vb-label"> Ctrl+Alt+Del</span></button>
+      <button class="vbtn mod-btn" id="vbCtrl" data-mod="65507" title="Ctrl — tap for the next key, tap again or hold to keep it held">Ctrl</button>
+      <button class="vbtn mod-btn" id="vbAlt" data-mod="65513" title="Alt — tap for the next key, tap again or hold to keep it held">Alt</button>
+      <button class="vbtn mod-btn" id="vbShift" data-mod="65505" title="Shift — tap for the next key, tap again or hold to keep it held">Shift</button>
+      <span class="vb-sep" id="vbMonSep"></span>
+      <label class="vb-mon" id="vbMonWrap" title="Which monitor to capture">
+        <span>Display</span>
+        <select id="vbMon"></select>
+      </label>
+      <span class="vb-sep" id="vbCollabSep"></span>
+      <button class="vbtn" id="vbCollab" title="Collaboration view — chat, notes & files docked beside the screen">💬<span class="vb-label"> Collab</span><span class="badge" id="collabBadge">0</span></button>
+    </div>
+
+    <!-- Mobile: the collab/chat control lives in its own draggable bubble. -->
+    <button id="chatBubble" title="Chat, notes & files — drag to move, tap to open">
+      <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span class="badge" id="chatBubbleBadge">0</span>
+    </button>
+
+    <aside id="panel" class="hidden">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab active" data-tab="chat">Chat</button>
+          <button class="tab" data-tab="notes">Notes</button>
+          <button class="tab" data-tab="draw">Draw</button>
+          <button class="tab" data-tab="files">Files</button>
+        </div>
+        <button id="panelClose" title="Close">×</button>
+      </div>
+
+      <div class="presence">
+        <span id="presenceList"></span>
+        <input id="nameInput" class="me" placeholder="Your name" maxlength="24" title="Display name">
+      </div>
+
+      <section class="tabpane" id="paneChat">
+        <div class="chat-list" id="chatList"></div>
+        <form id="chatForm" autocomplete="off">
+          <input id="chatText" placeholder="Message this session…" maxlength="2000">
+          <button class="btn primary" type="submit">Send</button>
+        </form>
+      </section>
+
+      <section class="tabpane hidden" id="paneNotes">
+        <div class="row">
+          <button class="btn" id="noteModeBtn">📌 Pin a note</button>
+        </div>
+        <div class="notes-list" id="notesList"></div>
+      </section>
+
+      <section class="tabpane hidden" id="paneDraw">
+        <div class="row">
+          <button class="btn" id="drawBtn">✏ Draw</button>
+          <button class="btn" id="clearDrawBtn">Clear ink</button>
+        </div>
+        <div class="row" id="drawTools" style="display:none">
+          <span class="swatch active" data-c="#ff5a5a" style="background:#ff5a5a"></span>
+          <span class="swatch" data-c="#ffd23f" style="background:#ffd23f"></span>
+          <span class="swatch" data-c="#3ddc97" style="background:#3ddc97"></span>
+          <span class="swatch" data-c="#6d8bff" style="background:#6d8bff"></span>
+          <span class="swatch" data-c="#f0f6fc" style="background:#f0f6fc"></span>
+          <input type="range" id="drawWidth" min="2" max="14" value="4" style="width:80px">
+        </div>
+        <div class="panel-hint">Tap <b>Draw</b>, then draw on the screen. Ink is shared with everyone and persists.</div>
+      </section>
+
+      <section class="tabpane hidden" id="paneFiles">
+        <div class="ft-nav">
+          <button class="btn" id="ftUp" title="Parent">↑</button>
+          <input id="ftPath" placeholder="Host path…" spellcheck="false">
+          <button class="btn" id="ftGo">Go</button>
+        </div>
+        <div class="ft-list" id="ftList"></div>
+        <div class="ft-up">
+          <label class="btn primary">Upload here<input type="file" id="ftFile" hidden></label>
+          <span style="color:var(--dim);font-size:11px">sends to folder above</span>
+        </div>
+        <div id="ftXfers"></div>
+      </section>
+    </aside>
+  </div>
+
+  <div id="status"><span class="dot" id="dot"></span><span id="statusText">Connecting…</span></div>
+  <div id="toasts"></div>
+
+  <!-- Custom remote pointer (gradient arrow, like the desktop client) -->
+  <div id="cursor" class="hidden">
+    <svg viewBox="0 0 24 24" width="22" height="22">
+      <defs>
+        <linearGradient id="curGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#7c9cff"/>
+          <stop offset="1" stop-color="#b07cff"/>
+        </linearGradient>
+      </defs>
+      <path d="M5 2 L19 12.5 L12.7 13.6 L16 20.5 L13.1 21.9 L9.9 14.9 L5.5 19.4 Z"
+            fill="url(#curGrad)" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/>
+    </svg>
+  </div>
+
+  <!-- Hidden capture field: focusing it summons the device's native keyboard;
+       keystrokes are diffed/forwarded to the remote. Kept on-screen + 16px font
+       so iOS actually shows the keyboard and doesn't zoom. -->
+  <textarea id="kbdInput" aria-hidden="true" autocomplete="off" autocorrect="off"
+            autocapitalize="off" spellcheck="false"
+            style="position:fixed;left:50%;bottom:54px;transform:translateX(-50%);width:1px;height:1px;opacity:0;border:0;padding:0;background:transparent;color:transparent;caret-color:transparent;font-size:16px;resize:none;overflow:hidden;z-index:0;"></textarea>
+
+  <!-- In-page on-screen keyboard (semi-transparent, drawn over the content).
+       Avoids the native keyboard, which slides up and shifts the viewport.
+       Rows are built by web.js. -->
+  <!-- Desktop map: the host's whole screen arrangement with your view outlined.
+       Held open while Ctrl+Alt+Shift is down, or pinned with the Map button. -->
+  <div id="deskmap" class="hidden" aria-hidden="true">
+    <div id="deskmapCard">
+      <div id="deskmapHead">
+        <span id="deskmapTitle">Host desktop</span>
+        <span id="deskmapSub"></span>
+      </div>
+      <canvas id="deskmapCanvas"></canvas>
+      <div id="deskmapHint">Tap a display to go there · scroll or pinch to resize · drag to pan</div>
+    </div>
+  </div>
+
+  <div id="osk" aria-hidden="true"></div>
+
+  <script>window.WS_PORT = __WS_PORT__;</script>
+  <script src="web.js"></script>
+</body>
+</html>

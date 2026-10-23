@@ -1,0 +1,338 @@
+# CollabVNC - Collaborative Remote Desktop
+
+A modern, sleek web-based remote desktop application with real-time collaboration features.
+
+![CollabVNC](https://img.shields.io/badge/CollabVNC-v0.1.0-purple)
+![Rust](https://img.shields.io/badge/Rust-1.75+-orange)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue)
+![Tauri](https://img.shields.io/badge/Tauri-1.5+-red)
+
+## ✨ Features
+
+### 🎨 Modern UI Design
+- **Dark Theme**: Sleek dark mode with vibrant accent colors
+- **Glassmorphism**: Frosted glass effects and backdrop blur
+- **Smooth Animations**: Fluid transitions and micro-interactions
+- **Responsive Layout**: Adapts to all screen sizes
+- **Professional Design**: Clean typography and spacing
+
+### 🖥️ Canvas Renderer
+- **High Performance**: Hardware-accelerated HTML5 Canvas rendering
+- **Smooth Scrolling**: Optimized for 60fps+ frame rates
+- **Grid Background**: Subtle grid overlay for visual reference
+- **Zoom Controls**: In-app zoom functionality
+- **Multi-layer Rendering**: Separate layers for VNC and annotations
+
+### 🗺️ Desktop Map (hold Ctrl+Alt+Shift)
+- **Whole-desktop Overlay**: See the host's full monitor arrangement at a glance
+- **You Are Here**: Your current view outlined inside it, live
+- **Odd Layouts**: Portrait beside landscape, staggered or L-shaped desktops
+- **Tap to Travel**: Tap a display to zoom to it; drag to pan once you're in
+- **Resize In Place**: Scroll or pinch on the map to size the viewable area without leaving it
+- **Shared vs. Not**: Displays outside the shared region are marked
+
+### ⌨️ Latching Modifiers (browser + desktop client)
+- **Three States**: Shift/Ctrl/Alt tap once for the next key, tap again to hold, tap to clear
+- **Press and Hold**: Holding a modifier locks it down immediately
+- **Multi-key Hotkeys**: Ctrl+C then Ctrl+V, Ctrl+Shift+Esc, Ctrl+click — one finger at a time
+- **One State, Two Surfaces**: The viewbar buttons and the on-screen keyboard stay in sync
+- **Never Sticks**: Held modifiers are released on close, disconnect and reconnect
+
+### 🎯 Collaboration Features
+- **Real-time Cursors**: See other users' cursors in real-time
+- **Live Chat**: Instant messaging with timestamps
+- **Annotations**: Draw and collaborate with text, shapes, and freehand
+- **Cursor Colors**: Distinct cursor colors for each user
+- **User Tracking**: See who's connected to your session
+
+### 🔧 Modern Tooling
+- **TypeScript**: Type-safe frontend development
+- **Rust Backend**: High-performance native code
+- **WebSocket Relay**: Real-time bidirectional communication
+- **State Management**: Centralized app state
+- **Event-driven**: Reactive UI updates
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- Rust 1.75 or higher
+- Node.js 18 or higher
+- Tauri CLI: `cargo install tauri-cli`
+- (Optional) A remote VNC server to connect to
+
+### Installation
+
+1. Clone the repository:
+```bash
+git clone https://github.com/example/collabvnc
+cd collabvnc
+```
+
+2. Install dependencies:
+```bash
+# Install Node.js dependencies
+cd frontend
+npm install
+cd ..
+```
+
+3. Run the development server:
+```bash
+cargo tauri dev
+```
+
+4. Connect to a VNC server:
+```
+Host: localhost
+Port: 5900
+Display: :0
+```
+
+## 🎨 Modern UI Features
+
+### Color Palette
+
+The UI uses a carefully crafted color palette with:
+
+- **Backgrounds**: Deep dark tones with subtle gradients
+- **Accents**: Vibrant colors for visual hierarchy
+  - Primary: `#58a6ff` (Blue)
+  - Secondary: `#238636` (Green)
+  - Danger: `#da3633` (Red)
+  - Warning: `#d29922` (Yellow)
+  - Info: `#1f6feb` (Indigo)
+
+### Typography
+
+- **Primary Font**: System sans-serif fonts
+- **Monospace**: For technical data (session IDs, resolutions)
+- **Font Sizes**: 0.75rem to 1.5rem for visual hierarchy
+
+### Spacing & Layout
+
+- **Consistent Spacing**: 4px, 8px, 16px, 24px, 32px
+- **Border Radius**: 4px to 16px for modern look
+- **Shadows**: Multi-layered shadows for depth
+
+### Animations
+
+- **Fast Transitions**: 150ms for interactive elements
+- **Base Transitions**: 250ms for smooth changes
+- **Slow Transitions**: 350ms for complex animations
+
+## 🔧 Configuration
+
+### Connection Settings
+
+```typescript
+{
+  host: string;        // VNC server hostname or IP
+  port: number;        // VNC server port (default: 5900)
+  display: string;     // Display number (:0, :1, etc.)
+  username?: string;   // Optional authentication
+  password?: string;   // Optional authentication
+  quality: 'low' | 'medium' | 'high';  // Color depth
+}
+```
+
+### Tool Settings
+
+```typescript
+{
+  current: 'cursor' | 'pan' | 'hand' | 'text' | 'rectangle' | 'line' | 'arrow' | 'freehand' | 'eraser';
+  size: number;              // Stroke size (1-50px)
+  color: string;             // Stroke color
+  isDrawing: boolean;        // Drawing state
+  startX: number;            // Start position
+  startY: number;            // Start position
+}
+```
+
+## 🎯 Keyboard Shortcuts
+
+| Action | Shortcut | Tool |
+|--------|----------|------|
+| Cursor Tool | V | Cursor |
+| Pan Tool | H | Pan |
+| Hand Tool | G | Hand |
+| Text Tool | T | Text |
+| Rectangle | R | Rectangle |
+| Line Tool | L | Line |
+| Arrow Tool | A | Arrow |
+| Freehand Tool | F | Freehand |
+| Eraser Tool | E | Eraser |
+
+## 📱 Responsive Design
+
+The application adapts to different screen sizes:
+
+- **Desktop**: Full sidebar with all features
+- **Tablet**: Simplified toolbar with stacked layout
+- **Mobile**: Collapsible sidebar, touch-optimized controls
+
+## 🎨 Customization
+
+### Theme Colors
+
+Edit `styles.css` to customize the color palette:
+
+```css
+:root {
+    --accent-primary: #58a6ff;  /* Change primary accent */
+    --bg-primary: #0f1115;       /* Change background */
+    /* ... other variables */
+}
+```
+
+### Font Settings
+
+Modify the font family in `styles.css`:
+
+```css
+body {
+    font-family: 'Your Font', sans-serif;
+}
+```
+
+## 🔌 API Reference
+
+### Tauri Commands
+
+#### `connect_vnc(config: ConnectionConfig) -> Result<SessionInfo>`
+Connect to a VNC server and create a session.
+
+#### `disconnect_vnc() -> Result<()>`
+Disconnect from the VNC server.
+
+#### `get_session_info(session_id: String) -> Result<SessionInfo>`
+Retrieve session information.
+
+#### `send_cursor_update(session_id: String, x: i16, y: i16) -> Result<()>`
+Send cursor position to other clients.
+
+#### `send_chat_message(session_id: String, message: String) -> Result<()>`
+Send a chat message to other clients.
+
+#### `send_annotation(session_id: String, annotation: Annotation) -> Result<()>`
+Send an annotation to other clients.
+
+#### `remove_annotation(session_id: String, annotation_id: String) -> Result<()>`
+Remove an annotation from the session.
+
+#### `get_all_sessions() -> Result<Vec<SessionInfo>>`
+Retrieve all active sessions.
+
+### TypeScript Events
+
+The frontend emits these events:
+
+- `error`: Error messages from the renderer
+- `log`: Log messages from the renderer
+- `connection`: Connection status changes
+
+## 🛠️ Development
+
+### Project Structure
+
+```
+collabvnc/
+├── collabvnc-core/         # Core protocol and types
+├── collabvnc-vnc/          # VNC client/server implementation
+├── collabvnc-relay/        # WebSocket relay server
+├── collabvnc-tauri/        # Tauri application (frontend)
+│   └── src/
+│       ├── index.html      # HTML structure
+│       ├── styles.css      # Modern CSS styling
+│       ├── app.ts          # TypeScript application logic
+│       ├── commands.rs     # Tauri backend commands
+│       ├── types.rs        # Type definitions
+│       └── lib.rs          # Module exports
+└── Cargo.toml             # Workspace manifest
+```
+
+### Building
+
+```bash
+# Development build
+cargo tauri dev
+
+# Release build
+cargo tauri build
+```
+
+### Running Tests
+
+```bash
+# Run Rust tests
+cargo test
+
+# Run TypeScript tests
+cd collabvnc-tauri/frontend
+npm test
+```
+
+## 📊 Performance
+
+- **Frame Rate**: 60fps+ rendering
+- **WebSocket Latency**: < 50ms
+- **Cursor Sync**: 30Hz throttling
+- **Bundle Size**: ~10MB (compared to Electron's ~150MB)
+
+## 🎯 Architecture
+
+The application follows a clean, modular architecture:
+
+1. **Frontend**: TypeScript + HTML5 Canvas + Tauri
+2. **Backend**: Rust + Tauri + WebSocket Relay
+3. **Protocol**: Custom binary protocol
+4. **State Management**: Centralized AppState singleton
+5. **Rendering**: Multi-layer Canvas for VNC + Annotations
+
+## 🔐 Security
+
+- WebSocket encryption (future TLS support)
+- Input control token system (future)
+- Authentication (username/password)
+- Session encryption (future)
+
+## 🤝 Contributing
+
+Contributions are welcome! Please:
+
+1. Fork the repository
+2. Create a feature branch
+3. Commit your changes
+4. Submit a pull request
+
+## 📄 License
+
+MIT OR Apache-2.0
+
+## 🙏 Acknowledgments
+
+- [Tauri](https://tauri.app/) - Rust desktop framework
+- [WebSocket](https://websocket.org/) - Real-time communication
+- [HTML5 Canvas](https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API) - Graphics rendering
+- [VNC Protocol](https://en.wikipedia.org/wiki/Virtual_Network_Computing) - Remote desktop protocol
+
+## 📞 Support
+
+- Issues: [GitHub Issues](https://github.com/example/collabvnc/issues)
+- Discussions: [GitHub Discussions](https://github.com/example/collabvnc/discussions)
+- Documentation: [Wiki](https://github.com/example/collabvnc/wiki)
+
+## 🎉 Roadmap
+
+- [ ] TLS/SSL support
+- [ ] Voice chat
+- [ ] Screen sharing
+- [ ] File transfer
+- [ ] Multi-session management
+- [ ] Cloud sync
+- [ ] Mobile app
+- [ ] API for integrations
+
+---
+
+Made with ❤️ using Rust, TypeScript, and Tauri

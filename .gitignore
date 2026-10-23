@@ -1,0 +1,23 @@
+# Rust build output (gigabytes, and per-machine)
+/target/
+**/target/
+
+# Runtime collaboration store — this is live session data (chat messages,
+# sticky notes, whiteboard strokes), not source. The server recreates it.
+/collabvnc-data/
+
+# Server logs
+*.log
+*.log.out
+
+# Editor backups and scratch copies
+*.bak
+
+# OS / editor cruft
+.DS_Store
+.AppleDouble
+._*
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

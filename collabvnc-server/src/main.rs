@@ -1,0 +1,1022 @@
+//! CollabVNC server
+//!
+//! A standalone binary that runs on the machine being shared. It exposes two
+//! endpoints:
+//!
+//! 1. **VNC server** (default :5900) — by default it captures this machine's
+//!    screen (`scrap`/DXGI) and serves it directly over RFB, encoding only the
+//!    tiles that changed (Tight). Client pointer/key events drive OS input.
+//!    No external VNC server is required. Pass `--upstream <addr>` to instead
+//!    run as a zero-parse passthrough proxy in front of an existing VNC server.
+//!
+//! 2. **Collab hub** (default :5901, i.e. VNC port + 1) — chat, sticky notes and presence,
+//!    spoken as newline-delimited JSON (see `collabvnc_core::collab_wire`).
+//!    State lives HERE, persisted to disk, so every client that connects —
+//!    now or next week — sees the same notes and chat history. Mutations
+//!    are pushed to all connected clients instantly.
+//!
+//! Usage:
+//!   collabvnc-server [--listen 0.0.0.0:5900] [--collab 0.0.0.0:5901]
+//!                    [--fps 30] [--view-only] [--raw]
+//!                    [--upstream <addr>] [--data-dir ./collabvnc-data]
+
+mod capture;
+mod clipboard;
+mod input;
+mod web;
+#[cfg(feature = "video")]
+mod video;
+
+use anyhow::{Context, Result};
+use base64::Engine;
+use collabvnc_core::collab_wire::{
+    ClientMsg, CollabChatMsg, CollabNote, CollabStroke, FileEntry, MonitorRect, ServerMsg,
+};
+use collabvnc_vnc::{serve_vnc, InputSink, NullInput, ServeOpts, Surface};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc, watch};
+use tracing::{error, info, warn};
+
+const MAX_CHAT_HISTORY: usize = 1000;
+const PROXY_BUF: usize = 256 * 1024;
+
+/// Virtual-desktop origin of the currently-captured monitor. Capture updates it
+/// on each monitor switch; input injection adds it so clicks land on the right
+/// monitor (the primary is at 0,0; other monitors are offset).
+pub struct MonitorPos {
+    pub x: AtomicI32,
+    pub y: AtomicI32,
+    /// Size of the captured region (the framebuffer). With `x`/`y` this is the
+    /// rectangle the framebuffer occupies on the virtual desktop, which clients
+    /// use to place their view on the desktop map.
+    pub w: AtomicU32,
+    pub h: AtomicU32,
+    /// True when capturing the entire virtual desktop — input must then always
+    /// use absolute virtual-desktop coordinates (never the primary-only path).
+    pub unified: AtomicBool,
+}
+
+impl MonitorPos {
+    fn new() -> Self {
+        Self {
+            x: AtomicI32::new(0),
+            y: AtomicI32::new(0),
+            w: AtomicU32::new(0),
+            h: AtomicU32::new(0),
+            unified: AtomicBool::new(false),
+        }
+    }
+
+    /// The captured region as a desktop rectangle, or `None` before the first
+    /// capture has sized it.
+    pub fn rect(&self) -> Option<MonitorRect> {
+        let (w, h) = (
+            self.w.load(Ordering::Relaxed),
+            self.h.load(Ordering::Relaxed),
+        );
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some(MonitorRect {
+            x: self.x.load(Ordering::Relaxed),
+            y: self.y.load(Ordering::Relaxed),
+            w,
+            h,
+        })
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Store {
+    notes: Vec<CollabNote>,
+    chat: Vec<CollabChatMsg>,
+    #[serde(default)]
+    strokes: Vec<CollabStroke>,
+}
+
+const MAX_STROKES: usize = 4000;
+
+struct Hub {
+    store: Mutex<Store>,
+    users: Mutex<HashMap<u64, String>>,
+    /// Pre-serialized ServerMsg lines fan out to every client writer.
+    bcast: broadcast::Sender<String>,
+    next_cid: AtomicU64,
+    data_path: PathBuf,
+    /// When false, all file-transfer requests are rejected.
+    file_transfer: bool,
+    /// Shared capture-display index (same Arc the capture thread reads). Clients
+    /// can switch it via MonitorSelect. `monitor_count` is 0 in proxy mode
+    /// (no local capture → display switching unavailable).
+    monitor: Arc<AtomicUsize>,
+    monitor_count: usize,
+    /// Where the framebuffer sits on the virtual desktop. `None` in proxy mode
+    /// (nothing is captured locally, so there's no desktop geometry to report).
+    mon_pos: Option<Arc<MonitorPos>>,
+}
+
+/// Raw bytes per download chunk (base64 inflates this ~33% on the wire).
+const FILE_CHUNK: usize = 64 * 1024;
+
+fn now_ts() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+/// Every attached display's rectangle on the virtual desktop. Empty when the
+/// platform can't report geometry (only Windows does today) — clients then draw
+/// the captured framebuffer as the whole desktop.
+pub fn desktop_layout() -> Vec<MonitorRect> {
+    capture::layout()
+        .into_iter()
+        .map(|(x, y, w, h)| MonitorRect { x, y, w: w as u32, h: h as u32 })
+        .collect()
+}
+
+fn to_line(msg: &ServerMsg) -> String {
+    let mut s = serde_json::to_string(msg).unwrap_or_else(|_| "{}".to_string());
+    s.push('\n');
+    s
+}
+
+impl Hub {
+    fn new(
+        data_path: PathBuf,
+        file_transfer: bool,
+        monitor: Arc<AtomicUsize>,
+        monitor_count: usize,
+        mon_pos: Option<Arc<MonitorPos>>,
+    ) -> Self {
+        let store = match std::fs::read(&data_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(_) => Store::default(),
+        };
+        let (bcast, _) = broadcast::channel(512);
+        Self {
+            store: Mutex::new(store),
+            users: Mutex::new(HashMap::new()),
+            bcast,
+            next_cid: AtomicU64::new(1),
+            data_path,
+            file_transfer,
+            monitor,
+            monitor_count,
+            mon_pos,
+        }
+    }
+
+    /// Current display selection as advertised to clients (65535 = entire
+    /// desktop), plus the desktop's geometry: every display's rectangle and the
+    /// rectangle the framebuffer currently covers. Clients draw those as a map
+    /// of the host desktop with the shared region marked.
+    fn monitors_msg(&self) -> ServerMsg {
+        ServerMsg::Monitors {
+            count: self.monitor_count as u32,
+            current: self.monitor.load(Ordering::Relaxed) as u32,
+            layout: desktop_layout(),
+            captured: self.mon_pos.as_ref().and_then(|p| p.rect()),
+        }
+    }
+
+    fn save(&self) {
+        let bytes = {
+            let store = self.store.lock().unwrap();
+            serde_json::to_vec_pretty(&*store).unwrap_or_default()
+        };
+        if let Some(parent) = self.data_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = std::fs::write(&self.data_path, bytes) {
+            error!("failed to persist collab store: {}", e);
+        }
+    }
+
+    fn users_vec(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.users.lock().unwrap().values().cloned().collect();
+        v.sort();
+        v
+    }
+
+    fn sync_line(&self) -> String {
+        let store = self.store.lock().unwrap();
+        to_line(&ServerMsg::Sync {
+            notes: store.notes.clone(),
+            chat: store.chat.clone(),
+            users: self.users_vec(),
+            strokes: store.strokes.clone(),
+        })
+    }
+
+    fn broadcast(&self, msg: &ServerMsg) {
+        let _ = self.bcast.send(to_line(msg));
+    }
+}
+
+/// One connected collab client.
+async fn handle_collab_client(stream: TcpStream, hub: Arc<Hub>) -> Result<()> {
+    stream.set_nodelay(true).ok();
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| "?".to_string());
+    let (read_half, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(read_half).lines();
+
+    let cid = hub.next_cid.fetch_add(1, Ordering::Relaxed);
+    info!("collab client connected: {} (cid {})", peer, cid);
+
+    // The writer task merges two feeds: a personal channel (sync replies)
+    // and the hub broadcast.
+    let (ptx, mut prx) = mpsc::unbounded_channel::<String>();
+    let mut brx = hub.bcast.subscribe();
+
+    // Protocol signature: a Sync line is always sent first.
+    let _ = ptx.send(hub.sync_line());
+    // Advertise the available capture displays + current selection.
+    let _ = ptx.send(to_line(&hub.monitors_msg()));
+
+    let hub_for_writer = hub.clone();
+    let writer_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                p = prx.recv() => match p {
+                    Some(line) => {
+                        if writer.write_all(line.as_bytes()).await.is_err() { break; }
+                    }
+                    None => break,
+                },
+                b = brx.recv() => match b {
+                    Ok(line) => {
+                        if writer.write_all(line.as_bytes()).await.is_err() { break; }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        // Slow client — resync rather than dropping updates.
+                        warn!("collab client lagged {} messages; resyncing", n);
+                        let line = hub_for_writer.sync_line();
+                        if writer.write_all(line.as_bytes()).await.is_err() { break; }
+                    }
+                    Err(_) => break,
+                },
+            }
+        }
+    });
+
+    // In-progress uploads owned by THIS connection (transfer_id → file + dest).
+    let mut uploads: HashMap<String, (std::fs::File, PathBuf)> = HashMap::new();
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let file_done = |ptx: &mpsc::UnboundedSender<String>, id: &str, ok: bool, path: String, err: Option<String>| {
+        let _ = ptx.send(to_line(&ServerMsg::FileComplete {
+            transfer_id: id.to_string(),
+            ok,
+            path,
+            error: err,
+        }));
+    };
+
+    while let Ok(Some(line)) = lines.next_line().await {
+        let msg = match serde_json::from_str::<ClientMsg>(&line) {
+            Ok(m) => m,
+            Err(_) => continue, // tolerate garbage lines
+        };
+
+        match msg {
+            ClientMsg::Hello { name } => {
+                let name = if name.trim().is_empty() { "Guest".to_string() } else { name };
+                hub.users.lock().unwrap().insert(cid, name);
+                hub.broadcast(&ServerMsg::Presence { users: hub.users_vec() });
+            }
+            ClientMsg::Chat { mut msg } => {
+                if msg.text.trim().is_empty() {
+                    continue;
+                }
+                if msg.id.is_empty() {
+                    msg.id = uuid::Uuid::new_v4().to_string();
+                }
+                msg.ts = now_ts();
+                msg.text.truncate(4000);
+                {
+                    let mut store = hub.store.lock().unwrap();
+                    store.chat.push(msg.clone());
+                    let len = store.chat.len();
+                    if len > MAX_CHAT_HISTORY {
+                        store.chat.drain(0..len - MAX_CHAT_HISTORY);
+                    }
+                }
+                hub.save();
+                hub.broadcast(&ServerMsg::Chat { msg });
+            }
+            ClientMsg::NoteSave { mut note } => {
+                let now = now_ts();
+                note.updated_at = now;
+                note.text.truncate(4000);
+                {
+                    let mut store = hub.store.lock().unwrap();
+                    if note.id.is_empty() {
+                        note.id = uuid::Uuid::new_v4().to_string();
+                        note.created_at = now;
+                        store.notes.push(note.clone());
+                    } else if let Some(existing) =
+                        store.notes.iter_mut().find(|n| n.id == note.id)
+                    {
+                        note.created_at = existing.created_at;
+                        *existing = note.clone();
+                    } else {
+                        if note.created_at == 0 {
+                            note.created_at = now;
+                        }
+                        store.notes.push(note.clone());
+                    }
+                }
+                hub.save();
+                hub.broadcast(&ServerMsg::Note { note });
+            }
+            ClientMsg::NoteDelete { id } => {
+                {
+                    let mut store = hub.store.lock().unwrap();
+                    store.notes.retain(|n| n.id != id);
+                }
+                hub.save();
+                hub.broadcast(&ServerMsg::NoteDeleted { id });
+            }
+            ClientMsg::StrokeAdd { mut stroke } => {
+                if stroke.points.is_empty() {
+                    continue;
+                }
+                if stroke.id.is_empty() {
+                    stroke.id = uuid::Uuid::new_v4().to_string();
+                }
+                stroke.created_at = now_ts();
+                {
+                    let mut store = hub.store.lock().unwrap();
+                    store.strokes.push(stroke.clone());
+                    let len = store.strokes.len();
+                    if len > MAX_STROKES {
+                        store.strokes.drain(0..len - MAX_STROKES);
+                    }
+                }
+                hub.save();
+                hub.broadcast(&ServerMsg::Stroke { stroke });
+            }
+            ClientMsg::StrokeClear => {
+                {
+                    let mut store = hub.store.lock().unwrap();
+                    store.strokes.clear();
+                }
+                hub.save();
+                hub.broadcast(&ServerMsg::StrokesCleared);
+            }
+            ClientMsg::Sync => {
+                let _ = ptx.send(hub.sync_line());
+            }
+            ClientMsg::MonitorSelect { index } => {
+                // Only meaningful when this server does its own capture.
+                if hub.monitor_count > 0 {
+                    // index maps 1:1 to the capture index; 65535 == UNIFIED.
+                    hub.monitor.store(index as usize, Ordering::Relaxed);
+                    hub.broadcast(&hub.monitors_msg());
+                }
+            }
+
+            // ---- File transfer (point-to-point: this client ⇄ host fs) ----
+            ClientMsg::FileListReq { req_id, path } => {
+                let (entries, error) = if !hub.file_transfer {
+                    (vec![], Some("file transfer disabled".to_string()))
+                } else {
+                    list_dir(&path)
+                };
+                let _ = ptx.send(to_line(&ServerMsg::FileListResp {
+                    req_id,
+                    path,
+                    entries,
+                    error,
+                }));
+            }
+            ClientMsg::FileGet { transfer_id, path } => {
+                if !hub.file_transfer {
+                    file_done(&ptx, &transfer_id, false, String::new(), Some("file transfer disabled".into()));
+                    continue;
+                }
+                // Stream the file off the blocking pool so the hub loop never stalls.
+                let ptx_dl = ptx.clone();
+                info!("file download requested: {} (cid {})", path, cid);
+                tokio::task::spawn_blocking(move || stream_file_out(&ptx_dl, &transfer_id, &path));
+            }
+            ClientMsg::FileSendBegin { transfer_id, dest_path, name, size } => {
+                if !hub.file_transfer {
+                    file_done(&ptx, &transfer_id, false, String::new(), Some("file transfer disabled".into()));
+                    continue;
+                }
+                // SECURITY: dest_path is written verbatim — arbitrary host path,
+                // by configuration. The hub has no authentication.
+                let target = resolve_dest(&dest_path, &name);
+                warn!("file upload → host path: {} ({} bytes, cid {})", target.display(), size, cid);
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::File::create(&target) {
+                    Ok(f) => { uploads.insert(transfer_id, (f, target)); }
+                    Err(e) => file_done(&ptx, &transfer_id, false, String::new(), Some(format!("create failed: {}", e))),
+                }
+            }
+            ClientMsg::FileSendChunk { transfer_id, data } => {
+                if !uploads.contains_key(&transfer_id) {
+                    continue; // unknown / already-aborted transfer
+                }
+                // Borrow the file only long enough to write; resolve any error
+                // afterwards so we never hold the &mut across `uploads.remove`.
+                let err: Option<String> = match b64.decode(data.as_bytes()) {
+                    Ok(bytes) => uploads
+                        .get_mut(&transfer_id)
+                        .unwrap()
+                        .0
+                        .write_all(&bytes)
+                        .err()
+                        .map(|e| format!("write failed: {}", e)),
+                    Err(_) => Some("bad chunk encoding".to_string()),
+                };
+                if let Some(msg) = err {
+                    uploads.remove(&transfer_id);
+                    file_done(&ptx, &transfer_id, false, String::new(), Some(msg));
+                }
+            }
+            ClientMsg::FileSendEnd { transfer_id } => {
+                if let Some((mut f, target)) = uploads.remove(&transfer_id) {
+                    let res = f.flush();
+                    drop(f);
+                    match res {
+                        Ok(()) => {
+                            let abs = std::fs::canonicalize(&target).unwrap_or(target);
+                            file_done(&ptx, &transfer_id, true, abs.display().to_string(), None);
+                        }
+                        Err(e) => file_done(&ptx, &transfer_id, false, String::new(), Some(format!("flush failed: {}", e))),
+                    }
+                }
+            }
+            ClientMsg::FileCancel { transfer_id } => {
+                uploads.remove(&transfer_id); // drop the handle; partial file remains
+            }
+        }
+    }
+
+    // Disconnect cleanup
+    let left = hub.users.lock().unwrap().remove(&cid);
+    if left.is_some() {
+        hub.broadcast(&ServerMsg::Presence { users: hub.users_vec() });
+    }
+    writer_task.abort();
+    info!("collab client disconnected: {} (cid {})", peer, cid);
+    Ok(())
+}
+
+/// Resolve the upload destination. An absolute `dest_path` is used verbatim;
+/// an empty `dest_path` falls back to the host home dir joined with `name`;
+/// a relative `dest_path` is taken relative to the server's CWD.
+fn resolve_dest(dest_path: &str, name: &str) -> PathBuf {
+    if dest_path.is_empty() {
+        return home_dir().join(name);
+    }
+    let p = PathBuf::from(dest_path);
+    // If a directory was given, drop the original file name inside it.
+    if dest_path.ends_with('/') || dest_path.ends_with('\\') || p.is_dir() {
+        p.join(name)
+    } else {
+        p
+    }
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// List a host directory (empty path → host home). Returns (entries, error).
+fn list_dir(path: &str) -> (Vec<FileEntry>, Option<String>) {
+    let dir = if path.is_empty() { home_dir() } else { PathBuf::from(path) };
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) => return (vec![], Some(format!("{}: {}", dir.display(), e))),
+    };
+    let mut entries: Vec<FileEntry> = Vec::new();
+    for ent in rd.flatten() {
+        let meta = ent.metadata().ok();
+        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        entries.push(FileEntry {
+            name: ent.file_name().to_string_lossy().to_string(),
+            path: ent.path().to_string_lossy().to_string(),
+            is_dir,
+            size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+        });
+    }
+    // Directories first, then alphabetical (case-insensitive).
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    (entries, None)
+}
+
+/// Blocking: read a host file and stream it to one client via its personal
+/// channel as FileInfo → FileChunk* → FileComplete.
+fn stream_file_out(ptx: &mpsc::UnboundedSender<String>, transfer_id: &str, path: &str) {
+    use std::io::Read;
+    let b64 = base64::engine::general_purpose::STANDARD;
+
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = ptx.send(to_line(&ServerMsg::FileComplete {
+                transfer_id: transfer_id.to_string(),
+                ok: false,
+                path: String::new(),
+                error: Some(format!("open failed: {}", e)),
+            }));
+            return;
+        }
+    };
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "download".to_string());
+
+    if ptx
+        .send(to_line(&ServerMsg::FileInfo {
+            transfer_id: transfer_id.to_string(),
+            name,
+            size,
+        }))
+        .is_err()
+    {
+        return; // client gone
+    }
+
+    let mut buf = vec![0u8; FILE_CHUNK];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let data = b64.encode(&buf[..n]);
+                if ptx
+                    .send(to_line(&ServerMsg::FileChunk {
+                        transfer_id: transfer_id.to_string(),
+                        data,
+                    }))
+                    .is_err()
+                {
+                    return; // client disconnected mid-stream
+                }
+            }
+            Err(e) => {
+                let _ = ptx.send(to_line(&ServerMsg::FileComplete {
+                    transfer_id: transfer_id.to_string(),
+                    ok: false,
+                    path: String::new(),
+                    error: Some(format!("read failed: {}", e)),
+                }));
+                return;
+            }
+        }
+    }
+
+    let _ = ptx.send(to_line(&ServerMsg::FileComplete {
+        transfer_id: transfer_id.to_string(),
+        ok: true,
+        path: path.to_string(),
+        error: None,
+    }));
+}
+
+/// Raw TCP passthrough: client ⇄ upstream VNC server. Zero parsing.
+async fn handle_vnc_client(mut client: TcpStream, upstream: String) {
+    client.set_nodelay(true).ok();
+    let peer = client
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| "?".to_string());
+
+    let mut up = match TcpStream::connect(&upstream).await {
+        Ok(s) => s,
+        Err(e) => {
+            error!("upstream VNC ({}) unreachable: {}", upstream, e);
+            return;
+        }
+    };
+    up.set_nodelay(true).ok();
+    info!("vnc client {} ⇄ {}", peer, upstream);
+
+    match tokio::io::copy_bidirectional_with_sizes(&mut client, &mut up, PROXY_BUF, PROXY_BUF)
+        .await
+    {
+        Ok((c2u, u2c)) => info!(
+            "vnc client {} closed ({} B up, {} B down)",
+            peer, c2u, u2c
+        ),
+        Err(e) => info!("vnc client {} ended: {}", peer, e),
+    }
+}
+
+struct Args {
+    /// If set, proxy to this upstream VNC server instead of capturing locally.
+    upstream: Option<String>,
+    listen_vnc: String,
+    listen_collab: String,
+    data_dir: PathBuf,
+    /// Capture frame-rate cap (capture mode only).
+    fps: u32,
+    /// Which display to capture (0-based index; capture mode only).
+    monitor: usize,
+    /// Rotate rotated-display capture counter-clockwise instead of clockwise.
+    rotate_ccw: bool,
+    /// Don't inject input from clients (capture mode only).
+    view_only: bool,
+    /// Force Raw encoding instead of Tight (capture mode only; for debugging).
+    raw: bool,
+    /// JPEG quality (1–100) for rich rectangles (capture mode only).
+    quality: u8,
+    /// Disable JPEG entirely — fully lossless zlib (sharper text, slower video).
+    lossless: bool,
+    /// H.264/WebCodecs video listen address (feature `video`).
+    #[allow(dead_code)]
+    video_listen: String,
+    /// Video encode frame-rate cap (feature `video`).
+    #[allow(dead_code)]
+    video_fps: u32,
+    /// Disable the H.264 video stream even when built with feature `video`.
+    #[allow(dead_code)]
+    no_video: bool,
+    /// HTTP port serving the browser web client.
+    web_port: u16,
+    /// WebSocket port for the web client's pixel/input stream.
+    web_ws_port: u16,
+    /// Disable the browser web client entirely.
+    no_web: bool,
+    /// Disable file transfer (clients can otherwise read/write host paths).
+    no_file_transfer: bool,
+}
+
+fn parse_args() -> Result<Args> {
+    let mut args = Args {
+        upstream: None,
+        listen_vnc: "0.0.0.0:5900".to_string(),
+        // Clients auto-discover the hub at VNC port + 1, so default to 5901.
+        listen_collab: "0.0.0.0:5901".to_string(),
+        data_dir: PathBuf::from("./collabvnc-data"),
+        fps: 60,
+        monitor: capture::UNIFIED, // default: entire virtual desktop
+        rotate_ccw: false,
+        view_only: false,
+        raw: false,
+        quality: 80,
+        lossless: false,
+        video_listen: "0.0.0.0:5902".to_string(),
+        video_fps: 30,
+        no_video: false,
+        web_port: 8080,
+        web_ws_port: 8081,
+        no_web: false,
+        no_file_transfer: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--upstream" => args.upstream = Some(it.next().context("--upstream needs a value")?),
+            "--listen" => args.listen_vnc = it.next().context("--listen needs a value")?,
+            "--collab" => args.listen_collab = it.next().context("--collab needs a value")?,
+            "--data-dir" => {
+                args.data_dir = PathBuf::from(it.next().context("--data-dir needs a value")?)
+            }
+            "--fps" => {
+                args.fps = it
+                    .next()
+                    .context("--fps needs a value")?
+                    .parse()
+                    .context("--fps must be a number")?
+            }
+            "--monitor" => {
+                let v = it.next().context("--monitor needs a value")?;
+                args.monitor = if v.eq_ignore_ascii_case("all") || v.eq_ignore_ascii_case("desktop") {
+                    capture::UNIFIED
+                } else {
+                    v.parse().context("--monitor must be a number or 'all'")?
+                };
+            }
+            "--rotate-ccw" => args.rotate_ccw = true,
+            "--view-only" => args.view_only = true,
+            "--raw" => args.raw = true,
+            "--lossless" => args.lossless = true,
+            "--video-listen" => {
+                args.video_listen = it.next().context("--video-listen needs a value")?
+            }
+            "--video-fps" => {
+                args.video_fps = it
+                    .next()
+                    .context("--video-fps needs a value")?
+                    .parse()
+                    .context("--video-fps must be a number")?
+            }
+            "--no-video" => args.no_video = true,
+            "--web-port" => {
+                args.web_port = it
+                    .next()
+                    .context("--web-port needs a value")?
+                    .parse()
+                    .context("--web-port must be a number")?
+            }
+            "--web-ws-port" => {
+                args.web_ws_port = it
+                    .next()
+                    .context("--web-ws-port needs a value")?
+                    .parse()
+                    .context("--web-ws-port must be a number")?
+            }
+            "--no-web" => args.no_web = true,
+            "--no-file-transfer" => args.no_file_transfer = true,
+            "--quality" => {
+                args.quality = it
+                    .next()
+                    .context("--quality needs a value")?
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|q| (1..=100).contains(q))
+                    .context("--quality must be 1–100")?
+            }
+            "--help" | "-h" => {
+                println!(
+                    "collabvnc-server — self-contained VNC server + collaboration hub\n\n\
+                     By default it captures this machine's screen and serves it directly.\n\
+                     Pass --upstream to instead proxy an existing VNC server.\n\n\
+                     Options:\n\
+                     \x20 --listen <addr>     VNC listen address        (default 0.0.0.0:5900)\n\
+                     \x20 --collab <addr>     collab hub listen address (default 0.0.0.0:5901)\n\
+                     \x20 --data-dir <path>   where chat/notes persist  (default ./collabvnc-data)\n\
+                     \x20 --fps <n>           capture frame-rate cap     (default 60; self-limits to what the CPU can encode)\n\
+                     \x20 --monitor <n|all>   display to capture, 0-based, or 'all' for the entire desktop (default all)\n\
+                     \x20 --rotate-ccw        flip 90/270 rotation direction if an auto-rotated display comes out the wrong way\n\
+                     \x20 --view-only         ignore client input (no remote control)\n\
+                     \x20 --quality <1-100>   JPEG quality for video-grade speed (default 80)\n\
+                     \x20 --lossless          disable JPEG; fully lossless (sharp text, slower)\n\
+                     \x20 --raw               use Raw encoding instead of Tight (debug)\n\
+                     \x20 --video-listen <a>  H.264 video stream address (build w/ --features video; default 0.0.0.0:5902)\n\
+                     \x20 --video-fps <n>     video encode frame-rate cap (default 30)\n\
+                     \x20 --no-video          disable the H.264 video stream\n\
+                     \x20 --web-port <n>      browser web client HTTP port (default 8080)\n\
+                     \x20 --web-ws-port <n>   web client WebSocket port    (default 8081)\n\
+                     \x20 --no-web            disable the browser web client\n\
+                     \x20 --no-file-transfer  disable file transfer (clients can otherwise read/write host paths)\n\
+                     \x20 --upstream <addr>   proxy this VNC server instead of capturing"
+                );
+                std::process::exit(0);
+            }
+            other => anyhow::bail!("unknown flag: {} (try --help)", other),
+        }
+    }
+    Ok(args)
+}
+
+/// Declare the process per-monitor DPI-aware (V2) so every Windows coordinate
+/// API reports PHYSICAL pixels. `scrap`/DXGI always captures physical pixels and
+/// the DEVMODE display positions are physical, so without this an unaware
+/// process gets SCALED `SM_*SCREEN`/`SM_*VIRTUALSCREEN` metrics — making injected
+/// pointer coordinates (enigo + the virtual-desktop SendInput normalization)
+/// land off-target on any display whose scaling isn't 100%. Must run before any
+/// window/metrics call. Falls back silently on older Windows.
+#[cfg(windows)]
+fn set_dpi_aware() {
+    use windows_sys::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+#[cfg(not(windows))]
+fn set_dpi_aware() {}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    set_dpi_aware();
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let args = parse_args()?;
+    // Shared, switchable capture-display index (clients switch it live). Only
+    // meaningful in capture mode; proxy mode advertises count 0 (no switching).
+    let capture_mode = args.upstream.is_none();
+    let monitor = Arc::new(AtomicUsize::new(args.monitor));
+    let monitor_count = if capture_mode { capture::display_count() } else { 0 };
+    // Virtual-desktop rectangle of the captured region, kept in sync by capture.
+    // Input injection adds its origin so clicks land on the right monitor, and
+    // clients read the whole rectangle to place their view on the desktop map.
+    let mon_pos = if capture_mode {
+        Some(Arc::new(MonitorPos::new()))
+    } else {
+        None
+    };
+    let hub = Arc::new(Hub::new(
+        args.data_dir.join("collab.json"),
+        !args.no_file_transfer,
+        monitor.clone(),
+        monitor_count,
+        mon_pos.clone(),
+    ));
+    {
+        let store = hub.store.lock().unwrap();
+        info!(
+            "loaded collab store: {} notes, {} chat messages",
+            store.notes.len(),
+            store.chat.len()
+        );
+    }
+    if args.no_file_transfer {
+        info!("file transfer: DISABLED (--no-file-transfer)");
+    } else {
+        warn!(
+            "file transfer: ENABLED — connected clients can read and write ANY \
+             path the server user can access, and the hub is unauthenticated. \
+             Only run this on trusted networks (LAN/VPN); use --no-file-transfer to disable."
+        );
+    }
+
+    // --- VNC: either capture this screen, or proxy an upstream server ---
+    let vnc_listener = TcpListener::bind(&args.listen_vnc)
+        .await
+        .with_context(|| format!("cannot bind VNC listener on {}", args.listen_vnc))?;
+
+    if let Some(upstream) = args.upstream.clone() {
+        // Proxy mode: zero-parse passthrough to a real VNC server.
+        info!("VNC proxy:  {} → {}", args.listen_vnc, upstream);
+        tokio::spawn(async move {
+            loop {
+                match vnc_listener.accept().await {
+                    Ok((client, _)) => {
+                        let upstream = upstream.clone();
+                        tokio::spawn(handle_vnc_client(client, upstream));
+                    }
+                    Err(e) => {
+                        error!("vnc accept error: {}", e);
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
+                }
+            }
+        });
+    } else {
+        // Capture mode: host this machine's screen directly.
+        let (w, h) = capture::primary_dims(args.monitor).context("screen capture init failed")?;
+        let surface = Arc::new(Mutex::new(Surface::new(w, h)));
+        let (frame_tx, frame_rx) = watch::channel(0u64);
+        // `monitor` / `monitor_count` / `mon_pos` are created above and shared
+        // with the hub (so collab clients can switch displays and see the
+        // desktop layout); reuse them here.
+        let mon_pos = mon_pos.expect("capture mode always has a MonitorPos");
+        capture::spawn_capture(
+            surface.clone(),
+            frame_tx,
+            args.fps,
+            monitor.clone(),
+            !args.rotate_ccw,
+            mon_pos.clone(),
+        );
+
+        // Shared OS clipboard bridge (host ↔ clients).
+        let (clip_bridge, clip_rx) = clipboard::ClipboardBridge::start();
+
+        let input: Arc<dyn InputSink> = if args.view_only {
+            Arc::new(NullInput)
+        } else {
+            Arc::new(input::EnigoInput::spawn(clip_bridge.clone(), mon_pos.clone()))
+        };
+
+        // Raw forces raw; --lossless disables JPEG; otherwise JPEG at --quality.
+        let jpeg_quality = if args.raw || args.lossless {
+            None
+        } else {
+            Some(args.quality)
+        };
+        let encoding = if args.raw {
+            "raw".to_string()
+        } else if let Some(q) = jpeg_quality {
+            format!("JPEG q{}", q)
+        } else {
+            "lossless".to_string()
+        };
+        info!(
+            "VNC server: hosting {}x{} screen on {} ({}, {} encoding)",
+            w,
+            h,
+            args.listen_vnc,
+            if args.view_only { "view-only" } else { "interactive" },
+            encoding,
+        );
+
+        // Optional H.264/WebCodecs stream (clone the surface before VNC takes it).
+        #[cfg(feature = "video")]
+        if !args.no_video {
+            let vaddr = args.video_listen.clone();
+            match video::start_video(surface.clone(), &vaddr, args.video_fps).await {
+                Ok(()) => info!("H.264 video stream: ws://{} @ {} fps", vaddr, args.video_fps),
+                Err(e) => error!("video stream disabled: {:#}", e),
+            }
+        }
+
+        let opts = ServeOpts {
+            raw: args.raw,
+            jpeg_quality,
+        };
+
+        // Browser web client: serve the page + stream pixels/input over WS.
+        if !args.no_web {
+            let http_addr = format!("0.0.0.0:{}", args.web_port);
+            let ws_addr = format!("0.0.0.0:{}", args.web_ws_port);
+            // Bridge browser /collab sockets to the hub over loopback.
+            let collab_port = args
+                .listen_collab
+                .rsplit(':')
+                .next()
+                .unwrap_or("5901")
+                .to_string();
+            let collab_connect = format!("127.0.0.1:{}", collab_port);
+            match web::start_web(
+                surface.clone(),
+                frame_rx.clone(),
+                input.clone(),
+                clip_bridge.clone(),
+                clip_rx.clone(),
+                &http_addr,
+                &ws_addr,
+                args.web_ws_port,
+                opts,
+                collab_connect,
+                monitor.clone(),
+                monitor_count,
+                mon_pos.clone(),
+            )
+            .await
+            {
+                Ok(()) => info!(
+                    "Web client: open http://<this-host>:{} in a browser (ws :{}; \
+                     includes chat/notes/whiteboard/file-transfer via /collab)",
+                    args.web_port, args.web_ws_port
+                ),
+                Err(e) => error!("web client disabled: {:#}", e),
+            }
+        }
+
+        tokio::spawn(async move {
+            if let Err(e) = serve_vnc(
+                vnc_listener,
+                surface,
+                frame_rx,
+                input,
+                clip_rx,
+                "CollabVNC".to_string(),
+                opts,
+            )
+            .await
+            {
+                error!("vnc server stopped: {}", e);
+            }
+        });
+    }
+
+    // --- Collab hub ---
+    let collab_listener = TcpListener::bind(&args.listen_collab)
+        .await
+        .with_context(|| format!("cannot bind collab listener on {}", args.listen_collab))?;
+    info!("Collab hub: {}", args.listen_collab);
+    info!("Point CollabVNC clients at the proxy port; the collab hub is discovered automatically.");
+
+    loop {
+        match collab_listener.accept().await {
+            Ok((stream, _)) => {
+                let hub = hub.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = handle_collab_client(stream, hub).await {
+                        warn!("collab client error: {}", e);
+                    }
+                });
+            }
+            Err(e) => {
+                error!("collab accept error: {}", e);
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        }
+    }
+}

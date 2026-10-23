@@ -1,0 +1,796 @@
+use crate::clipboard::ClipboardBridge;
+use crate::collab::{CollabClient, MonitorInfo};
+use base64::Engine;
+use collabvnc_core::collab_wire::{
+    ClientMsg, CollabChatMsg as ChatMsg, CollabNote as Note, CollabStroke as Stroke, FileEntry,
+};
+use collabvnc_vnc::{InputEvent, SharedFramebuffer, TileQueue};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use tauri::State;
+
+// ---- Live VNC sessions (multiple can run concurrently) ----
+
+pub struct SessionHandle {
+    pub client: collabvnc_vnc::VncClient,
+    pub fb: Arc<SharedFramebuffer>,
+    pub input_tx: tokio::sync::mpsc::UnboundedSender<InputEvent>,
+    pub host: String,
+    pub port: u16,
+    /// Connected collab hub (collabvnc-server), if one was discovered.
+    pub collab: Option<Arc<CollabClient>>,
+    /// Compressed-tile queue for browser-side decode (CollabVNC servers only).
+    pub tiles: Option<Arc<TileQueue>>,
+}
+
+pub struct AppState {
+    /// sid → live session. Also read synchronously by the `frame://`
+    /// protocol handler, hence std Mutex (hold briefly, never across await).
+    pub sessions: Arc<std::sync::Mutex<HashMap<u32, SessionHandle>>>,
+    pub next_sid: AtomicU32,
+    /// App data root (workspaces.json + collab/ live here).
+    pub data_dir: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    /// Local OS clipboard bridge (shared by all sessions).
+    pub clipboard: Arc<ClipboardBridge>,
+    /// Fires when the local clipboard changes (→ ClientCutText per session).
+    pub clip_rx: tokio::sync::watch::Receiver<String>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let (clipboard, clip_rx) = ClipboardBridge::start();
+        Self {
+            sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            next_sid: AtomicU32::new(1),
+            data_dir: Arc::new(std::sync::Mutex::new(None)),
+            clipboard,
+            clip_rx,
+        }
+    }
+
+    /// Framebuffer for a session (used by the frame protocol handler).
+    pub fn framebuffer(&self, sid: u32) -> Option<Arc<SharedFramebuffer>> {
+        self.sessions.lock().unwrap().get(&sid).map(|h| h.fb.clone())
+    }
+
+    /// Tile queue for a session, if browser-side decode is active.
+    pub fn tiles(&self, sid: u32) -> Option<Arc<TileQueue>> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(&sid)
+            .and_then(|h| h.tiles.clone())
+    }
+}
+
+fn now_ts() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+/// Live collab hub connection for a session, if any.
+fn collab_of(state: &AppState, sid: u32) -> Option<Arc<CollabClient>> {
+    let sessions = state.sessions.lock().unwrap();
+    sessions
+        .get(&sid)
+        .and_then(|h| h.collab.clone())
+        .filter(|c| c.is_connected())
+}
+
+#[derive(Clone, Serialize)]
+pub struct ConnectResult {
+    pub sid: u32,
+    pub width: u16,
+    pub height: u16,
+    /// True when a collab hub was found — notes/chat are shared & server-side.
+    pub collab: bool,
+    /// True when browser-side tile decode is active (CollabVNC server only).
+    pub browser_decode: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct SessionStatus {
+    pub sid: u32,
+    pub host: String,
+    pub port: u16,
+    pub width: u16,
+    pub height: u16,
+    pub frame_number: u64,
+    pub running: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct CollabStatus {
+    pub remote: bool,
+    pub users: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn connect_vnc(
+    host: String,
+    port: u16,
+    display: Option<String>,
+    password: Option<String>,
+    collab_port: Option<u16>,
+    name: Option<String>,
+    browser_decode: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<ConnectResult, String> {
+    let config = collabvnc_vnc::vnc_client::VncClientConfig {
+        host: host.clone(),
+        port,
+        display: display.unwrap_or_else(|| ":0".to_string()),
+        username: None,
+        password,
+        frame_rate: 60,
+    };
+
+    let mut client = collabvnc_vnc::VncClient::new(config);
+    let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let (width, height) = tokio::time::timeout(
+        tokio::time::Duration::from_secs(15),
+        client.connect(),
+    )
+    .await
+    .map_err(|_| format!("VNC connect timeout ({}:{})", host, port))?
+    .map_err(|e| format!("VNC connect failed: {}", e))?;
+
+    client.set_input_channel(input_rx);
+
+    // Browser-side decode: only for our own server (whose Tight subset the JS
+    // decoder understands). General TightVNC servers keep the in-Rust decode.
+    let tiles: Option<Arc<TileQueue>> = if browser_decode.unwrap_or(false)
+        && client.server_name().as_deref() == Some("CollabVNC")
+    {
+        let q = Arc::new(TileQueue::new(Vec::new()));
+        client.set_tile_queue(q.clone());
+        Some(q)
+    } else {
+        None
+    };
+    let has_browser_decode = tiles.is_some();
+
+    // Clipboard sync (both directions) with the local OS clipboard.
+    // Remote → local: ServerCutText drains into the bridge.
+    let (clip_in_tx, mut clip_in_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    client.set_clipboard_sink(clip_in_tx);
+    {
+        let cb = state.clipboard.clone();
+        tokio::spawn(async move {
+            while let Some(text) = clip_in_rx.recv().await {
+                cb.set(text);
+            }
+        });
+    }
+    // Local → remote: local clipboard changes become ClientCutText.
+    {
+        let mut clip_rx = state.clip_rx.clone();
+        let itx = input_tx.clone();
+        tokio::spawn(async move {
+            while clip_rx.changed().await.is_ok() {
+                let text = clip_rx.borrow().clone();
+                if !text.is_empty() && itx.send(InputEvent::CutText(text)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    let fb = client
+        .start()
+        .await
+        .map_err(|e| format!("VNC frame loop failed: {}", e))?;
+
+    // Discover the collab hub (collabvnc-server). Default: VNC port + 1.
+    // Non-fatal — plain VNC servers simply don't have one.
+    let hub_port = collab_port.unwrap_or(port.saturating_add(1));
+    let user = name.unwrap_or_else(|| "Guest".to_string());
+    let collab = match CollabClient::connect(&host, hub_port, &user).await {
+        Ok(c) => Some(Arc::new(c)),
+        Err(e) => {
+            tracing::info!("no collab hub at {}:{} ({})", host, hub_port, e);
+            None
+        }
+    };
+    let has_collab = collab.is_some();
+
+    let sid = state.next_sid.fetch_add(1, Ordering::Relaxed);
+    state.sessions.lock().unwrap().insert(
+        sid,
+        SessionHandle {
+            client,
+            fb,
+            input_tx,
+            host,
+            port,
+            collab,
+            tiles,
+        },
+    );
+
+    Ok(ConnectResult {
+        sid,
+        width,
+        height,
+        collab: has_collab,
+        browser_decode: has_browser_decode,
+    })
+}
+
+#[tauri::command]
+pub async fn disconnect_vnc(sid: u32, state: State<'_, AppState>) -> Result<(), String> {
+    let handle = state.sessions.lock().unwrap().remove(&sid);
+    if let Some(mut handle) = handle {
+        handle.client.disconnect().await;
+        // CollabClient tasks end when their socket drops with the handle.
+    }
+    Ok(())
+}
+
+/// Status of all live sessions — lightweight, for the UI status poll.
+#[tauri::command]
+pub async fn poll_sessions(state: State<'_, AppState>) -> Result<Vec<SessionStatus>, String> {
+    let sessions = state.sessions.lock().unwrap();
+    Ok(sessions
+        .iter()
+        .map(|(&sid, h)| {
+            let st = h.fb.state.lock().unwrap();
+            SessionStatus {
+                sid,
+                host: h.host.clone(),
+                port: h.port,
+                width: st.width,
+                height: st.height,
+                frame_number: st.frame_number,
+                running: h.client.is_running(),
+            }
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn collab_status(sid: u32, state: State<'_, AppState>) -> Result<CollabStatus, String> {
+    match collab_of(&state, sid) {
+        Some(c) => Ok(CollabStatus {
+            remote: true,
+            users: c.users.lock().unwrap().clone(),
+        }),
+        None => Ok(CollabStatus { remote: false, users: vec![] }),
+    }
+}
+
+#[tauri::command]
+pub async fn send_input(
+    sid: u32,
+    button_mask: u8,
+    x: u16,
+    y: u16,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let sessions = state.sessions.lock().unwrap();
+    let h = sessions.get(&sid).ok_or("No such session")?;
+    h.input_tx
+        .send(InputEvent::Pointer { buttons: button_mask, x, y })
+        .map_err(|_| "Input channel closed".to_string())
+}
+
+#[tauri::command]
+pub async fn send_key(
+    sid: u32,
+    down: bool,
+    keysym: u32,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let sessions = state.sessions.lock().unwrap();
+    let h = sessions.get(&sid).ok_or("No such session")?;
+    h.input_tx
+        .send(InputEvent::Key { down, keysym })
+        .map_err(|_| "Input channel closed".to_string())
+}
+
+#[tauri::command]
+pub fn ping() -> String {
+    "pong".to_string()
+}
+
+// ---- Workspaces: saved connection groups, persisted to disk ----
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct ConnDef {
+    pub id: String,
+    pub label: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub display: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub collab_port: Option<u16>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    pub connections: Vec<ConnDef>,
+}
+
+fn data_root(state: &AppState) -> Result<PathBuf, String> {
+    state
+        .data_dir
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "Data dir not initialized".to_string())
+}
+
+#[tauri::command]
+pub async fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<Workspace>, String> {
+    let path = data_root(&state)?.join("workspaces.json");
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(_) => Ok(vec![]),
+    }
+}
+
+#[tauri::command]
+pub async fn save_workspaces(
+    workspaces: Vec<Workspace>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let root = data_root(&state)?;
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&workspaces).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("workspaces.json"), bytes).map_err(|e| e.to_string())
+}
+
+// ---- Collaboration: notes + chat ----
+// Primary path: the session's collab hub (server-side state, shared by all
+// clients, pushed live). Fallback: local JSON files keyed by host_port, so
+// notes still work against plain VNC servers.
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+struct LocalStore {
+    notes: Vec<Note>,
+    chat: Vec<ChatMsg>,
+    #[serde(default)]
+    strokes: Vec<Stroke>,
+}
+
+fn sanitize_key(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect()
+}
+
+fn local_path(state: &AppState, sid: u32) -> Result<PathBuf, String> {
+    let sessions = state.sessions.lock().unwrap();
+    let h = sessions.get(&sid).ok_or("No such session")?;
+    let key = sanitize_key(&format!("{}_{}", h.host, h.port));
+    Ok(data_root(state)?.join("collab").join(format!("{}.json", key)))
+}
+
+fn local_load(state: &AppState, sid: u32) -> Result<LocalStore, String> {
+    let path = local_path(state, sid)?;
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(_) => Ok(LocalStore::default()),
+    }
+}
+
+fn local_save(state: &AppState, sid: u32, store: &LocalStore) -> Result<(), String> {
+    let path = local_path(state, sid)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_notes(sid: u32, state: State<'_, AppState>) -> Result<Vec<Note>, String> {
+    if let Some(c) = collab_of(&state, sid) {
+        return Ok(c.notes.lock().unwrap().clone());
+    }
+    Ok(local_load(&state, sid)?.notes)
+}
+
+/// The host's display layout: how many displays it has, which one it captures,
+/// where each sits on the virtual desktop, and the region the framebuffer
+/// covers. `count == 0` = the host can't switch displays.
+#[tauri::command]
+pub async fn list_monitors(sid: u32, state: State<'_, AppState>) -> Result<MonitorInfo, String> {
+    if let Some(c) = collab_of(&state, sid) {
+        Ok(c.monitors.lock().unwrap().clone())
+    } else {
+        Ok(MonitorInfo::default())
+    }
+}
+
+/// Switch the host's captured display (65535 = entire desktop). Global switch.
+#[tauri::command]
+pub async fn select_monitor(sid: u32, index: u32, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(c) = collab_of(&state, sid) {
+        c.send(ClientMsg::MonitorSelect { index });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_note(
+    sid: u32,
+    mut note: Note,
+    state: State<'_, AppState>,
+) -> Result<Note, String> {
+    let now = now_ts();
+    note.updated_at = now;
+
+    if let Some(c) = collab_of(&state, sid) {
+        // Assign the id client-side so the server's broadcast is idempotent
+        // with our optimistic mirror update.
+        if note.id.is_empty() {
+            note.id = uuid::Uuid::new_v4().to_string();
+            note.created_at = now;
+        }
+        {
+            let mut notes = c.notes.lock().unwrap();
+            if let Some(existing) = notes.iter_mut().find(|n| n.id == note.id) {
+                *existing = note.clone();
+            } else {
+                notes.push(note.clone());
+            }
+        }
+        c.send(ClientMsg::NoteSave { note: note.clone() });
+        return Ok(note);
+    }
+
+    // Local fallback
+    let mut store = local_load(&state, sid)?;
+    if note.id.is_empty() {
+        note.id = uuid::Uuid::new_v4().to_string();
+        note.created_at = now;
+        store.notes.push(note.clone());
+    } else if let Some(existing) = store.notes.iter_mut().find(|n| n.id == note.id) {
+        note.created_at = existing.created_at;
+        *existing = note.clone();
+    } else {
+        store.notes.push(note.clone());
+    }
+    local_save(&state, sid, &store)?;
+    Ok(note)
+}
+
+#[tauri::command]
+pub async fn delete_note(sid: u32, id: String, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(c) = collab_of(&state, sid) {
+        c.notes.lock().unwrap().retain(|n| n.id != id);
+        c.send(ClientMsg::NoteDelete { id });
+        return Ok(());
+    }
+    let mut store = local_load(&state, sid)?;
+    store.notes.retain(|n| n.id != id);
+    local_save(&state, sid, &store)
+}
+
+#[tauri::command]
+pub async fn list_chat(sid: u32, state: State<'_, AppState>) -> Result<Vec<ChatMsg>, String> {
+    if let Some(c) = collab_of(&state, sid) {
+        return Ok(c.chat.lock().unwrap().clone());
+    }
+    Ok(local_load(&state, sid)?.chat)
+}
+
+#[tauri::command]
+pub async fn send_chat(
+    sid: u32,
+    author: String,
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<ChatMsg, String> {
+    let msg = ChatMsg {
+        id: uuid::Uuid::new_v4().to_string(),
+        author,
+        text,
+        ts: now_ts(),
+    };
+
+    if let Some(c) = collab_of(&state, sid) {
+        // Optimistic append; the server broadcast with the same id dedupes.
+        c.chat.lock().unwrap().push(msg.clone());
+        c.send(ClientMsg::Chat { msg: msg.clone() });
+        return Ok(msg);
+    }
+
+    let mut store = local_load(&state, sid)?;
+    store.chat.push(msg.clone());
+    let len = store.chat.len();
+    if len > 500 {
+        store.chat.drain(0..len - 500);
+    }
+    local_save(&state, sid, &store)?;
+    Ok(msg)
+}
+
+// ---- Collaboration: whiteboard strokes ----
+
+#[tauri::command]
+pub async fn list_strokes(sid: u32, state: State<'_, AppState>) -> Result<Vec<Stroke>, String> {
+    if let Some(c) = collab_of(&state, sid) {
+        return Ok(c.strokes.lock().unwrap().clone());
+    }
+    Ok(local_load(&state, sid)?.strokes)
+}
+
+#[tauri::command]
+pub async fn add_stroke(
+    sid: u32,
+    mut stroke: Stroke,
+    state: State<'_, AppState>,
+) -> Result<Stroke, String> {
+    if stroke.id.is_empty() {
+        stroke.id = uuid::Uuid::new_v4().to_string();
+    }
+    stroke.created_at = now_ts();
+
+    if let Some(c) = collab_of(&state, sid) {
+        c.strokes.lock().unwrap().push(stroke.clone());
+        c.send(ClientMsg::StrokeAdd { stroke: stroke.clone() });
+        return Ok(stroke);
+    }
+
+    let mut store = local_load(&state, sid)?;
+    store.strokes.push(stroke.clone());
+    let len = store.strokes.len();
+    if len > 4000 {
+        store.strokes.drain(0..len - 4000);
+    }
+    local_save(&state, sid, &store)?;
+    Ok(stroke)
+}
+
+#[tauri::command]
+pub async fn clear_strokes(sid: u32, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(c) = collab_of(&state, sid) {
+        c.strokes.lock().unwrap().clear();
+        c.send(ClientMsg::StrokeClear);
+        return Ok(());
+    }
+    let mut store = local_load(&state, sid)?;
+    store.strokes.clear();
+    local_save(&state, sid, &store)
+}
+
+// ---- File transfer (client ⇄ host filesystem, via the collab hub) ----
+// Requires a CollabVNC server (the hub performs the host-side I/O). Plain VNC
+// servers have no hub, so these commands error out.
+
+/// Raw bytes per upload chunk; base64 inflates this ~33% on the wire.
+const FT_CHUNK: usize = 64 * 1024;
+
+#[derive(Clone, Serialize)]
+pub struct RemoteListing {
+    pub path: String,
+    pub entries: Vec<FileEntry>,
+    pub error: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TransferStatus {
+    pub kind: String,
+    pub name: String,
+    pub total: u64,
+    pub received: u64,
+    pub done: bool,
+    pub ok: bool,
+    pub error: String,
+    pub host_path: String,
+    pub saved_path: String,
+}
+
+fn require_collab(state: &AppState, sid: u32) -> Result<Arc<CollabClient>, String> {
+    collab_of(state, sid)
+        .ok_or_else(|| "File transfer needs a CollabVNC server (no collab hub on this session)".to_string())
+}
+
+/// List a directory on the host. Empty `path` → the host's home directory.
+#[tauri::command]
+pub async fn ft_list_remote(
+    sid: u32,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<RemoteListing, String> {
+    let c = require_collab(&state, sid)?;
+    let req_id = uuid::Uuid::new_v4().to_string();
+    c.send(ClientMsg::FileListReq { req_id: req_id.clone(), path: path.clone() });
+
+    // The reader task fills `listings` asynchronously; poll briefly for it.
+    for _ in 0..120 {
+        if let Some(l) = c.listings.lock().unwrap().remove(&req_id) {
+            return Ok(RemoteListing { path: l.path, entries: l.entries, error: l.error });
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err("timed out listing host directory".to_string())
+}
+
+/// Begin downloading a host file to this machine. Returns a transfer id to poll.
+#[tauri::command]
+pub async fn ft_download(
+    sid: u32,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let c = require_collab(&state, sid)?;
+    let transfer_id = uuid::Uuid::new_v4().to_string();
+    {
+        let mut t = c.transfers.lock().unwrap();
+        let e = t.entry(transfer_id.clone()).or_default();
+        e.kind = "download".to_string();
+        e.host_path = path.clone();
+        e.name = Path::new(&path)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "download".to_string());
+    }
+    c.send(ClientMsg::FileGet { transfer_id: transfer_id.clone(), path });
+    Ok(transfer_id)
+}
+
+/// Upload bytes (base64 from the webview) to `dest_path` on the host.
+#[tauri::command]
+pub async fn ft_upload(
+    sid: u32,
+    dest_path: String,
+    name: String,
+    data_b64: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let c = require_collab(&state, sid)?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let bytes = b64.decode(data_b64.as_bytes()).map_err(|_| "bad file data".to_string())?;
+    let size = bytes.len() as u64;
+    let transfer_id = uuid::Uuid::new_v4().to_string();
+
+    {
+        let mut t = c.transfers.lock().unwrap();
+        let e = t.entry(transfer_id.clone()).or_default();
+        e.kind = "upload".to_string();
+        e.name = name.clone();
+        e.total = size;
+    }
+
+    c.send(ClientMsg::FileSendBegin {
+        transfer_id: transfer_id.clone(),
+        dest_path,
+        name,
+        size,
+    });
+    let mut sent = 0u64;
+    for chunk in bytes.chunks(FT_CHUNK) {
+        c.send(ClientMsg::FileSendChunk {
+            transfer_id: transfer_id.clone(),
+            data: b64.encode(chunk),
+        });
+        sent += chunk.len() as u64;
+        if let Some(e) = c.transfers.lock().unwrap().get_mut(&transfer_id) {
+            e.received = sent;
+        }
+    }
+    c.send(ClientMsg::FileSendEnd { transfer_id: transfer_id.clone() });
+    Ok(transfer_id)
+}
+
+/// Poll a transfer. Completed downloads are flushed to the Downloads folder
+/// here (on first observation of completion) and `saved_path` is filled in.
+#[tauri::command]
+pub async fn ft_status(
+    sid: u32,
+    transfer_id: String,
+    state: State<'_, AppState>,
+) -> Result<TransferStatus, String> {
+    let c = require_collab(&state, sid)?;
+
+    // Decide whether to flush a finished download while holding the lock only
+    // long enough to copy the buffer out.
+    let mut to_write: Option<(String, Vec<u8>)> = None;
+    {
+        let mut t = c.transfers.lock().unwrap();
+        let e = t.get_mut(&transfer_id).ok_or("no such transfer")?;
+        if e.kind == "download" && e.done && e.ok && !e.saved {
+            to_write = Some((e.name.clone(), std::mem::take(&mut e.buf)));
+        }
+    }
+
+    if let Some((name, bytes)) = to_write {
+        let dir = downloads_dir(&state);
+        let safe = Path::new(&name)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "download".to_string());
+        let target = unique_path(&dir, &safe);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut t = c.transfers.lock().unwrap();
+        let e = t.get_mut(&transfer_id).ok_or("no such transfer")?;
+        match std::fs::write(&target, &bytes) {
+            Ok(()) => {
+                e.saved = true;
+                e.saved_path = target.to_string_lossy().to_string();
+            }
+            Err(err) => {
+                e.ok = false;
+                e.error = format!("save failed: {}", err);
+            }
+        }
+    }
+
+    let t = c.transfers.lock().unwrap();
+    let e = t.get(&transfer_id).ok_or("no such transfer")?;
+    Ok(TransferStatus {
+        kind: e.kind.clone(),
+        name: e.name.clone(),
+        total: e.total,
+        received: e.received,
+        done: e.done,
+        ok: e.ok,
+        error: e.error.clone(),
+        host_path: e.host_path.clone(),
+        saved_path: e.saved_path.clone(),
+    })
+}
+
+/// Cancel an in-progress transfer.
+#[tauri::command]
+pub async fn ft_cancel(
+    sid: u32,
+    transfer_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Some(c) = collab_of(&state, sid) {
+        c.send(ClientMsg::FileCancel { transfer_id: transfer_id.clone() });
+        if let Some(e) = c.transfers.lock().unwrap().get_mut(&transfer_id) {
+            e.done = true;
+            e.ok = false;
+            if e.error.is_empty() {
+                e.error = "cancelled".to_string();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where completed downloads are written: the OS Downloads folder, falling
+/// back to the app data dir if that can't be resolved.
+fn downloads_dir(state: &AppState) -> PathBuf {
+    tauri::api::path::download_dir()
+        .or_else(|| state.data_dir.lock().unwrap().clone())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Avoid clobbering: if `dir/name` exists, append " (1)", " (2)", …
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = p.extension().map(|s| s.to_string_lossy().to_string());
+    for i in 1..10_000 {
+        let fname = match &ext {
+            Some(e) => format!("{} ({}).{}", stem, i, e),
+            None => format!("{} ({})", stem, i),
+        };
+        let cand = dir.join(fname);
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    candidate
+}
