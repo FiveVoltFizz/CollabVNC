@@ -2138,6 +2138,8 @@ function applyTransform() {
   wrap.style.transform = `translate(${panX}px, ${panY}px) scale(${t})`;
   const lvl = $('zoomLevel');
   if (lvl) lvl.textContent = Math.round(zoom * 100) + '%';
+  // Lit while the view is fitted to the window; a manual zoom turns it off.
+  $('fitTopBtn').classList.toggle('active', fitView && !layoutScaled);
   // Pan only matters when the view is larger than the stage (transform > 1).
   const overflow = t > 1.0001;
   const panBtn = $('zoomPanBtn');
@@ -2272,6 +2274,14 @@ function resetZoom() {
   applyTransform();
 }
 
+// "Fit to window" (top bar and zoom controls) is the window-fill view: from
+// collaboration view it switches straight to filling the window (no need to
+// toggle collab off), otherwise it re-fits and keeps fitting on resize.
+function fitToWindow() {
+  if (layoutScaled) setLayoutScaled(false);
+  else resetZoom();
+}
+
 // "100%" — native 1:1 server resolution (may overflow the stage → pannable).
 function zoomNative() {
   const wrap = $('canvasWrap');
@@ -2307,12 +2317,8 @@ function wireZoomControls() {
   wireZoomScrollbar('zoomThumbH', 'zoomScrollH', true);
   wireZoomScrollbar('zoomThumbV', 'zoomScrollV', false);
   wireControlCollapse();
-  // "Fit to window" is the window-fill view: clicking it from collaboration
-  // view switches straight to filling the window (no need to toggle collab off).
-  if (resetBtn) resetBtn.addEventListener('click', () => {
-    if (layoutScaled) setLayoutScaled(false);
-    else resetZoom();
-  });
+  if (resetBtn) resetBtn.addEventListener('click', fitToWindow);
+  $('fitTopBtn').addEventListener('click', fitToWindow);
   // Keep the transform correct as the window resizes. In fullscreen, re-fill
   // the display; windowed, just re-clamp the user's current zoom.
   window.addEventListener('resize', () => {

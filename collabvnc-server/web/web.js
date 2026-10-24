@@ -1085,6 +1085,8 @@ function applyScale() {
     canvas.style.width = (canvas.width * zoom) + 'px';
     canvas.style.height = (canvas.height * zoom) + 'px';
   }
+  // Lit while the view is fitted to the window; a manual zoom turns it off.
+  document.getElementById('vbFit').classList.toggle('active', fitMode);
   updateLevel();
 }
 function currentScale() { return canvas.width ? canvas.clientWidth / canvas.width : 1; }
