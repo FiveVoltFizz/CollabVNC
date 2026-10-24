@@ -23,3 +23,8 @@ arboard = "3"
 
 [build-dependencies]
 tauri-build = { version = "1.5", features = [] }
+
+# `cargo tauri build` turns this on so the release app serves the bundled
+# frontend (distDir) instead of loading devPath.
+[features]
+custom-protocol = ["tauri/custom-protocol"]
