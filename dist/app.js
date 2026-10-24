@@ -2332,6 +2332,83 @@ function wireZoomControls() {
   });
 }
 
+// ---------- Toolbar edge: dock the top bar to any side ----------
+// Drag the grip and drop near an edge; the nearest edge lights up while you
+// drag. A click without dragging steps to the next edge clockwise, and the
+// arrow keys dock straight to that side. The choice is remembered.
+const TOOLBAR_EDGES = ['top', 'right', 'bottom', 'left'];
+const EDGE_KEYS = { ArrowUp: 'top', ArrowRight: 'right', ArrowDown: 'bottom', ArrowLeft: 'left' };
+let toolbarEdge = localStorage.getItem('collabvnc.toolbarEdge');
+if (!TOOLBAR_EDGES.includes(toolbarEdge)) toolbarEdge = 'top';
+
+function setToolbarEdge(edge) {
+  toolbarEdge = edge;
+  $('expandView').dataset.edge = edge;
+  localStorage.setItem('collabvnc.toolbarEdge', edge);
+  // The stage just changed shape without a window resize: re-fit a fitted view
+  // (once now, once after layout settles), or re-clamp a manual zoom's pan.
+  if (!expandedConn) return;
+  const refit = () => { if (!expandedConn) return; if (fitView) resetZoom(); else applyTransform(); };
+  refit();
+  requestAnimationFrame(refit);
+}
+// The edge closest to a point, relative to the window's size so a wide window
+// doesn't favour top and bottom.
+function nearestToolbarEdge(x, y) {
+  const w = window.innerWidth || 1, h = window.innerHeight || 1;
+  const d = { top: y / h, right: (w - x) / w, bottom: (h - y) / h, left: x / w };
+  return TOOLBAR_EDGES.reduce((a, b) => (d[b] < d[a] ? b : a));
+}
+function nextToolbarEdge() {
+  return TOOLBAR_EDGES[(TOOLBAR_EDGES.indexOf(toolbarEdge) + 1) % TOOLBAR_EDGES.length];
+}
+function showEdgeHint(edge) {
+  const hint = $('edgeHint');
+  hint.classList.toggle('show', !!edge);
+  for (const el of hint.children) el.classList.toggle('on', el.dataset.edge === edge);
+}
+
+function wireToolbarEdge() {
+  const grip = $('edgeGripBtn');
+  let drag = null, suppressClick = false;
+  grip.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, moved: false };
+    try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+    e.preventDefault();
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) drag.moved = true;
+    if (drag.moved) showEdgeHint(nearestToolbarEdge(e.clientX, e.clientY));
+    e.preventDefault();
+  });
+  const up = (e) => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    try { grip.releasePointerCapture(e.pointerId); } catch (_) {}
+    showEdgeHint(null);
+    suppressClick = true; // the click that follows is this same gesture
+    if (e.type === 'pointercancel') return;
+    setToolbarEdge(moved ? nearestToolbarEdge(e.clientX, e.clientY) : nextToolbarEdge());
+  };
+  grip.addEventListener('pointerup', up);
+  grip.addEventListener('pointercancel', up);
+  // Enter / Space on the focused grip arrive as a click with no pointer.
+  grip.addEventListener('click', () => {
+    if (suppressClick) { suppressClick = false; return; }
+    setToolbarEdge(nextToolbarEdge());
+  });
+  grip.addEventListener('keydown', (e) => {
+    const edge = EDGE_KEYS[e.key];
+    if (!edge) return;
+    setToolbarEdge(edge);
+    e.preventDefault();
+    e.stopPropagation(); // not a key for the remote
+  });
+  setToolbarEdge(toolbarEdge); // the saved edge
+}
+
 // ---------- Collapsible / draggable control cluster ----------
 const ZC_ICON_COLLAPSE = '<svg viewBox="0 0 24 24"><path d="M13 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>';
 const ZC_ICON_EXPAND = '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
@@ -3840,6 +3917,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Zoom & pan controls
   wireZoomControls();
+  wireToolbarEdge();
   $('connDrawerBtn').addEventListener('click', () => setDockOpen(!dockOpen));
   $('layoutScaleBtn').addEventListener('click', () => setLayoutScaled(!layoutScaled));
   applyLayout(); // reflect the persisted choice on the button

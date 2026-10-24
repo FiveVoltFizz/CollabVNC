@@ -73,7 +73,15 @@
   <div class="portal-frame" id="portalFrame" aria-hidden="true">
     <span class="portal-badge"><span class="portal-spinner"></span>Remote portal</span>
   </div>
+  <!-- Drop targets shown while dragging the toolbar's grip to another edge -->
+  <div class="edge-hint" id="edgeHint" aria-hidden="true">
+    <div data-edge="top"></div><div data-edge="right"></div>
+    <div data-edge="bottom"></div><div data-edge="left"></div>
+  </div>
   <div class="expand-top glass">
+    <button class="edge-grip" id="edgeGripBtn" title="Move the toolbar: drag it to any edge, click for the next edge, or use the arrow keys" aria-label="Move the toolbar to another edge">
+      <svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>
+    </button>
     <span class="status-dot" id="expandDot"></span>
     <span class="expand-title" id="expandTitle">session</span>
     <span class="fps-badge" id="fpsBadge">0 fps</span>

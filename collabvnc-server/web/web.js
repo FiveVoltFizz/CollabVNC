@@ -1200,6 +1200,74 @@ vbCollapseBtn.addEventListener('click', () => {
 });
 window.addEventListener('resize', () => { if (barCollapsed) { clampBubble(); applyBubblePos(); } });
 setBarCollapsed(barCollapsed); // apply persisted state + set icon
+
+// ---------- Docking the bar to any edge ----------
+// Drag the grip and drop near an edge; the nearest edge lights up while you
+// drag. A click without dragging steps to the next edge clockwise, and the
+// arrow keys dock straight to that side. The choice is remembered.
+const DOCK_EDGES = ['top', 'right', 'bottom', 'left'];
+const DOCK_KEYS = { ArrowUp: 'top', ArrowRight: 'right', ArrowDown: 'bottom', ArrowLeft: 'left' };
+const vbGrip = document.getElementById('vbGrip');
+const dockHint = document.getElementById('dockHint');
+let barDock = localStorage.getItem('collabvnc.barDock');
+if (!DOCK_EDGES.includes(barDock)) barDock = 'top';
+
+function setBarDock(edge) {
+  barDock = edge;
+  document.body.dataset.dock = edge;
+  localStorage.setItem('collabvnc.barDock', edge);
+  if (dmOpen) drawDeskmap(); // the map keeps clear of a bar along the top
+}
+// The edge closest to a point, relative to the window's size so a wide
+// window doesn't favour top and bottom.
+function nearestEdge(x, y) {
+  const w = window.innerWidth || 1, h = window.innerHeight || 1;
+  const d = { top: y / h, right: (w - x) / w, bottom: (h - y) / h, left: x / w };
+  return DOCK_EDGES.reduce((a, b) => (d[b] < d[a] ? b : a));
+}
+function showDockHint(edge) {
+  dockHint.classList.toggle('show', !!edge);
+  for (const el of dockHint.children) el.classList.toggle('on', el.dataset.edge === edge);
+}
+
+let gripDrag = null, gripSuppressClick = false;
+vbGrip.addEventListener('pointerdown', (e) => {
+  gripDrag = { x: e.clientX, y: e.clientY, moved: false };
+  try { vbGrip.setPointerCapture(e.pointerId); } catch (_) {}
+  e.preventDefault();
+});
+vbGrip.addEventListener('pointermove', (e) => {
+  if (!gripDrag) return;
+  if (!gripDrag.moved && Math.hypot(e.clientX - gripDrag.x, e.clientY - gripDrag.y) > 6) gripDrag.moved = true;
+  if (gripDrag.moved) showDockHint(nearestEdge(e.clientX, e.clientY));
+  e.preventDefault();
+});
+function gripUp(e) {
+  if (!gripDrag) return;
+  const moved = gripDrag.moved;
+  gripDrag = null;
+  try { vbGrip.releasePointerCapture(e.pointerId); } catch (_) {}
+  showDockHint(null);
+  gripSuppressClick = true; // the click that follows is this same gesture
+  if (e.type === 'pointercancel') return;
+  if (moved) setBarDock(nearestEdge(e.clientX, e.clientY));
+  else setBarDock(DOCK_EDGES[(DOCK_EDGES.indexOf(barDock) + 1) % DOCK_EDGES.length]);
+}
+vbGrip.addEventListener('pointerup', gripUp);
+vbGrip.addEventListener('pointercancel', gripUp);
+// Enter / Space on the focused grip arrive as a click with no pointer.
+vbGrip.addEventListener('click', () => {
+  if (gripSuppressClick) { gripSuppressClick = false; return; }
+  setBarDock(DOCK_EDGES[(DOCK_EDGES.indexOf(barDock) + 1) % DOCK_EDGES.length]);
+});
+vbGrip.addEventListener('keydown', (e) => {
+  const edge = DOCK_KEYS[e.key];
+  if (!edge) return;
+  setBarDock(edge);
+  e.preventDefault();
+  e.stopPropagation(); // not a key for the remote
+});
+document.body.dataset.dock = barDock; // the saved edge (setBarDock needs the map, declared below)
 document.getElementById('vbFit').addEventListener('click', () => { fitMode = true; applyScale(); });
 document.getElementById('vbNative').addEventListener('click', () => setZoom(1));
 document.getElementById('vbIn').addEventListener('click', () => setZoom((fitMode ? currentScale() : zoom) + 0.25));
@@ -1479,6 +1547,12 @@ document.getElementById('vbDeskNext').addEventListener('click', () => switchDesk
 const oskEl = document.getElementById('osk');
 let oskOn = false;
 let oskLayer = 'abc';
+// A bar docked to the bottom sits above the keyboard: tell the CSS how much
+// of the window the keyboard covers, from the bottom edge up.
+new ResizeObserver(() => {
+  const covers = oskEl.offsetHeight ? window.innerHeight - oskEl.getBoundingClientRect().top : 0;
+  document.body.style.setProperty('--osk-h', Math.max(0, covers) + 'px');
+}).observe(oskEl);
 
 // Cached key nodes, refreshed by buildOsk. Typing must not re-query the DOM.
 let oskLetterEls = [];
@@ -1670,7 +1744,8 @@ function drawDeskmap() {
   // Keep the card below the view bar, which now draws over this overlay and
   // wraps to two rows on a phone — measure it rather than guessing a constant.
   const vb = vbEl.getBoundingClientRect();
-  const topPad = Math.max(20, (vbEl.classList.contains('collapsed') ? 20 : vb.bottom) + 12);
+  const barOnTop = !vbEl.classList.contains('collapsed') && barDock === 'top';
+  const topPad = Math.max(20, (barOnTop ? vb.bottom : 20) + 12);
   dmEl.style.paddingTop = topPad + 'px';
   const availW = Math.min(window.innerWidth - 80, 900);
   const availH = Math.min(window.innerHeight - topPad - 130, 620);

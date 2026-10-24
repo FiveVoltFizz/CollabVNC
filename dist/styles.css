@@ -590,6 +590,63 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
 .expand-top .win-ctl { height: 26px; padding: 0 10px; font-size: 12px; }
 .expand-top .win-ctl svg { width: 14px; height: 14px; }
 
+/* ---------- Toolbar edge: top (default), bottom, left or right ----------
+   Set on .expand-view as data-edge from the grip at the toolbar's start. */
+.edge-grip {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 20px; height: 26px; padding: 0;
+  border: none; border-radius: 6px; background: transparent;
+  color: var(--text-dim); cursor: grab; touch-action: none;
+}
+.edge-grip:hover { background: var(--glass-light); color: var(--text); }
+.edge-grip:active { cursor: grabbing; }
+.edge-grip svg { width: 14px; height: 14px; fill: currentColor; }
+
+.expand-view[data-edge="bottom"] .expand-top { order: 1; border-bottom: none; border-top: 1px solid var(--border); }
+.expand-view[data-edge="left"] { flex-direction: row; }
+.expand-view[data-edge="right"] { flex-direction: row-reverse; }
+.expand-view[data-edge="left"] .expand-body,
+.expand-view[data-edge="right"] .expand-body { min-width: 0; }
+.expand-view[data-edge="left"] .expand-top,
+.expand-view[data-edge="right"] .expand-top {
+  flex-direction: column; padding: 8px 5px; overflow-y: auto;
+  border-top: none; border-bottom: none;
+}
+.expand-view[data-edge="left"] .expand-top { border-left: none; border-right: 1px solid var(--border); }
+.expand-view[data-edge="right"] .expand-top { border-right: none; border-left: 1px solid var(--border); }
+/* Down a side: icons only (the names stay in the tooltips). */
+.expand-view[data-edge="left"] .expand-top .btn,
+.expand-view[data-edge="right"] .expand-top .btn { font-size: 0; gap: 0; padding: 6px; }
+.expand-view[data-edge="left"] .expand-top .btn svg,
+.expand-view[data-edge="right"] .expand-top .btn svg { width: 15px; height: 15px; }
+.expand-view[data-edge="left"] .expand-title,
+.expand-view[data-edge="right"] .expand-title,
+.expand-view[data-edge="left"] .win-ctl span,
+.expand-view[data-edge="right"] .win-ctl span { display: none; }
+.expand-view[data-edge="left"] .fps-badge,
+.expand-view[data-edge="right"] .fps-badge { min-width: 0; padding: 2px 4px; font-size: 9px; }
+.expand-view[data-edge="left"] .expand-monitor select,
+.expand-view[data-edge="right"] .expand-monitor select { max-width: 56px; }
+.expand-view[data-edge="left"] .expand-top .win-controls,
+.expand-view[data-edge="right"] .expand-top .win-controls {
+  flex-direction: column; margin: 2px 0 0; padding: 6px 0 0;
+  border-left: none; border-top: 1px solid var(--border);
+}
+.expand-view[data-edge="left"] .expand-top .win-ctl,
+.expand-view[data-edge="right"] .expand-top .win-ctl { padding: 0 7px; }
+
+.edge-hint { position: absolute; inset: 0; z-index: 200; pointer-events: none; display: none; }
+.edge-hint.show { display: block; }
+.edge-hint > div {
+  position: absolute; border-radius: 12px; transition: background 0.12s, border-color 0.12s;
+  background: rgba(109, 139, 255, 0.08); border: 2px dashed rgba(109, 139, 255, 0.4);
+}
+.edge-hint > [data-edge="top"]    { left: 70px; right: 70px; top: 8px; height: 46px; }
+.edge-hint > [data-edge="bottom"] { left: 70px; right: 70px; bottom: 8px; height: 46px; }
+.edge-hint > [data-edge="left"]   { top: 70px; bottom: 70px; left: 8px; width: 46px; }
+.edge-hint > [data-edge="right"]  { top: 70px; bottom: 70px; right: 8px; width: 46px; }
+.edge-hint > .on { background: rgba(109, 139, 255, 0.32); border-style: solid; border-color: var(--accent); }
+
 /* No collabvnc-server hub → hide every collaboration control (chat, notes,
    draw, files, collaboration-view toggle, and the docked sidebar). */
 body.collab-off #noteModeBtn,

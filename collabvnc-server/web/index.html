@@ -114,6 +114,36 @@
     cursor: grab; touch-action: none; }
   #viewbar.collapsed:active { cursor: grabbing; }
   #viewbar.collapsed > :not(#vbCollapse) { display: none; }
+  /* The bar docks to any edge (body[data-dock], set from the grip). The rules
+     skip the collapsed bubble, which sits wherever it was dragged. */
+  #vbGrip { cursor: grab; touch-action: none; padding: 4px 5px; }
+  #vbGrip:active { cursor: grabbing; }
+  body[data-dock="bottom"] #viewbar:not(.collapsed) {
+    top: auto; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+  /* Above the on-screen keyboard rather than over it (--osk-h is measured). */
+  body.osk-on[data-dock="bottom"] #viewbar:not(.collapsed) { bottom: calc(var(--osk-h, 0px) + 10px); }
+  body[data-dock="left"] #viewbar:not(.collapsed),
+  body[data-dock="right"] #viewbar:not(.collapsed) {
+    top: 50%; bottom: auto; transform: translateY(-50%);
+    flex-direction: column; max-width: none; max-height: calc(100vh - 16px);
+    padding: 8px 5px; }
+  body[data-dock="left"] #viewbar:not(.collapsed) { left: calc(10px + env(safe-area-inset-left, 0px)); right: auto; }
+  body[data-dock="right"] #viewbar:not(.collapsed) { right: calc(10px + env(safe-area-inset-right, 0px)); left: auto; }
+  /* Down a side: icons only (names stay in the tooltips), and the dividers
+     turn horizontal. */
+  body[data-dock="left"] #viewbar .vb-label, body[data-dock="right"] #viewbar .vb-label,
+  body[data-dock="left"] .vb-mon > span, body[data-dock="right"] .vb-mon > span { display: none; }
+  body[data-dock="left"] .vb-sep, body[data-dock="right"] .vb-sep { width: 18px; height: 1px; margin: 3px 0; }
+  body[data-dock="left"] #vbMon, body[data-dock="right"] #vbMon { max-width: 58px; }
+  #dockHint { position: fixed; inset: 0; z-index: 69; pointer-events: none; display: none; }
+  #dockHint.show { display: block; }
+  #dockHint > div { position: absolute; border-radius: 12px; transition: background 0.12s, border-color 0.12s;
+    background: rgba(109,139,255,0.08); border: 2px dashed rgba(109,139,255,0.4); }
+  #dockHint > [data-edge="top"]    { left: 70px; right: 70px; top: 8px; height: 52px; }
+  #dockHint > [data-edge="bottom"] { left: 70px; right: 70px; bottom: 8px; height: 52px; }
+  #dockHint > [data-edge="left"]   { top: 70px; bottom: 70px; left: 8px; width: 52px; }
+  #dockHint > [data-edge="right"]  { top: 70px; bottom: 70px; right: 8px; width: 52px; }
+  #dockHint > .on { background: rgba(109,139,255,0.32); border-style: solid; border-color: var(--accent); }
   #viewbar.collapsed #vbCollapse { width: 100%; height: 100%; border-radius: 50%;
     display: flex; align-items: center; justify-content: center; padding: 0; }
   /* Modifier keys appear while the on-screen keyboard is up, and whenever one
@@ -217,6 +247,8 @@
     border: 1px solid var(--border-strong); border-radius: 999px;
     padding: 6px 16px; font-size: 13px; transition: opacity 0.4s; z-index: 50; }
   #status.hide { opacity: 0; pointer-events: none; }
+  /* The bar has the bottom edge: show connection status at the top instead. */
+  body[data-dock="bottom"] #status { bottom: auto; top: calc(14px + env(safe-area-inset-top, 0px)); }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
     background: #fbbf24; margin-right: 7px; vertical-align: middle; }
   .dot.on { background: var(--success); box-shadow: 0 0 8px rgba(61,220,151,0.8); }
@@ -375,6 +407,7 @@
     <!-- View controls: scaling + monitor selector -->
     <div id="viewbar">
       <button class="vbtn" id="vbCollapse" title="Collapse the bar"></button>
+      <button class="vbtn" id="vbGrip" title="Move the bar: drag it to any edge, click for the next edge, or use the arrow keys" aria-label="Move the bar to another edge"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" style="vertical-align:-2px"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg></button>
       <button class="vbtn" id="vbFit" title="Fit the remote screen to the window (keeps fitting as the window resizes)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="M7 9l3 3-3 3M17 9l-3 3 3 3"/></svg><span class="vb-label"> Fit to window</span></button>
       <button class="vbtn" id="vbOut" title="Zoom out">−</button>
       <span id="vbLevel">100%</span>
@@ -514,6 +547,11 @@
   </div>
 
   <div id="osk" aria-hidden="true"></div>
+  <!-- Drop targets shown while dragging the bar's grip to another edge -->
+  <div id="dockHint" aria-hidden="true">
+    <div data-edge="top"></div><div data-edge="right"></div>
+    <div data-edge="bottom"></div><div data-edge="left"></div>
+  </div>
 
   <script>window.WS_PORT = __WS_PORT__;</script>
   <script src="web.js"></script>
