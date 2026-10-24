@@ -22,9 +22,13 @@ connection's **Collab port** field to that port + 1.
 
 ## How it works
 
-- **capture.rs** — `scrap` (DXGI on Windows) grabs BGRA frames on a dedicated
-  thread and diffs them into a shared `Surface` 64×64 tile at a time. Only
-  changed tiles get re-stamped with an increasing sequence number.
+- **win/** (Windows) — the GPU pipeline below. Frames reach the shared
+  `Surface` through a GPU readback, only while a VNC or browser-tile client is
+  connected.
+- **capture.rs** — `scrap` grabs BGRA frames on a dedicated thread (the
+  fallback on Windows, the capture path on Linux). Either way, frames are
+  diffed into a shared `Surface` 64×64 tile at a time; only changed tiles get
+  re-stamped with an increasing sequence number.
 - **collabvnc-vnc/vnc_server.rs** — the RFB 3.8 server. Each client tracks the
   last sequence it acknowledged, so every incremental update carries only the
   region that changed (correct for any number of simultaneous viewers).
@@ -40,143 +44,73 @@ connection's **Collab port** field to that port + 1.
 - **vnc_protocol.rs** (client) — decodes fill / JPEG (`jpeg-decoder`) / zlib.
 - **input.rs** — pointer/key events are injected via `enigo` on its own thread.
 
-## Video pipeline (H.264 + WebCodecs) — experimental, feature-gated
+## Video pipeline (H.264 + WebCodecs)
 
-For ULTRA-low-latency full-motion, the host can stream the focused session as
-H.264 and the webview decodes it with WebCodecs (`VideoDecoder`, hardware-
-accelerated in WebView2) instead of the frame:// path. This is **opt-in at build
-time** and additive — without it everything works exactly as before.
+The host streams the desktop as H.264, and the desktop client decodes it with
+WebCodecs (`VideoDecoder`, hardware-accelerated) in place of the frame://
+path. Input and collab still travel over RFB; video is display-only. If
+WebCodecs, the WebSocket or the codec is unavailable the client silently stays
+on frame://.
 
-Build & run:
+The stream is on a **WebSocket** on the video port (default 5902 = VNC port +
+2): a config text frame with the codec string read from the stream's own SPS,
+then `[1-byte keyframe flag][Annex-B access unit]` binary frames. Flags:
+`--video-listen`, `--video-kbps` (default: from the size and frame rate,
+2–50 Mbit/s), `--no-video`.
+
+### Windows: GPU capture → hardware encode, built in
+
+On by default, no build features needed. Nothing in the video path touches a
+pixel on the CPU:
+
+| Stage | What runs | Where |
+|---|---|---|
+| Capture | DXGI Desktop Duplication: each display's image as a D3D11 texture | GPU |
+| Rotate + compose | a pixel shader turns each display upright and places it in one frame at its desktop position | GPU |
+| BGRA → NV12 | D3D11 video processor, BT.709 limited range | GPU video engine |
+| H.264 encode | Media Foundation: the GPU vendor's encoder (NVENC, AMD VCN, Intel Quick Sync) for the adapter that drives the displays; Microsoft's software encoder if none takes the stream | media engine |
+| VNC and browser tiles | a staging-texture copy read back on its own thread, then the existing tile diff and JPEG/zlib | CPU, only while a VNC or browser-tile client is connected |
+
+Media Foundation is the one API that reaches every vendor's hardware encoder,
+so there's one implementation instead of three SDKs. Encoding is low-latency
+(no B-frames, low-delay rate control where the encoder offers it), runs only
+while a viewer is connected, and re-sends a keyframe when one joins a still
+screen. The log names the encoder, e.g. `H.264 encoder: AMDh264Encoder
+(hardware, reads GPU textures directly)`.
+
+Check it:
 
 ```powershell
-# Needs nasm + a C toolchain (OpenH264 `source` build).
-cargo run --release --features video --bin collabvnc-server
-# flags: --video-listen 0.0.0.0:5902  --video-fps 30  --no-video
+cargo run --release --bin collabvnc-server -- --hw-selftest
 ```
 
-How it flows: a dedicated thread reads the shared `Surface`, converts RGBA→I420,
-H.264-encodes (OpenH264; periodic + on-connect keyframes) and broadcasts Annex-B
-access units over a **WebSocket** on the video port (default 5902 = VNC port + 2).
-The webview opens `ws://<host>:5902` for the expanded session, configures a
-`VideoDecoder` (`avc1.42E033`), and renders decoded frames to the canvas. If
-WebCodecs/WS/codec is unavailable it silently falls back to frame://. Input and
-collab still travel over RFB — video is display-only, focused-session-only.
+This runs the real pipeline for four seconds, writes `collabvnc-selftest.h264`
+(play it with `ffplay` or VLC) and prints PASS with exit status 0 when a
+hardware encoder is producing the stream.
 
-**Status: written but NOT build-verified here (no Rust/OpenH264 toolchain).**
-Likely first-build friction points to check on Windows:
-- OpenH264 `source` build (`nasm`, C toolchain on PATH).
-- `EncoderConfig`/keyframe tuning — currently using `Encoder::new()` defaults +
-  `force_intra_frame()`; bitrate/level may need tuning for your resolution.
-- The codec string (`avc1.42E033` = Constrained Baseline L5.1) vs what OpenH264
-  actually emits; the webview verifies via `isConfigSupported` and falls back.
-- BT.601 studio-range color in the RGBA→I420 conversion (watch for washed-out or
-  shifted colors; switch coefficients/range if needed).
+Fallbacks:
+- **GPU capture can't start** (displays on different GPUs, a Remote Desktop
+  session, no D3D11 video support): the server logs why and captures with
+  `scrap` on the CPU, as before. Force that with `--cpu-capture`. That path has
+  no hardware encoder, so its video needs `--features video` (OpenH264, built
+  from source: needs nasm and a C toolchain); without it clients use tiles.
+- **A hardware encoder that misbehaves**: set `COLLABVNC_SOFTWARE_ENCODER=1` to
+  use Microsoft's software encoder instead. It also skips the hardware path
+  for testing.
 
-## Clipboard sharing (copy/paste between client and server)
+Measured on an RX 6900 XT, entire desktop 4000×2560 (a 2560×1440 display and a
+portrait 1440×2560 one): idle 1% of one core; streaming video at up to 60 fps
+3–4%; with a browser tile viewer connected as well, about 57%, nearly all of it
+the readback and tile diff.
 
-Uses RFB's built-in cut-text messages plus `arboard` on both ends:
+### macOS
 
-- **Desktop client ↔ server** — native OS clipboard both sides. The Tauri
-  backend polls the local clipboard → `ClientCutText`; the server's `EnigoInput`
-  sets the host clipboard. The host polls its clipboard → `ServerCutText`; the
-  backend sets the local clipboard. All in Rust, no webview involvement.
-- **Browser client ↔ server** — server side via `arboard`; the page sends a
-  `{"t":"clip"}` message on `paste` (reliable, no prompt) and writes incoming
-  clipboard via `navigator.clipboard.writeText` (best-effort; browser
-  permissions can block remote→local).
+ScreenCaptureKit → Metal → VideoToolbox, all hardware; see MACOS.md.
 
-Echo loops are avoided because setting the clipboard updates each side's
-"last seen" value, so the poller doesn't re-broadcast it.
+### Elsewhere
 
-Known rough edges: local→remote *paste* relies on the synced clipboard arriving
-before the forwarded Ctrl+V keystroke (a classic VNC race — usually fine, can
-occasionally need a second paste). With multiple desktop sessions, the local
-clipboard syncs to all connected hosts. Unverified here (no toolchain).
-
-## Browser web client (no install)
-
-`collabvnc-server` serves a browser client directly — anyone can connect by
-opening the host's web port, no desktop app needed (the project's "via web
-browser" goal).
-
-```
-http://<host>:8080            # the web client page
-ws://<host>:8081              # pixel/input stream (auto-dialed by the page)
-# flags: --web-port 8080  --web-ws-port 8081  --no-web
-```
-
-A browser can't speak raw TCP RFB, so the server exposes pixels + input over
-WebSocket instead:
-- **HTTP** (`web.rs`): a tiny static server ships `web/index.html` + `web/web.js`
-  (embedded via `include_str!`), injecting the WS port.
-- **WebSocket**: server→browser **binary** = the same kind-based tile batch
-  (`encode_web_update`: fill/JPEG/zlib/rgb24/desktop) the desktop client's
-  browser-decode path already uses; browser→server **text JSON** = pointer/key
-  input → `InputSink`. Push model (server sends on change), snapshot-then-encode
-  so the capture lock isn't held during encoding.
-- **web.js**: decodes tiles with `createImageBitmap`/`DecompressionStream`,
-  composites to a canvas, and forwards mouse/keyboard.
-
-Scope note: this first version is a **single-session viewer + input** (the host's
-own screen). **Chat + sticky notes over the same WebSocket are the next step**
-(the collab Hub already exists; it needs a WS bridge + web UI). Unverified here
-(no toolchain) — build with plain `cargo build`.
-
-## Desktop map (hold Ctrl+Alt+Shift)
-
-Both viewers — the browser client and the desktop (Tauri) client — overlay a map
-of the host's **whole desktop** while Ctrl+Alt+Shift is held, with the part you're
-currently looking at outlined inside it. It exists for the cases where a zoomed
-view gives you no idea where you are: wide multi-monitor desktops, a portrait
-display next to a landscape one, monitors staggered vertically so the desktop is
-L-shaped. The Map button (web viewbar / desktop zoom controls) pins it open for
-touch devices. Tapping a display on the map travels to it — zooming so that
-display fills the viewer and centring it — and dragging pans once you're zoomed
-in. Tapping the empty space around the displays returns to the whole desktop.
-(A tap is the gesture that matters: the default view already fits the entire
-desktop on screen, so there is nothing for a drag to pan until you've gone
-somewhere.) Scrolling the wheel over the map — or pinching it on a touchscreen
-— resizes the viewable area in place, anchored on the point under the cursor,
-so you never have to close the map, reach for the zoom controls and reopen it.
-Scrolling all the way out snaps back to the whole desktop.
-
-The host reports the geometry the map needs:
-- `ServerMsg::Monitors` gains `layout` (every display's rectangle on the virtual
-  desktop) and `captured` (the rectangle the framebuffer covers). Both are
-  `#[serde(default)]`, so old and new peers still interoperate.
-- The web client gets the same fields on its `hello` message, plus a `mons` push
-  whenever the capture target moves or resizes (i.e. on a display switch).
-- Geometry comes from `capture::layout()` (`EnumDisplayDevicesW` +
-  `EnumDisplaySettingsExW`). It's Windows-only today; elsewhere it's empty and
-  the clients fall back to treating the framebuffer as the whole desktop, which
-  still shows where a zoomed view sits.
-
-`MonitorPos` carries the captured rectangle (origin + size). Input injection
-already used the origin to land clicks on the right monitor; the size is added
-for the map, published by the capture thread as the surface is resized.
-
-## Browser-side decode (frame:// path)
-
-To cut client-decode cost, the Tauri backend can **forward compressed tiles**
-to the webview instead of decoding JPEG/zlib to raw RGBA itself. The webview
-decodes with `createImageBitmap` (JPEG, off-thread/GPU) and `DecompressionStream`
-(zlib), and composites onto the session canvas — removing the Rust JPEG decode
-and the ~14 MB/frame raw hop.
-
-This is **automatic** when connecting to a CollabVNC server and the webview
-supports `createImageBitmap` + `DecompressionStream` (it does in WebView2).
-`connect_vnc` reports `browser_decode: true`; the webview then polls
-`frame://…/tiles` (a binary tile batch) instead of the raw framebuffer. General
-TightVNC servers keep the in-Rust decoder (the JS decoder only understands our
-server's Tight subset: fill / JPEG / independent-zlib copy). No build flag.
-
-Caveat: in passthrough mode the Rust framebuffer isn't maintained, so there's no
-mid-session fallback to the raw path — a tile-format bug would show as a broken
-image (disable by returning `browser_decode:false` / not requesting it). Unverified
-here (no toolchain).
-
-## Encoding trade-offs
+Linux needs `--features video`: a thread reads the shared `Surface`, converts
+RGBA→I420 and encodes with OpenH264 in software.
 
 - JPEG (default) is fast and compact but slightly blurs sharp text. Raise
   `--quality` (e.g. 90) for crisper text, or use `--lossless` for pixel-perfect
@@ -201,9 +135,17 @@ here (no toolchain).
   entire-desktop capture composites every display at 0,0 (they overlap) and the
   desktop map degrades to "the framebuffer is the whole desktop".
 - macOS has its own capture and video pipeline (`src/macos/`): ScreenCaptureKit
-  → Metal → VideoToolbox, all hardware. See MACOS.md.
+  → Metal → VideoToolbox, all hardware. See MACOS.md. Windows has its own too
+  (`src/win/`), described above.
+- The mouse cursor isn't part of the captured image on Windows (Desktop
+  Duplication delivers it separately, as `scrap` did).
+- The desktop client keeps its VNC connection streaming tiles while it shows
+  video, so with a desktop client connected the readback and tile diff run
+  too. Pausing tile updates during video is client-side work still to do.
+- Microsoft's software encoder writes no colour description into the stream,
+  so a decoder has to assume one; the frames are BT.709.
 - Uppercase/symbol keys rely on the client sending the shifted keysym; complex
   layouts may need refinement in `map_keysym`.
 - Cursor shape isn't sent (the client ignores the Cursor pseudo-encoding).
-- Full-screen video is encode-bound; JPEG keeps it usable but a SIMD JPEG
-  (mozjpeg/turbojpeg) or hardware encode would be the next step if needed.
+- Full-screen tiles are encode-bound; JPEG keeps them usable, and on Windows
+  and macOS the H.264 stream is the fast path.

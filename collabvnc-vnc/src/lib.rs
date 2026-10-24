@@ -9,7 +9,7 @@ pub mod vnc_protocol;
 pub use vnc_client::VncClient;
 pub use vnc_server::{
     encode_web_update, serve as serve_vnc, snapshot_update, InputSink, NullInput, ServeOpts,
-    Surface, UpdateSnapshot, VncServer, VncServerConfig,
+    Surface, SurfaceViewer, UpdateSnapshot, VncServer, VncServerConfig,
 };
 pub use vnc_protocol::{
     InputEvent, Rect, SharedFramebuffer, TileMsg, TileQueue, VncClientConfig, VncProtocol,

@@ -174,6 +174,28 @@ pub struct Surface {
     tile_seq: Vec<u64>,
     seq: u64,
     size_gen: u64,
+    /// Clients currently reading this surface (see [`SurfaceViewer`]).
+    viewers: usize,
+}
+
+/// Counts a client as reading the surface for as long as it's held, so a
+/// capture path that has to copy pixels to the CPU for the surface can skip
+/// that work while nobody reads them.
+pub struct SurfaceViewer(Arc<Mutex<Surface>>);
+
+impl SurfaceViewer {
+    pub fn new(surface: &Arc<Mutex<Surface>>) -> Self {
+        surface.lock().unwrap().viewers += 1;
+        Self(surface.clone())
+    }
+}
+
+impl Drop for SurfaceViewer {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.0.lock() {
+            s.viewers = s.viewers.saturating_sub(1);
+        }
+    }
 }
 
 impl Surface {
@@ -189,7 +211,13 @@ impl Surface {
             tile_seq: vec![1u64; cols.max(1) * rows.max(1)],
             seq: 1,
             size_gen: 1,
+            viewers: 0,
         }
+    }
+
+    /// How many clients are reading the surface right now.
+    pub fn viewers(&self) -> usize {
+        self.viewers
     }
 
     pub fn dims(&self) -> (u16, u16) {
@@ -369,6 +397,7 @@ async fn handle_client(
     opts: ServeOpts,
 ) -> Result<()> {
     stream.set_nodelay(true).ok();
+    let _viewer = SurfaceViewer::new(&surface);
     let (read_half, mut wh) = stream.into_split();
     let mut reader = BufReader::with_capacity(64 * 1024, read_half);
 

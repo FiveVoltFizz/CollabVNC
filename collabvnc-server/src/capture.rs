@@ -278,7 +278,7 @@ pub fn spawn_capture(
             }
 
             if needs_rebuild {
-                mode = None; // release before reopening
+                drop(mode.take()); // release before reopening
                 std::thread::sleep(Duration::from_millis(200));
                 // If entire-desktop capture keeps erroring before delivering any
                 // frame, the multi-output duplication isn't working on this

@@ -30,6 +30,14 @@ use tracing::{info, warn};
 /// which is what OpenH264 produces and covers up to ~4K.
 const DEFAULT_CODEC: &str = "avc1.42E033";
 
+/// Default bitrate when none is given: about 0.1 bit per pixel per frame,
+/// within 2–50 Mbit/s. Screen content is mostly static and compresses well;
+/// this is generous for a LAN and leaves headroom for scrolling and video.
+pub fn auto_kbps(width: u32, height: u32, fps: u32) -> u32 {
+    let bps = width as f64 * height as f64 * fps.max(1) as f64 * 0.1;
+    (bps / 1000.0).clamp(2_000.0, 50_000.0) as u32
+}
+
 /// One encoded access unit, broadcast to every connected viewer.
 #[derive(Clone)]
 pub struct VideoChunk {
@@ -62,7 +70,7 @@ impl VideoSink {
 
     /// A sink with no WebSocket server behind it — the caller reads the output
     /// itself. Counts as permanently watched, so the encoder always runs.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
     pub fn local() -> (Self, broadcast::Receiver<VideoChunk>) {
         let sink = Self::new();
         sink.viewers.store(1, Ordering::Relaxed);
@@ -185,4 +193,17 @@ async fn serve_viewer(stream: tokio::net::TcpStream, sink: VideoSink) -> Result<
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn auto_bitrate_scales_and_clamps() {
+        // MacBook-class display at 60 fps: well inside the range.
+        let k = super::auto_kbps(1728, 1116, 60);
+        assert!((10_000..=13_000).contains(&k), "{k}");
+        // Tiny frames floor at 2 Mbit/s; huge ones cap at 50.
+        assert_eq!(super::auto_kbps(64, 64, 30), 2_000);
+        assert_eq!(super::auto_kbps(8000, 8000, 60), 50_000);
+    }
 }

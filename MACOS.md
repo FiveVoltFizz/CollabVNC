@@ -130,17 +130,11 @@ On a Mac, drawing and decoding run through Apple's GPU and media frameworks:
   drawer (⌃⇧D) logs which one is active: `H.264 video stream active (…,
   hardware decode)`.
 
-**Where the H.264 stream comes from depends on the host.** A Mac host always
-has it, encoded in hardware (below). A Windows host only has it when built with
-the `video` feature, which encodes in software with OpenH264:
-
-```bash
-cargo run --bin collabvnc-server --release --features video
-```
-
-Without a stream, clients fall back to JPEG tiles, which decode through ImageIO
-and composite on the GPU but are more CPU-heavy than H.264. The Windows `video`
-feature builds OpenH264 from source, so it needs a C++ compiler.
+**Both hosts stream H.264 encoded in hardware.** A Mac host uses VideoToolbox
+(below); a Windows host uses the GPU's own encoder through Media Foundation
+(see SERVER.md). Neither needs build features. Without a stream — a Windows
+host that had to fall back to CPU capture, say — clients use JPEG tiles, which
+decode through ImageIO and composite on the GPU but are more CPU-heavy.
 
 ### A Mac host: the video path never touches a pixel on the CPU
 
@@ -239,7 +233,7 @@ Alt+Del is Windows-only on the host side, and a Mac has no equivalent sequence.
 | Clipboard sync | ✓ | ✓ | ✓ |
 | Fullscreen | ✓ | ✓ | ✓ |
 | H.264 hardware decode | ✓ | ✓ (VideoToolbox) | — (tiles only) |
-| Hosting: H.264 hardware encode | — (software, `--features video`) | ✓ (VideoToolbox) | n/a |
+| Hosting: H.264 hardware encode | ✓ (Media Foundation) | ✓ (VideoToolbox) | n/a |
 | Touchscreen gestures on the remote view (two-finger pan and pinch, trackpad mode) | — | n/a | ✓ |
 
 The last row is the one real gap between the desktop clients and the browser

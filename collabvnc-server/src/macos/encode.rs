@@ -40,7 +40,7 @@ use objc2_video_toolbox::{
 use tracing::{info, warn};
 
 use crate::h264::{avcc_to_annexb, codec_string, START_CODE};
-use crate::video::{VideoChunk, VideoSink};
+use crate::video::{auto_kbps, VideoChunk, VideoSink};
 
 /// What the encoder turned out to be — for the log and the self-test.
 #[derive(Clone, Debug)]
@@ -58,14 +58,6 @@ static LAST_INFO: Mutex<Option<EncoderInfo>> = Mutex::new(None);
 
 pub fn last_info() -> Option<EncoderInfo> {
     LAST_INFO.lock().ok().and_then(|g| g.clone())
-}
-
-/// Default bitrate when none is given: about 0.1 bit per pixel per frame,
-/// within 2–50 Mbit/s. Screen content is mostly static and compresses well;
-/// this is generous for a LAN and leaves headroom for scrolling and video.
-fn auto_kbps(width: u32, height: u32, fps: u32) -> u32 {
-    let bps = width as f64 * height as f64 * fps.max(1) as f64 * 0.1;
-    (bps / 1000.0).clamp(2_000.0, 50_000.0) as u32
 }
 
 /// What the output callback needs. Owned by the encoder, borrowed by
@@ -374,17 +366,4 @@ unsafe fn to_annexb(sample: &CMSampleBuffer) -> Option<VideoChunk> {
     avcc_to_annexb(&avcc, prefix.max(0) as usize, &mut out);
 
     (!out.is_empty()).then(|| VideoChunk { keyframe, codec, data: Arc::new(out) })
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn auto_bitrate_scales_and_clamps() {
-        // MacBook-class display at 60 fps: well inside the range.
-        let k = super::auto_kbps(1728, 1116, 60);
-        assert!((10_000..=13_000).contains(&k), "{k}");
-        // Tiny frames floor at 2 Mbit/s; huge ones cap at 50.
-        assert_eq!(super::auto_kbps(64, 64, 30), 2_000);
-        assert_eq!(super::auto_kbps(8000, 8000, 60), 50_000);
-    }
 }

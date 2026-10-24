@@ -219,6 +219,7 @@ async fn handle_ws(
         return collab_bridge(ws, &collab_connect).await;
     }
 
+    let _viewer = collabvnc_vnc::SurfaceViewer::new(&surface);
     let (mut tx, mut rx) = ws.split();
 
     // Hello: dimensions so the client can size its canvas, plus the host's

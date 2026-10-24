@@ -23,6 +23,13 @@ A modern, sleek web-based remote desktop application with real-time collaboratio
 - **Zoom Controls**: In-app zoom functionality
 - **Multi-layer Rendering**: Separate layers for VNC and annotations
 
+### 🎞️ Hardware Video Hosting
+- **Windows**: GPU capture → shader compositing → the GPU's own H.264 encoder (NVENC, AMD, Intel) through Media Foundation
+- **macOS**: ScreenCaptureKit → Metal → VideoToolbox
+- **Zero-copy**: Frames stay on the GPU from capture to encode
+- **Idles for Free**: Encoding runs only while someone watches; the CPU copy for tiles only while a tile viewer is connected
+- **Self-test**: `collabvnc-server --hw-selftest` proves it on your hardware (see SERVER.md)
+
 ### 🗺️ Desktop Map (hold Ctrl+Alt+Shift)
 - **Whole-desktop Overlay**: See the host's full monitor arrangement at a glance
 - **You Are Here**: Your current view outlined inside it, live

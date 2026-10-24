@@ -21,22 +21,27 @@
 //!                    [--upstream <addr>] [--data-dir ./collabvnc-data]
 
 // Screen capture: `scrap` everywhere except macOS, which has its own all-
-// hardware pipeline exposing the same API under the same name.
+// hardware pipeline exposing the same API under the same name. Windows has a
+// GPU pipeline too (`win`), with `scrap` as its fallback.
 #[cfg(not(target_os = "macos"))]
 mod capture;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as capture;
+#[cfg(windows)]
+mod win;
 mod clipboard;
-// H.264 framing helpers: used by the macOS encoder, tested everywhere.
-#[cfg(any(target_os = "macos", test))]
+// H.264 framing helpers: used by the macOS and Windows encoders, tested
+// everywhere.
+#[cfg(any(target_os = "macos", windows, test))]
 mod h264;
 mod input;
 mod web;
-// The video WebSocket server, which any encoder feeds. It's only reachable on
-// macOS (hardware, always built) or with the `video` feature (OpenH264).
-#[cfg_attr(not(any(feature = "video", target_os = "macos")), allow(dead_code))]
+// The video WebSocket server, which any encoder feeds. It's reachable on
+// macOS and Windows (hardware, always built) or with the `video` feature
+// (OpenH264).
+#[cfg_attr(not(any(feature = "video", target_os = "macos", windows)), allow(dead_code))]
 mod video;
 #[cfg(all(feature = "video", not(target_os = "macos")))]
 mod video_sw;
@@ -685,8 +690,11 @@ struct Args {
     no_web: bool,
     /// Disable file transfer (clients can otherwise read/write host paths).
     no_file_transfer: bool,
-    /// Run the hardware video pipeline self-test and exit (macOS).
+    /// Run the hardware video pipeline self-test and exit (macOS, Windows).
     hw_selftest: bool,
+    /// Windows: capture with `scrap` on the CPU instead of the GPU pipeline.
+    #[allow(dead_code)]
+    cpu_capture: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -712,6 +720,7 @@ fn parse_args() -> Result<Args> {
         no_web: false,
         no_file_transfer: false,
         hw_selftest: false,
+        cpu_capture: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -776,6 +785,7 @@ fn parse_args() -> Result<Args> {
             "--no-web" => args.no_web = true,
             "--no-file-transfer" => args.no_file_transfer = true,
             "--hw-selftest" => args.hw_selftest = true,
+            "--cpu-capture" => args.cpu_capture = true,
             "--quality" => {
                 args.quality = it
                     .next()
@@ -802,7 +812,7 @@ fn parse_args() -> Result<Args> {
                      \x20 --lossless          disable JPEG; fully lossless (sharp text, slower)\n\
                      \x20 --raw               use Raw encoding instead of Tight (debug)\n\
                      \x20 --video-listen <a>  H.264 video stream address (default 0.0.0.0:5902; always on\n\
-                     \x20                     macOS, elsewhere build with --features video)\n\
+                     \x20                     macOS and Windows, elsewhere build with --features video)\n\
                      \x20 --video-fps <n>     video encode frame-rate cap (default 30; macOS uses --fps)\n\
                      \x20 --video-kbps <n>    video bitrate in kbit/s (default 0 = auto from size and rate)\n\
                      \x20 --no-video          disable the H.264 video stream\n\
@@ -810,8 +820,9 @@ fn parse_args() -> Result<Args> {
                      \x20 --web-ws-port <n>   web client WebSocket port    (default 8081)\n\
                      \x20 --no-web            disable the browser web client\n\
                      \x20 --no-file-transfer  disable file transfer (clients can otherwise read/write host paths)\n\
-                     \x20 --hw-selftest       macOS: run the hardware capture + encode pipeline for a few\n\
-                     \x20                     seconds, report what ran, and exit (0 = hardware works)\n\
+                     \x20 --hw-selftest       run the hardware capture + encode pipeline for a few seconds,\n\
+                     \x20                     report what ran, and exit (0 = hardware works; macOS, Windows)\n\
+                     \x20 --cpu-capture       Windows: capture on the CPU (scrap) instead of the GPU pipeline\n\
                      \x20 --upstream <addr>   proxy this VNC server instead of capturing"
                 );
                 std::process::exit(0);
@@ -843,13 +854,21 @@ fn set_dpi_aware() {
 fn set_dpi_aware() {}
 
 /// Bind the H.264 video WebSocket, if this build has an encoder to feed it.
-#[cfg(any(feature = "video", target_os = "macos"))]
+#[cfg(any(feature = "video", target_os = "macos", windows))]
 async fn start_video(args: &Args) -> Option<video::VideoSink> {
     if args.no_video {
         return None;
     }
+    // CPU capture on Windows has no hardware encoder behind it: only
+    // OpenH264, if this build has it.
+    if cfg!(all(windows, not(feature = "video"))) && args.cpu_capture {
+        info!("H.264 video stream: off (--cpu-capture; build with --features video for OpenH264)");
+        return None;
+    }
     let encoder = if cfg!(target_os = "macos") {
         "VideoToolbox hardware encoder"
+    } else if cfg!(windows) && !args.cpu_capture {
+        "Media Foundation: the GPU's hardware encoder where it has one"
     } else {
         "OpenH264 software encoder"
     };
@@ -865,8 +884,8 @@ async fn start_video(args: &Args) -> Option<video::VideoSink> {
     }
 }
 
-/// No encoder in this build (not macOS, `video` feature off).
-#[cfg(not(any(feature = "video", target_os = "macos")))]
+/// No encoder in this build (not macOS or Windows, `video` feature off).
+#[cfg(not(any(feature = "video", target_os = "macos", windows)))]
 async fn start_video(_args: &Args) -> Option<video::VideoSink> {
     None
 }
@@ -886,9 +905,11 @@ async fn main() -> Result<()> {
     if args.hw_selftest {
         #[cfg(target_os = "macos")]
         std::process::exit(macos::selftest::run(args.monitor, args.fps, args.video_kbps).await);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        std::process::exit(win::selftest::run(args.monitor, args.fps, args.video_kbps, !args.rotate_ccw).await);
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
-            eprintln!("--hw-selftest exercises the macOS hardware pipeline; it isn't available here.");
+            eprintln!("--hw-selftest exercises the macOS and Windows hardware pipelines; it isn't available here.");
             std::process::exit(2);
         }
     }
@@ -962,19 +983,51 @@ async fn main() -> Result<()> {
         // desktop layout); reuse them here.
         let mon_pos = mon_pos.expect("capture mode always has a MonitorPos");
 
-        // Start the video server before capture: on macOS the capture thread
-        // feeds the hardware encoder directly, so it needs the sink up front.
+        // Start the video server before capture: on macOS and Windows the
+        // capture thread feeds the hardware encoder directly, so it needs the
+        // sink up front.
         let video_sink = start_video(&args).await;
 
+        // Windows: the GPU pipeline, falling back to `scrap` on the CPU when
+        // it can't start. `gpu_video` says whether it's feeding the video.
+        #[cfg(windows)]
+        let gpu_video = !args.cpu_capture && {
+            let started = win::spawn_capture(
+                surface.clone(),
+                frame_tx.clone(),
+                args.fps,
+                monitor.clone(),
+                !args.rotate_ccw,
+                mon_pos.clone(),
+                video_sink.clone(),
+                args.video_kbps,
+            );
+            if let Err(e) = &started {
+                warn!(
+                    "GPU capture unavailable ({e:#}); capturing on the CPU instead{}",
+                    if cfg!(feature = "video") {
+                        ", with OpenH264 for video"
+                    } else {
+                        ", without H.264 video (clients use tiles)"
+                    }
+                );
+            }
+            started.is_ok()
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let gpu_video = false;
+
         #[cfg(not(target_os = "macos"))]
-        capture::spawn_capture(
-            surface.clone(),
-            frame_tx,
-            args.fps,
-            monitor.clone(),
-            !args.rotate_ccw,
-            mon_pos.clone(),
-        );
+        if !gpu_video {
+            capture::spawn_capture(
+                surface.clone(),
+                frame_tx,
+                args.fps,
+                monitor.clone(),
+                !args.rotate_ccw,
+                mon_pos.clone(),
+            );
+        }
         #[cfg(target_os = "macos")]
         capture::spawn_capture(
             surface.clone(),
@@ -1022,11 +1075,11 @@ async fn main() -> Result<()> {
         // Software H.264 (OpenH264) reads the Surface. macOS doesn't need this:
         // its capture thread already feeds the hardware encoder.
         #[cfg(all(feature = "video", not(target_os = "macos")))]
-        if let Some(sink) = video_sink.clone() {
+        if let Some(sink) = video_sink.clone().filter(|_| !gpu_video) {
             video_sw::spawn(surface.clone(), sink, args.video_fps);
         }
         #[cfg(not(any(feature = "video", target_os = "macos")))]
-        let _ = video_sink;
+        let _ = (video_sink, gpu_video);
 
         let opts = ServeOpts {
             raw: args.raw,

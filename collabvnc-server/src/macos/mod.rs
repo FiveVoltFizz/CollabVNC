@@ -41,7 +41,9 @@ pub fn accessibility_trusted() -> bool {
 pub fn warn_if_input_blocked() {
     if !accessibility_trusted() {
         tracing::warn!(
-            "Accessibility is not granted to this app, so remote mouse and keyboard input will              be silently ignored by macOS. Allow it in System Settings → Privacy & Security →              Accessibility, then restart the server."
+            "Accessibility is not granted to this app, so remote mouse and keyboard input will \
+             be silently ignored by macOS. Allow it in System Settings → Privacy & Security → \
+             Accessibility, then restart the server."
         );
     }
 }
