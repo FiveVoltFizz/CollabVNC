@@ -183,6 +183,10 @@
   #vbLevel { min-width: 42px; text-align: center; color: var(--dim); font-variant-numeric: tabular-nums; }
   .vb-sep { width: 1px; height: 18px; background: var(--border-strong); margin: 0 3px; }
   .vb-sep.hidden { display: none; }
+  /* Desktop switcher: ‹ Desktop › reads as one control, so no gaps inside. */
+  .vb-desk { display: inline-flex; align-items: center; }
+  .vb-desk.hidden { display: none; }
+  .vb-desk-label { color: var(--dim); font-size: 12px; padding: 0 1px; user-select: none; }
   .vb-mon { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .vb-mon.hidden { display: none; }
   #vbMon { background: #1a1c30; color: var(--text); border: 1px solid var(--border);
@@ -382,6 +386,12 @@
       <button class="vbtn" id="vbMouse" title="Touch mode"></button>
       <button class="vbtn" id="vbKbd" title="On-screen keyboard (type on touch devices)">⌨</button>
       <button class="vbtn" id="vbCad" title="Send Ctrl+Alt+Del to the host"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M12 3l7 3v5c0 4.4-3 8.3-7 9-4-.7-7-4.6-7-9V6z"/><path d="M9.5 11.5l1.8 1.8 3.2-3.6"/></svg><span class="vb-label"> Ctrl+Alt+Del</span></button>
+      <!-- Mac hosts only: step between the host's desktops (Spaces) -->
+      <span class="vb-desk hidden" id="vbDesk">
+        <button class="vbtn" id="vbDeskPrev" title="Previous desktop on the Mac (sends ⌃←) — or swipe right with three fingers" aria-label="Previous desktop"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <span class="vb-desk-label vb-label">Desktop</span>
+        <button class="vbtn" id="vbDeskNext" title="Next desktop on the Mac (sends ⌃→) — or swipe left with three fingers" aria-label="Next desktop"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M9 5l7 7-7 7"/></svg></button>
+      </span>
       <button class="vbtn mod-btn" id="vbCtrl" data-mod="65507" title="Ctrl — tap for the next key, tap again or hold to keep it held">Ctrl</button>
       <button class="vbtn mod-btn" id="vbAlt" data-mod="65513" title="Alt — tap for the next key, tap again or hold to keep it held">Alt</button>
       <button class="vbtn mod-btn" id="vbShift" data-mod="65505" title="Shift — tap for the next key, tap again or hold to keep it held">Shift</button>

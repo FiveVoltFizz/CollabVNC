@@ -173,6 +173,18 @@
           <!-- scaled screen + docked collab panel (chat lines) -->
           <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="12.5" height="14" rx="1.5"/><rect x="17" y="5" width="4.5" height="14" rx="1.2"/><path d="M18.4 9h1.7M18.4 12h1.7M18.4 15h1.7"/></svg>
         </button>
+        <!-- Mac hosts only: step between the host's desktops (Spaces) -->
+        <span class="desk-switch" id="deskSwitch" hidden>
+          <span class="zoom-sep"></span>
+          <button class="zoom-btn" id="deskPrevBtn" title="Previous desktop on the Mac (sends ⌃←)" aria-label="Previous desktop">
+            <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <span class="desk-switch-label">Desktop</span>
+          <button class="zoom-btn" id="deskNextBtn" title="Next desktop on the Mac (sends ⌃→)" aria-label="Next desktop">
+            <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+          </button>
+          <span class="zoom-sep"></span>
+        </span>
         <button class="zoom-btn" id="oskBtn" title="On-screen keyboard" aria-label="On-screen keyboard">
           <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 9.5h0M9 9.5h0M12 9.5h0M15 9.5h0M18 9.5h0M8 14h8"/></svg>
         </button>

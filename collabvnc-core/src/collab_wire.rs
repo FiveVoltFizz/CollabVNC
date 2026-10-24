@@ -147,6 +147,11 @@ pub enum ServerMsg {
     /// rectangle the framebuffer currently covers — together they let a client
     /// draw the desktop's true shape and locate its view within it. Both are
     /// optional so older hosts/clients keep interoperating.
+    ///
+    /// `host_os` is the host's `std::env::consts::OS` ("macos", "windows",
+    /// "linux") when it captures its own screen, so a client can offer
+    /// OS-specific controls such as switching macOS desktops (Spaces). Absent
+    /// in proxy mode and from older hosts.
     Monitors {
         count: u32,
         current: u32,
@@ -154,6 +159,8 @@ pub enum ServerMsg {
         layout: Vec<MonitorRect>,
         #[serde(default)]
         captured: Option<MonitorRect>,
+        #[serde(default)]
+        host_os: Option<String>,
     },
 
     // ---- File transfer (host → requesting client only; NOT broadcast) ----

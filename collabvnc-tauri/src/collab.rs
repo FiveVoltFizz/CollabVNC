@@ -52,6 +52,8 @@ pub struct MonitorInfo {
     pub layout: Vec<MonitorRect>,
     /// The rectangle the framebuffer covers, if the host reported it.
     pub captured: Option<MonitorRect>,
+    /// The host's OS ("macos", "windows", "linux"), if it reported one.
+    pub host_os: Option<String>,
 }
 
 /// Result of a directory listing request.
@@ -200,9 +202,9 @@ impl CollabClient {
                     ServerMsg::Presence { users } => {
                         *users_r.lock().unwrap() = users;
                     }
-                    ServerMsg::Monitors { count, current, layout, captured } => {
+                    ServerMsg::Monitors { count, current, layout, captured, host_os } => {
                         *monitors_r.lock().unwrap() =
-                            MonitorInfo { count, current, layout, captured };
+                            MonitorInfo { count, current, layout, captured, host_os };
                     }
 
                     // ---- File transfer ----

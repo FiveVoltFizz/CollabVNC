@@ -215,6 +215,22 @@ Capture happens at each display's point size: a Retina display is scaled down
 from its native pixels on the GPU. That keeps the framebuffer the same size as
 the space input is injected in, so clicks land 1:1 with no scale factor.
 
+### Desktops (Spaces)
+
+When the host is a Mac, both viewers show a **‹ Desktop ›** control: in the
+browser client's view bar, and in the desktop client's zoom bar. Each arrow
+sends the host ⌃← or ⌃→, Mission Control's default shortcuts for the desktop
+to the left or right, including full-screen apps. On a touch screen, the
+browser client also switches desktops with a three-finger horizontal swipe,
+like a Mac trackpad: swipe right for the desktop on the left.
+
+The control is needed because a Mac viewer keeps ⌃← / ⌃→ and the trackpad
+swipe for its own desktops. It's hidden for Windows and Linux hosts, which say
+which OS they run in the collab hub's `monitors` message and the browser
+client's `hello`. If you've changed or turned off these shortcuts in **System
+Settings → Keyboard → Keyboard Shortcuts → Mission Control** on the host, the
+arrows do whatever ⌃← / ⌃→ does there instead.
+
 ### Keys
 
 There's no Insert key on a Mac host; an Insert from a client is ignored. Ctrl+

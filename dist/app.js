@@ -1594,6 +1594,8 @@ function closeExpand() {
   setOsk(false);
   hideDeskmap();
   $('monitorWrap').hidden = true;
+  $('deskSwitch').hidden = true;
+  hostOs = '';
   resetZoom();
   dockThumbs.clear();
   $('expandDock').innerHTML = '';
@@ -1784,6 +1786,17 @@ function sendCtrlAltDel() {
   if (!s) return;
   const C = 0xffe3, A = 0xffe9, DEL = 0xffff;
   const seq = [[C, true], [A, true], [DEL, true], [DEL, false], [A, false], [C, false]];
+  for (const [keysym, down] of seq) invoke('send_key', { sid: s.sid, down, keysym }).catch(() => {});
+}
+
+// Step the Mac host to the desktop (Space) on its left (dir -1) or right (+1),
+// with Mission Control's default ⌃← / ⌃→. On a Mac viewer the local OS takes
+// those keys and the trackpad swipe for itself, so this needs a control.
+function switchDesktop(dir) {
+  const s = expandedSession();
+  if (!s || hostOs !== 'macos') return;
+  const C = 0xffe3, ARROW = dir < 0 ? 0xff51 : 0xff53;
+  const seq = [[C, true], [ARROW, true], [ARROW, false], [C, false]];
   for (const [keysym, down] of seq) invoke('send_key', { sid: s.sid, down, keysym }).catch(() => {});
 }
 
@@ -2703,6 +2716,7 @@ const MON_ALL = 65535; // matches the server's UNIFIED sentinel
 let monCount = 0, monCur = 0;
 let deskLayout = [];
 let deskCap = null;
+let hostOs = '';   // the host's OS ("macos", "windows", "linux"), if it said
 
 async function refreshMonitors() {
   const s = expandedSession();
@@ -2714,6 +2728,8 @@ async function refreshMonitors() {
     monCount = count; monCur = current;
     deskLayout = info.layout || [];
     deskCap = info.captured || null;
+    hostOs = info.host_os || '';
+    $('deskSwitch').hidden = hostOs !== 'macos';
     if (dmOpen) drawDeskmap();
     // Only offer the picker when the host has multiple displays to switch between.
     if (!count || count < 2) { wrap.hidden = true; return; }
@@ -2731,7 +2747,7 @@ async function refreshMonitors() {
       }
     }
     if (document.activeElement !== sel) sel.value = String(current);
-  } catch (_) { wrap.hidden = true; }
+  } catch (_) { wrap.hidden = true; $('deskSwitch').hidden = true; }
 }
 
 async function refreshPresence() {
@@ -3798,6 +3814,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
   $('cadBtn').addEventListener('click', sendCtrlAltDel);
+  $('deskPrevBtn').addEventListener('click', () => switchDesktop(-1));
+  $('deskNextBtn').addEventListener('click', () => switchDesktop(1));
   $('oskBtn').addEventListener('click', () => setOsk(!oskOn));
   $('monitorSelect').addEventListener('change', (e) => {
     const s = expandedSession();

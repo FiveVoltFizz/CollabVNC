@@ -904,6 +904,10 @@ body.dock-open .zoom-scroll-h { right: 178px; }
   user-select: none;
 }
 .zoom-sep { width: 1px; height: 18px; background: var(--border-strong); margin: 0 2px; }
+/* Desktop switcher: ‹ Desktop › reads as one control. */
+.desk-switch { display: inline-flex; align-items: center; gap: 2px; }
+.desk-switch[hidden] { display: none; }
+.desk-switch-label { font-size: 11px; color: var(--text-dim); user-select: none; padding: 0 1px; }
 
 /* Collapsed control cluster → a small draggable bubble (JS sets left/top). */
 .zoom-controls.collapsed { left: auto; right: auto; transform: none; gap: 0; padding: 0;

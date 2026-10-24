@@ -231,12 +231,16 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ---------- Touch input (tablets / phones): one finger = left-drag ----------
 // Touch:
+//   • three-finger swipe   → switch the Mac host's desktop, like its trackpad
 //   • two fingers          → pan the (zoomed) view, always
 //   • one finger, pan mode → pan the view
 //   • one finger, normal   → move/drag the remote (left button held)
 const stage = document.getElementById('stage');
-let touchMode = null;       // 'drag' | 'pan' | 'gesture'
+let touchMode = null;       // 'drag' | 'pan' | 'gesture' | 'swipe' | 'swiped'
 let panSX = 0, panSY = 0, panScrollX = 0, panScrollY = 0;
+// Three-finger swipe: where the fingers' centre started and last was.
+let swipeSX = 0, swipeSY = 0, swipeX = 0, swipeY = 0;
+const SWIPE_MIN_PX = 60;
 let prevMidX = 0, prevMidY = 0, pinchDist = 0;
 
 function touchPoint(e) {
@@ -250,6 +254,11 @@ function touchMid(e) {
   }
   const t = e.touches[0] || e.changedTouches[0];
   return { x: t.clientX, y: t.clientY };
+}
+function fingersCentre(e) {
+  let x = 0, y = 0;
+  for (const t of e.touches) { x += t.clientX; y += t.clientY; }
+  return { x: x / e.touches.length, y: y / e.touches.length };
 }
 function fingerDist(e) {
   if (e.touches.length < 2) return 0;
@@ -307,6 +316,15 @@ function tpCenterCursor() {
 
 canvas.addEventListener('touchstart', (e) => {
   if (!trackpadMode) cursorEl.classList.add('hidden'); // trackpad keeps its cursor
+  if (touchMode === 'swiped') { e.preventDefault(); return; } // until every finger lifts
+  if (e.touches.length === 3 && hostOs === 'macos') { // three-finger desktop swipe
+    if (buttons & 1) { buttons &= ~1; tpSendPtr(); }
+    touchMode = 'swipe';
+    const c = fingersCentre(e);
+    swipeSX = swipeX = c.x; swipeSY = swipeY = c.y;
+    e.preventDefault();
+    return;
+  }
   if (e.touches.length >= 2) {       // two-finger pan + pinch-zoom
     if (buttons & 1) { buttons &= ~1; tpSendPtr(); } // end any in-progress trackpad drag
     touchMode = 'gesture';
@@ -354,6 +372,14 @@ canvas.addEventListener('touchstart', (e) => {
 }, { passive: false });
 
 canvas.addEventListener('touchmove', (e) => {
+  if (touchMode === 'swipe' || touchMode === 'swiped') {
+    e.preventDefault();
+    if (touchMode === 'swipe' && e.touches.length === 3) {
+      const c = fingersCentre(e);
+      swipeX = c.x; swipeY = c.y;
+    }
+    return;
+  }
   if (touchMode === 'gesture') {
     e.preventDefault();
     const m = touchMid(e);
@@ -402,7 +428,15 @@ canvas.addEventListener('touchmove', (e) => {
 }, { passive: false });
 
 function endTouch(e) {
-  if (touchMode === 'tp') {
+  if (touchMode === 'swipe') {
+    // Decide on the first finger up. Fingers follow the content, as on a Mac
+    // trackpad: swiping right reveals the desktop to the left.
+    const dx = swipeX - swipeSX, dy = swipeY - swipeSY;
+    if (Math.abs(dx) >= SWIPE_MIN_PX && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+      switchDesktop(dx > 0 ? -1 : 1);
+    }
+    touchMode = 'swiped';
+  } else if (touchMode === 'tp') {
     clearTimeout(tpHoldTimer);
     if (!tpMoved && !tpHoldFired) {
       tpClickButtons(1); // quick tap = left click
@@ -1187,6 +1221,7 @@ function applyMonitors(m) {
   monCur = m.mon | 0;
   deskLayout = (m.layout || []).map((a) => ({ x: a[0], y: a[1], w: a[2], h: a[3] }));
   deskCap = m.cap ? { x: m.cap[0], y: m.cap[1], w: m.cap[2], h: m.cap[3] } : null;
+  setHostOs(m.os);
   setupMonitors(monCount, monCur);
   if (dmOpen) drawDeskmap();
 }
@@ -1415,6 +1450,25 @@ function sendCtrlAltDel() {
   for (const [keysym, down] of seq) send({ t: 'key', down, keysym });
 }
 document.getElementById('vbCad').addEventListener('click', sendCtrlAltDel);
+
+// ---------- Mac host desktops (Spaces) ----------
+// A Mac host steps between its desktops on ⌃← / ⌃→, Mission Control's default
+// shortcuts. Viewers need a control for it: on a Mac viewer the local OS takes
+// those keys (and the trackpad swipe) for its own desktops.
+let hostOs = '';
+function setHostOs(os) {
+  hostOs = os || '';
+  document.getElementById('vbDesk').classList.toggle('hidden', hostOs !== 'macos');
+}
+// dir: -1 = the desktop to the left, +1 = the one to the right.
+function switchDesktop(dir) {
+  if (hostOs !== 'macos') return;
+  const C = 0xffe3, ARROW = dir < 0 ? 0xff51 : 0xff53;
+  const seq = [[C, true], [ARROW, true], [ARROW, false], [C, false]];
+  for (const [keysym, down] of seq) send({ t: 'key', down, keysym });
+}
+document.getElementById('vbDeskPrev').addEventListener('click', () => switchDesktop(-1));
+document.getElementById('vbDeskNext').addEventListener('click', () => switchDesktop(1));
 
 // ---------- In-page on-screen keyboard ----------
 // A semi-transparent keyboard drawn OVER the content. Unlike the native

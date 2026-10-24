@@ -339,7 +339,8 @@ fn mons_key(monitor: &Arc<AtomicUsize>, mon_pos: &Arc<MonitorPos>) -> (usize, i3
 
 /// The desktop-geometry fields shared by the `hello` and `mons` messages:
 /// display count, current selection, every display's rectangle on the virtual
-/// desktop, and the rectangle the framebuffer currently covers. Emitted as a
+/// desktop, the rectangle the framebuffer currently covers, and the host's OS
+/// (for OS-specific controls such as switching macOS desktops). Emitted as a
 /// JSON object body (no braces) so both messages can embed it.
 fn monitors_fields(
     monitor: &Arc<AtomicUsize>,
@@ -355,11 +356,12 @@ fn monitors_fields(
         None => "null".to_string(),
     };
     format!(
-        "\"mons\":{},\"mon\":{},\"layout\":[{}],\"cap\":{}",
+        "\"mons\":{},\"mon\":{},\"layout\":[{}],\"cap\":{},\"os\":\"{}\"",
         monitor_count,
         monitor.load(Ordering::Relaxed),
         layout.join(","),
-        cap
+        cap,
+        std::env::consts::OS
     )
 }
 

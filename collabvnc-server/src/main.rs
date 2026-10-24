@@ -203,6 +203,9 @@ impl Hub {
             current: self.monitor.load(Ordering::Relaxed) as u32,
             layout: desktop_layout(),
             captured: self.mon_pos.as_ref().and_then(|p| p.rect()),
+            // Proxy mode has no mon_pos: the screen belongs to the upstream
+            // server, whose OS we don't know.
+            host_os: self.mon_pos.as_ref().map(|_| std::env::consts::OS.to_string()),
         }
     }
 
