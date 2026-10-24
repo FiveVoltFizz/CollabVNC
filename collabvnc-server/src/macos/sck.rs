@@ -51,7 +51,7 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 use super::composite::{Compositor, Placed};
-use super::display::{self, Disp, UNIFIED};
+use super::display::{self, Disp, Plan, UNIFIED};
 use super::encode::HwEncoder;
 use crate::video::VideoSink;
 
@@ -203,7 +203,7 @@ impl Drop for Capture {
     }
 }
 
-/// Start capturing `display` at `width`×`height` points, sending frames tagged
+/// Start capturing `display` at `width`×`height` pixels, sending frames tagged
 /// with `index` to `tx`.
 fn start_stream(
     display: &SCDisplay,
@@ -220,8 +220,8 @@ fn start_stream(
             &NSArray::new(),
         );
         let config = SCStreamConfiguration::new();
-        // Point-sized output: ScreenCaptureKit scales from the native pixels on
-        // the GPU, and the result maps 1:1 onto injected input (see display.rs).
+        // Pixel-sized output at the display's own resolution (see display.rs),
+        // so ScreenCaptureKit doesn't scale a Retina screen down.
         config.setWidth(width as usize);
         config.setHeight(height as usize);
         config.setPixelFormat(kCVPixelFormatType_32BGRA);
@@ -364,22 +364,20 @@ struct Pump {
 impl Pump {
     /// Capture `target` until the target changes or capture fails.
     fn run(&mut self, target: usize, monitor: &AtomicUsize) -> End {
-        let all = display::displays();
-        if all.is_empty() {
+        let chosen: Vec<Disp> = display::chosen(display::displays(), target);
+        if chosen.is_empty() {
             return End::Failed("no displays found".into());
         }
-        let chosen: Vec<Disp> = if target == UNIFIED {
-            all
-        } else {
-            vec![all[target.min(all.len() - 1)]]
-        };
-        let (ox, oy, width, height) = display::bounds(&chosen);
-        // Publish where the framebuffer sits on the desktop: input adds this
-        // origin, and clients draw the desktop map from it.
-        self.mon_pos.x.store(ox, Ordering::Relaxed);
-        self.mon_pos.y.store(oy, Ordering::Relaxed);
-        self.mon_pos.w.store(width, Ordering::Relaxed);
-        self.mon_pos.h.store(height, Ordering::Relaxed);
+        let plan = Plan::of(&chosen);
+        let (width, height) = (plan.fb_w, plan.fb_h);
+        // Publish where the framebuffer sits on the desktop, in points, and how
+        // many pixels it has per point: input maps back through both, and
+        // clients draw the desktop map from the rectangle.
+        self.mon_pos.x.store(plan.x, Ordering::Relaxed);
+        self.mon_pos.y.store(plan.y, Ordering::Relaxed);
+        self.mon_pos.w.store(plan.w, Ordering::Relaxed);
+        self.mon_pos.h.store(plan.h, Ordering::Relaxed);
+        self.mon_pos.set_scale(plan.scale);
         self.mon_pos.unified.store(target == UNIFIED, Ordering::Relaxed);
 
         let shareable = match shareable_displays() {
@@ -400,7 +398,7 @@ impl Pump {
             let Some(sc) = shareable.iter().find(|s| unsafe { s.displayID() } == d.id) else {
                 return End::Failed(format!("display {} isn't available to ScreenCaptureKit", d.id));
             };
-            let (w, h) = d.capture_size();
+            let (w, h) = d.capture_size(plan.scale);
             match start_stream(sc, i, w, h, self.fps, tx.clone()) {
                 Ok(c) => streams.push(c),
                 Err(e) => return End::Failed(format!("couldn't start capturing display {}: {}", d.id, e)),
@@ -419,12 +417,13 @@ impl Pump {
             None
         };
         info!(
-            "ScreenCaptureKit: capturing {} → {}x{} at desktop {},{}{}",
+            "ScreenCaptureKit: capturing {} → {}x{} px (@{}x) at desktop {},{}{}",
             if target == UNIFIED { "the entire desktop".to_string() } else { format!("display {}", target) },
             width,
             height,
-            ox,
-            oy,
+            plan.scale,
+            plan.x,
+            plan.y,
             if compositor.is_some() { format!(" ({} displays, Metal composite)", chosen.len()) } else { String::new() }
         );
 
@@ -453,11 +452,8 @@ impl Pump {
                                 .iter()
                                 .zip(&latest)
                                 .filter_map(|(d, f)| {
-                                    f.as_deref().map(|frame| Placed {
-                                        frame,
-                                        x: (d.x - ox) as usize,
-                                        y: (d.y - oy) as usize,
-                                    })
+                                    let (x, y) = plan.offset(d);
+                                    f.as_deref().map(|frame| Placed { frame, x, y })
                                 })
                                 .collect();
                             match comp.composite(width as usize, height as usize, &placed) {

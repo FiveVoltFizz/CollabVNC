@@ -24,7 +24,7 @@ use anyhow::{bail, Result};
 use collabvnc_core::{CursorPosition, VncFrame};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use jpeg_encoder::{ColorType as JpegColorType, Encoder as JpegEncoder};
+use jpeg_encoder::{ColorType as JpegColorType, Encoder as JpegEncoder, SamplingFactor};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
@@ -330,6 +330,18 @@ impl Default for ServeOpts {
 /// Rectangles smaller than this (in pixels) skip JPEG: its header overhead and
 /// blur aren't worth it for tiny/sharp regions — they go through zlib instead.
 const JPEG_MIN_AREA: usize = 256;
+
+/// JPEG-encode an RGB rectangle with full-resolution colour (4:4:4).
+/// `jpeg-encoder` halves the chroma (4:2:0) below quality 90, which smears
+/// coloured text and the edges of UI elements on a desktop; the extra bytes
+/// for full chroma are worth it here.
+fn encode_jpeg(rgb: &[u8], w: u16, h: u16, quality: u8) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut enc = JpegEncoder::new(&mut out, quality);
+    enc.set_sampling_factor(SamplingFactor::F_1_1);
+    enc.encode(rgb, w, h, JpegColorType::Rgb).ok()?;
+    (!out.is_empty()).then_some(out)
+}
 
 /// Accept loop: hosts `surface` to every client that connects to `listener`.
 ///
@@ -767,15 +779,9 @@ pub fn encode_web_update(snap: &UpdateSnapshot, opts: ServeOpts) -> Vec<u8> {
             push_web_tile(&mut body, TILE_FILL, t.x, t.y, t.w, t.h, &[fr, fg, fb]);
         } else if use_jpeg {
             let q = opts.jpeg_quality.unwrap();
-            let mut jbuf: Vec<u8> = Vec::new();
-            if JpegEncoder::new(&mut jbuf, q)
-                .encode(&rgb, t.w, t.h, JpegColorType::Rgb)
-                .is_ok()
-                && !jbuf.is_empty()
-            {
-                push_web_tile(&mut body, TILE_JPEG, t.x, t.y, t.w, t.h, &jbuf);
-            } else {
-                push_web_tile(&mut body, TILE_RGB24, t.x, t.y, t.w, t.h, &rgb);
+            match encode_jpeg(&rgb, t.w, t.h, q) {
+                Some(jbuf) => push_web_tile(&mut body, TILE_JPEG, t.x, t.y, t.w, t.h, &jbuf),
+                None => push_web_tile(&mut body, TILE_RGB24, t.x, t.y, t.w, t.h, &rgb),
             }
         } else if rgb.len() < TIGHT_MIN_TO_COMPRESS {
             push_web_tile(&mut body, TILE_RGB24, t.x, t.y, t.w, t.h, &rgb);
@@ -862,13 +868,7 @@ fn encode_tile(out: &mut Vec<u8>, t: &DirtyTile, opts: ServeOpts) {
     let area = t.w as usize * t.h as usize;
     if let Some(quality) = opts.jpeg_quality {
         if area >= JPEG_MIN_AREA {
-            let mut jbuf: Vec<u8> = Vec::new();
-            let encoder = JpegEncoder::new(&mut jbuf, quality);
-            if encoder
-                .encode(&rgb, t.w, t.h, JpegColorType::Rgb)
-                .is_ok()
-                && !jbuf.is_empty()
-            {
+            if let Some(jbuf) = encode_jpeg(&rgb, t.w, t.h, quality) {
                 // Tight "JPEG": control byte 0x90 (comp nibble = 0x09), then a
                 // compact length and the JFIF stream.
                 out.push(0x90);

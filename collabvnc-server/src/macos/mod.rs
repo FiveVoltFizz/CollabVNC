@@ -2,7 +2,7 @@
 //!
 //!   display    CoreGraphics geometry — positions, sizes, the input mapping
 //!   sck        ScreenCaptureKit capture: each display as GPU-resident
-//!              IOSurface-backed pixel buffers, at the display's point size
+//!              IOSurface-backed pixel buffers, at full Retina resolution
 //!   composite  Metal: several displays blitted into one frame on the GPU
 //!   encode     VideoToolbox H.264 on the media engine, straight from the
 //!              pixel buffer — no readback, no CPU colour conversion

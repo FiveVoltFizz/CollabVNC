@@ -80,6 +80,9 @@ pub struct MonitorPos {
     /// True when capturing the entire virtual desktop — input must then always
     /// use absolute virtual-desktop coordinates (never the primary-only path).
     pub unified: AtomicBool,
+    /// Framebuffer pixels per desktop unit, as `f64` bits. 1 except on a Retina
+    /// Mac, whose desktop is in points but is captured in pixels (2 per point).
+    scale: AtomicU64,
 }
 
 impl MonitorPos {
@@ -90,7 +93,18 @@ impl MonitorPos {
             w: AtomicU32::new(0),
             h: AtomicU32::new(0),
             unified: AtomicBool::new(false),
+            scale: AtomicU64::new(1f64.to_bits()),
         }
+    }
+
+    pub fn scale(&self) -> f64 {
+        f64::from_bits(self.scale.load(Ordering::Relaxed))
+    }
+
+    // Only the macOS capture captures at a scale other than 1.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn set_scale(&self, scale: f64) {
+        self.scale.store(scale.to_bits(), Ordering::Relaxed);
     }
 
     /// The captured region as a desktop rectangle, or `None` before the first

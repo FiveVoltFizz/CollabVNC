@@ -39,7 +39,7 @@ pub async fn run(monitor: usize, fps: u32, kbps: u32) -> i32 {
     let displays = display::displays();
     println!("\n  Displays:");
     for (i, d) in displays.iter().enumerate() {
-        println!("    {}: {}x{} pt at {},{}", i, d.w, d.h, d.x, d.y);
+        println!("    {}: {}x{} pt @{}x at {},{}", i, d.w, d.h, d.scale, d.x, d.y);
     }
     let (w, h) = match display::primary_dims(monitor) {
         Ok(v) => v,

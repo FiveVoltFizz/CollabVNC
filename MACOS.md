@@ -140,7 +140,7 @@ decode through ImageIO and composite on the GPU but are more CPU-heavy.
 
 | Stage | What runs | Where |
 |---|---|---|
-| Capture | ScreenCaptureKit, one stream per display, delivering BGRA IOSurface-backed pixel buffers at the display's point size (scaled from its native pixels) | GPU |
+| Capture | ScreenCaptureKit, one stream per display, delivering BGRA IOSurface-backed pixel buffers at the display's native resolution | GPU |
 | Multi-display composite | Metal: each display blitted into one frame at its position on the desktop | GPU |
 | BGRA → YUV, H.264 encode | VideoToolbox, low-latency rate control, Constrained High profile | media engine |
 | AVCC → Annex-B | repacks the framing bytes around each NAL unit; the payload is untouched | CPU — bytes, not pixels |
@@ -211,9 +211,17 @@ later run the binary another way you'll be asked again.
 is: display positions come from CoreGraphics and the displays are composited
 with Metal. The mouse works on every display.
 
-Capture happens at each display's point size: a Retina display is scaled down
-from its native pixels on the GPU. That keeps the framebuffer the same size as
-the space input is injected in, so clicks land 1:1 with no scale factor.
+Capture happens at full resolution: a Retina display is served at its native
+pixels (a MacBook's "looks like 1800×1169" mode is 3600×2338), not scaled down
+to its point size. With several displays the framebuffer uses the sharpest
+one's scale, so a standard display beside a Retina one is scaled up rather than
+the Retina one losing detail. The desktop map and input stay in points; input
+divides by the scale, so clicks still land exactly.
+
+Full resolution is four times the pixels of point size, so it needs more
+bandwidth. To trade sharpness for bandwidth, set `COLLABVNC_SCALE` to the
+pixels per point you want, e.g. `COLLABVNC_SCALE=1` for the old point-sized
+framebuffer.
 
 ### Desktops (Spaces)
 

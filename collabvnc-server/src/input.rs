@@ -72,8 +72,11 @@ fn input_thread(rx: std::sync::mpsc::Receiver<Cmd>, mon_pos: Arc<MonitorPos>) {
                 // whole virtual desktop.
                 let ox = mon_pos.x.load(Ordering::Relaxed);
                 let oy = mon_pos.y.load(Ordering::Relaxed);
-                let tx = ox + x as i32;
-                let ty = oy + y as i32;
+                // Framebuffer pixels → desktop units: a Retina Mac is captured
+                // at 2 pixels per point, and input is injected in points.
+                let scale = mon_pos.scale();
+                let tx = ox + (x as f64 / scale).round() as i32;
+                let ty = oy + (y as f64 / scale).round() as i32;
                 // macOS: enigo's absolute move posts a CGEvent at a point in the
                 // global display space, which already spans every display —
                 // negative coordinates included — so it's right for all of them.

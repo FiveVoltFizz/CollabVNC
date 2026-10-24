@@ -93,13 +93,13 @@ impl HwEncoder {
         for (require_hw, low_latency) in attempts {
             match unsafe { create_session(width, height, require_hw, low_latency, ctx) } {
                 Some(s) => {
-                    made = Some((s, low_latency));
+                    made = Some((s, require_hw, low_latency));
                     break;
                 }
                 None => continue,
             }
         }
-        let Some((session, low_latency)) = made else {
+        let Some((session, required_hw, low_latency)) = made else {
             // SAFETY: no session holds the context, so this is the only owner.
             unsafe { drop(Arc::from_raw(ctx)) };
             bail!(
@@ -135,7 +135,12 @@ impl HwEncoder {
         };
         unsafe { session.prepare_to_encode_frames() };
 
-        let hardware = unsafe { using_hardware(&session) };
+        // A session made under RequireHardwareAcceleratedVideoEncoder is
+        // hardware by definition: VideoToolbox refuses to create it otherwise.
+        // Ask only when it wasn't required, because with low-latency rate
+        // control UsingHardwareAcceleratedVideoEncoder reads false even on
+        // Apple silicon's media engine.
+        let hardware = required_hw || unsafe { using_hardware(&session) };
         let info = EncoderInfo { hardware, low_latency, profile, width, height, kbps };
         info!(
             "VideoToolbox H.264 {}x{}: {} encoder{}, {}, {} kbit/s",

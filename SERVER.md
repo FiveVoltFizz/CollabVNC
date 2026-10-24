@@ -115,7 +115,8 @@ RGBA→I420 and encodes with OpenH264 in software.
 - JPEG (default) is fast and compact but slightly blurs sharp text. Raise
   `--quality` (e.g. 90) for crisper text, or use `--lossless` for pixel-perfect
   output at lower framerates. Flat UI regions always use lossless fill, so only
-  busy/photographic areas are lossy.
+  busy/photographic areas are lossy. JPEG tiles keep full-resolution colour
+  (4:4:4) at every quality, so coloured text and UI edges don't smear.
 
 ## Verify (on Windows — sandbox has no Rust toolchain)
 
