@@ -53,6 +53,10 @@ function connect() {
     if (typeof ev.data === 'string') {
       let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
       if (m.t === 'hello') {
+        if (m.v) {
+          $('appVersion').textContent = 'CollabVNC ' + m.v;
+          $('status').title = 'Host running CollabVNC ' + m.v;
+        }
         canvas.width = m.w; canvas.height = m.h;
         applyMonitors(m);
         applyScale();

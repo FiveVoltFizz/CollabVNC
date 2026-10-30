@@ -122,6 +122,16 @@ button { font-family: inherit; }
   filter: drop-shadow(0 0 7px rgba(130, 120, 255, 0.5));
 }
 .brand-name { font-weight: 650; font-size: 14px; }
+.brand-version {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-dim, rgba(255, 255, 255, 0.55));
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
 .brand-name em { font-style: normal; background: var(--accent-grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
 .ws-tabs {

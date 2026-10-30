@@ -110,6 +110,12 @@ pub struct CollabStatus {
     pub users: Vec<String>,
 }
 
+/// The app's version label, e.g. "Alpha 0.0.1".
+#[tauri::command]
+pub fn app_version() -> String {
+    collabvnc_core::version::label()
+}
+
 #[tauri::command]
 pub async fn connect_vnc(
     host: String,

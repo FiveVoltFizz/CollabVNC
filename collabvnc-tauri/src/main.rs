@@ -163,6 +163,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            app_version,
             connect_vnc,
             disconnect_vnc,
             poll_sessions,

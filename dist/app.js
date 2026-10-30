@@ -285,6 +285,20 @@ function invoke(cmd, args) {
   return _invoke(cmd, args);
 }
 
+// The version badge beside the wordmark, e.g. "Alpha 0.0.1".
+async function showVersion() {
+  try {
+    const v = await invoke('app_version');
+    const el = $('appVersion');
+    el.textContent = v;
+    el.title = 'CollabVNC ' + v;
+    el.hidden = false;
+    log('CollabVNC ' + v);
+  } catch (e) {
+    log('app_version failed: ' + e);
+  }
+}
+
 // ---------- App state ----------
 let workspaces = [];            // [{id, name, connections:[{id,label,host,port,display,password}]}]
 let activeWsId = localStorage.getItem('collabvnc.activeWs') || null;
@@ -4003,6 +4017,7 @@ document.addEventListener('DOMContentLoaded', () => {
   (function tryBridge() {
     if (findTauriBridge()) {
       log('Tauri bridge ready');
+      showVersion();
       loadWorkspaces();
     } else if (++retries < 20) {
       setTimeout(tryBridge, 400);

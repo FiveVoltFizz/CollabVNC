@@ -222,15 +222,16 @@ async fn handle_ws(
     let _viewer = collabvnc_vnc::SurfaceViewer::new(&surface);
     let (mut tx, mut rx) = ws.split();
 
-    // Hello: dimensions so the client can size its canvas, plus the host's
-    // desktop geometry so it can draw the desktop map.
+    // Hello: the server's version, dimensions so the client can size its
+    // canvas, and the host's desktop geometry so it can draw the desktop map.
     let (w, h, init_size_gen) = {
         let s = surface.lock().unwrap();
         let (w, h) = s.dims();
         (w, h, s.size_gen())
     };
     tx.send(Message::Text(format!(
-        "{{\"t\":\"hello\",\"w\":{},\"h\":{},{}}}",
+        "{{\"t\":\"hello\",\"v\":\"{}\",\"w\":{},\"h\":{},{}}}",
+        collabvnc_core::version::label(),
         w,
         h,
         monitors_fields(&monitor, monitor_count, &mon_pos)

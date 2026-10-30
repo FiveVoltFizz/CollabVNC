@@ -802,6 +802,10 @@ fn parse_args() -> Result<Args> {
             "--no-web" => args.no_web = true,
             "--no-file-transfer" => args.no_file_transfer = true,
             "--hw-selftest" => args.hw_selftest = true,
+            "--version" | "-V" => {
+                println!("collabvnc-server {}", collabvnc_core::version::label());
+                std::process::exit(0);
+            }
             "--cpu-capture" => args.cpu_capture = true,
             "--quality" => {
                 args.quality = it
@@ -814,7 +818,7 @@ fn parse_args() -> Result<Args> {
             }
             "--help" | "-h" => {
                 println!(
-                    "collabvnc-server — self-contained VNC server + collaboration hub\n\n\
+                    "collabvnc-server {} — self-contained VNC server + collaboration hub\n\n\
                      By default it captures this machine's screen and serves it directly.\n\
                      Pass --upstream to instead proxy an existing VNC server.\n\n\
                      Options:\n\
@@ -840,7 +844,9 @@ fn parse_args() -> Result<Args> {
                      \x20 --hw-selftest       run the hardware capture + encode pipeline for a few seconds,\n\
                      \x20                     report what ran, and exit (0 = hardware works; macOS, Windows)\n\
                      \x20 --cpu-capture       Windows: capture on the CPU (scrap) instead of the GPU pipeline\n\
-                     \x20 --upstream <addr>   proxy this VNC server instead of capturing"
+                     \x20 --upstream <addr>   proxy this VNC server instead of capturing\n\
+                     \x20 --version, -V       print the version and exit",
+                    collabvnc_core::version::label()
                 );
                 std::process::exit(0);
             }
@@ -919,6 +925,7 @@ async fn main() -> Result<()> {
         .init();
 
     let args = parse_args()?;
+    info!("CollabVNC server {}", collabvnc_core::version::label());
     if args.hw_selftest {
         #[cfg(target_os = "macos")]
         std::process::exit(macos::selftest::run(args.monitor, args.fps, args.video_kbps).await);
