@@ -116,6 +116,38 @@ pub fn app_version() -> String {
     collabvnc_core::version::label()
 }
 
+/// The colour themes: the built-in ones plus `<app data>/themes/*.toml`, and
+/// a line for each theme file that couldn't be loaded.
+#[tauri::command]
+pub fn list_themes(state: State<'_, AppState>) -> collabvnc_core::theme::Themes {
+    let dir = data_root(&state).ok().map(|d| d.join("themes"));
+    collabvnc_core::theme::load(dir.as_deref())
+}
+
+/// Open the user's themes folder in the file manager, creating it (with a
+/// sample theme to copy) the first time.
+#[tauri::command]
+pub fn open_themes_dir(state: State<'_, AppState>) -> Result<(), String> {
+    let dir = data_root(&state)?.join("themes");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let sample = dir.join("example.toml.txt");
+    if !sample.exists() {
+        let _ = std::fs::write(&sample, collabvnc_core::theme::example());
+    }
+    let opener = if cfg!(target_os = "windows") {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(&dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{opener}: {e}"))
+}
+
 #[tauri::command]
 pub async fn connect_vnc(
     host: String,

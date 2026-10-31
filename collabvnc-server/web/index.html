@@ -5,11 +5,40 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>CollabVNC — Web</title>
 <style>
+  /* The theme. These are the default theme's colours (Graphite, from
+     collabvnc-core/themes/graphite.toml), so the first paint is right; the page
+     then applies the chosen theme over them. See THEMES.md. */
   :root {
-    --accent: #6d8bff; --bg: #0a0b14; --text: #e9ebf5; --dim: #9aa0c0;
+    /* theme:default */
+    --bg: #0b0b0c;
+    --bg-deep: #070708;
+    --glass: rgba(24, 24, 27, 0.55);
+    --glass-strong: rgba(28, 28, 31, 0.80);
+    --panel: #141416;
+    --menu: #1c1c1f;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.17);
+    --text: #ececee;
+    --text-dim: #a1a1aa;
+    --text-faint: #63636b;
+    --accent: #e4e4e7;
+    --accent2: #9a9aa3;
+    --on-accent: #0b0b0c;
+    --glow: #ffffff;
+    --cursor: #3f3f46;
+    --cursor2: #141416;
+    --green: #3ddc97;
+    --amber: #fbbf24;
+    --red: #ff7a8a;
+    --field1: rgba(255, 255, 255, 0.045);
+    --field2: rgba(255, 255, 255, 0.03);
+    --field3: rgba(255, 255, 255, 0.025);
+    --field4: rgba(255, 255, 255, 0.02);
+  }
+  :root {
+    /* Derived from the theme. */
+    --dim: var(--text-dim); --danger: var(--red); --success: var(--green);
     --surface: rgba(255,255,255,0.05); --surface-hover: rgba(255,255,255,0.09);
-    --border: rgba(150,160,255,0.18); --border-strong: rgba(150,160,255,0.3);
-    --danger: #ff6b6b; --success: #3ddc97;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; background: var(--bg); color: var(--text);
@@ -22,14 +51,14 @@
   #app { display: flex; height: 100vh; height: 100dvh; }
   #stage { position: relative; flex: 1; min-width: 0; display: flex; align-items: safe center; justify-content: safe center;
     background:
-      radial-gradient(900px 600px at 20% 0%, rgba(109,139,255,0.18), transparent 55%),
-      radial-gradient(900px 600px at 90% 10%, rgba(160,107,255,0.16), transparent 55%),
+      radial-gradient(900px 600px at 20% 0%, var(--field1), transparent 55%),
+      radial-gradient(900px 600px at 90% 10%, var(--field2), transparent 55%),
       var(--bg); overflow: hidden; }
   #stage { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--accent) transparent; }
   #stage::-webkit-scrollbar { width: 12px; height: 12px; }
-  #stage::-webkit-scrollbar-track { background: rgba(10,11,20,0.6); }
+  #stage::-webkit-scrollbar-track { background: color-mix(in srgb, var(--bg) 60%, transparent); }
   #stage::-webkit-scrollbar-thumb {
-    background: linear-gradient(var(--accent), #a06bff);
+    background: linear-gradient(var(--accent), var(--accent2));
     border-radius: 8px; border: 3px solid transparent; background-clip: padding-box; }
   #stage::-webkit-scrollbar-thumb:hover { background: var(--accent); background-clip: padding-box; }
   #stage::-webkit-scrollbar-corner { background: transparent; }
@@ -47,7 +76,7 @@
 
   /* Custom remote pointer — gradient arrow matching the desktop client */
   #cursor { position: fixed; left: 0; top: 0; z-index: 45; pointer-events: none;
-    filter: drop-shadow(0 2px 5px rgba(0,0,0,0.6)) drop-shadow(0 0 8px rgba(130,120,255,0.45));
+    filter: drop-shadow(0 2px 5px rgba(0,0,0,0.6)) drop-shadow(0 0 8px color-mix(in srgb, var(--glow) 45%, transparent));
     will-change: transform; }
   #cursor.hidden { display: none; }
 
@@ -59,7 +88,7 @@
   #viewbar { position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 70;
     display: flex; align-items: center; flex-wrap: wrap; justify-content: center;
     gap: 6px; row-gap: 5px; padding: 5px 9px; max-width: calc(100vw - 16px);
-    background: rgba(24,26,48,0.82); backdrop-filter: blur(12px);
+    background: color-mix(in srgb, var(--menu) 82%, transparent); backdrop-filter: blur(12px);
     border: 1px solid var(--border-strong); border-radius: 12px; font-size: 13px; }
   /* Mobile / narrow layout: span the top edge, compact controls, icons only.
      The bar still wraps so EVERY control stays visible and tappable. */
@@ -80,16 +109,16 @@
   }
   #viewbar .vbtn { -webkit-tap-highlight-color: transparent; }
   #viewbar .vbtn:focus { outline: none; }
-  #viewbar .vbtn.active { background: var(--accent); color: #fff; }
+  #viewbar .vbtn.active { background: var(--accent); color: var(--on-accent); }
   /* Latching modifiers in the viewbar: armed is a translucent fill, locked is
      solid with a dot — same language as the on-screen keyboard. */
   #viewbar .vbtn.mod-btn { position: relative; }
-  #viewbar .vbtn.mod-btn.active { background: rgba(109,139,255,0.55); color: #fff; }
-  #viewbar .vbtn.mod-btn.locked { background: var(--accent); color: #fff;
-    box-shadow: 0 0 0 2px rgba(109,139,255,0.5); }
+  #viewbar .vbtn.mod-btn.active { background: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--on-accent); }
+  #viewbar .vbtn.mod-btn.locked { background: var(--accent); color: var(--on-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent); }
   #viewbar .vbtn.mod-btn.locked::after {
     content: ''; position: absolute; top: 3px; right: 4px;
-    width: 5px; height: 5px; border-radius: 50%; background: #fff;
+    width: 5px; height: 5px; border-radius: 50%; background: var(--on-accent);
     box-shadow: 0 0 4px rgba(255,255,255,0.9); }
   /* Touch devices (phones + tablets): bigger, easier-to-hit buttons and icons.
      Placed AFTER the base .vbtn rule so it wins (media queries add no
@@ -138,12 +167,12 @@
   #dockHint { position: fixed; inset: 0; z-index: 69; pointer-events: none; display: none; }
   #dockHint.show { display: block; }
   #dockHint > div { position: absolute; border-radius: 12px; transition: background 0.12s, border-color 0.12s;
-    background: rgba(109,139,255,0.08); border: 2px dashed rgba(109,139,255,0.4); }
+    background: color-mix(in srgb, var(--accent) 8%, transparent); border: 2px dashed color-mix(in srgb, var(--accent) 40%, transparent); }
   #dockHint > [data-edge="top"]    { left: 70px; right: 70px; top: 8px; height: 52px; }
   #dockHint > [data-edge="bottom"] { left: 70px; right: 70px; bottom: 8px; height: 52px; }
   #dockHint > [data-edge="left"]   { top: 70px; bottom: 70px; left: 8px; width: 52px; }
   #dockHint > [data-edge="right"]  { top: 70px; bottom: 70px; right: 8px; width: 52px; }
-  #dockHint > .on { background: rgba(109,139,255,0.32); border-style: solid; border-color: var(--accent); }
+  #dockHint > .on { background: color-mix(in srgb, var(--accent) 32%, transparent); border-style: solid; border-color: var(--accent); }
   #viewbar.collapsed #vbCollapse { width: 100%; height: 100%; border-radius: 50%;
     display: flex; align-items: center; justify-content: center; padding: 0; }
   /* Modifier keys appear while the on-screen keyboard is up, and whenever one
@@ -162,7 +191,7 @@
   #osk { position: fixed; left: 0; right: 0; bottom: 0; z-index: 55;
     display: none; flex-direction: column; gap: 5px;
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
-    background: rgba(14,16,30,0.72);
+    background: color-mix(in srgb, var(--bg) 72%, transparent);
     backdrop-filter: blur(14px) saturate(140%);
     -webkit-backdrop-filter: blur(14px) saturate(140%);
     border-top: 1px solid rgba(255,255,255,0.12);
@@ -182,24 +211,24 @@
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), 0 1px 2px rgba(0,0,0,0.3);
     font-size: 15px; line-height: 1; cursor: pointer;
     -webkit-tap-highlight-color: transparent; }
-  .osk-key:active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .osk-key:active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
   /* Press feedback has to be driven from script: pointerdown is
      preventDefault'd so a tap can't steal focus or scroll, and that also stops
      :active from ever applying on touch — leaving keys looking dead under your
      finger even though the keystroke already went out. */
-  .osk-key.pressed { background: var(--accent); color: #fff; border-color: var(--accent);
+  .osk-key.pressed { background: var(--accent); color: var(--on-accent); border-color: var(--accent);
     transform: scale(0.94); }
   .osk-key.wide { flex-grow: 1.7; }
   .osk-key.space { flex-grow: 6; }
   .osk-key.util { font-size: 13px; color: var(--dim); }
   /* Three readable states for a latching modifier: glass = off, translucent
      accent = armed for the next key only, solid accent + dot = held down. */
-  .osk-key.mod.active { background: rgba(109,139,255,0.55); color: #fff; border-color: var(--accent); }
-  .osk-key.mod.locked { background: var(--accent); color: #fff; border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(109,139,255,0.5), inset 0 1px 0 rgba(255,255,255,0.25); }
+  .osk-key.mod.active { background: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--on-accent); border-color: var(--accent); }
+  .osk-key.mod.locked { background: var(--accent); color: var(--on-accent); border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent), inset 0 1px 0 rgba(255,255,255,0.25); }
   .mod-locked-dot::after, .osk-key.mod.locked::after {
     content: ''; position: absolute; top: 4px; right: 5px;
-    width: 5px; height: 5px; border-radius: 50%; background: #fff;
+    width: 5px; height: 5px; border-radius: 50%; background: var(--on-accent);
     box-shadow: 0 0 4px rgba(255,255,255,0.9); }
   /* Desktop / non-mobile: float the keyboard at a sensible size instead of
      stretching full width (full-width keys are oversized on a wide screen). */
@@ -219,18 +248,18 @@
   .vb-desk-label { color: var(--dim); font-size: 12px; padding: 0 1px; user-select: none; }
   .vb-mon { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .vb-mon.hidden { display: none; }
-  #vbMon { background: #1a1c30; color: var(--text); border: 1px solid var(--border);
+  #vbMon { background: var(--menu); color: var(--text); border: 1px solid var(--border);
     border-radius: 7px; padding: 3px 6px; font-size: 12px; }
   /* Windows renders the native option list with the element's own colors —
      give it a solid dark background + light text so it's readable. */
-  #vbMon option { background: #1a1c30; color: #e9ebf5; }
+  #vbMon option { background: var(--menu); color: var(--text); }
 
   /* note overlay — readable sticky notes pinned to the screen */
   .note-pin { position: absolute; transform: translate(-4px, -4px); pointer-events: none;
     box-sizing: border-box; display: flex; flex-direction: column;
-    max-width: 180px; background: rgba(20,22,40,0.92); border-radius: 4px 10px 10px 10px;
+    max-width: 180px; background: color-mix(in srgb, var(--menu) 92%, transparent); border-radius: 4px 10px 10px 10px;
     box-shadow: 0 3px 10px rgba(0,0,0,0.5); border-left: 4px solid #ffd23f;
-    padding: 4px 8px; font-size: 12px; line-height: 1.35; color: #f0f2ff; }
+    padding: 4px 8px; font-size: 12px; line-height: 1.35; color: var(--text); }
   .note-pin.sized { max-width: none; }
   .note-pin .who { font-size: 10px; color: var(--dim); }
   .note-pin .body { white-space: pre-wrap; word-break: break-word; flex: 1 1 auto; max-height: 90px; overflow: hidden; }
@@ -243,15 +272,15 @@
 
   /* status pill */
   #status { position: fixed; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%);
-    background: rgba(24,26,48,0.7); backdrop-filter: blur(14px);
+    background: color-mix(in srgb, var(--menu) 70%, transparent); backdrop-filter: blur(14px);
     border: 1px solid var(--border-strong); border-radius: 999px;
     padding: 6px 16px; font-size: 13px; transition: opacity 0.4s; z-index: 50; }
   #status.hide { opacity: 0; pointer-events: none; }
   /* The bar has the bottom edge: show connection status at the top instead. */
   body[data-dock="bottom"] #status { bottom: auto; top: calc(14px + env(safe-area-inset-top, 0px)); }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-    background: #fbbf24; margin-right: 7px; vertical-align: middle; }
-  .dot.on { background: var(--success); box-shadow: 0 0 8px rgba(61,220,151,0.8); }
+    background: var(--amber); margin-right: 7px; vertical-align: middle; }
+  .dot.on { background: var(--success); box-shadow: 0 0 8px color-mix(in srgb, var(--green) 80%, transparent); }
 
   /* collab toggle (now lives inside the view bar as a .vbtn) */
   #vbCollab { display: inline-flex; align-items: center; gap: 5px; }
@@ -264,12 +293,12 @@
   #chatBubble { display: none; position: fixed; z-index: 41;
     width: 50px; height: 50px; border-radius: 50%;
     align-items: center; justify-content: center;
-    background: rgba(24,26,48,0.82); backdrop-filter: blur(12px);
+    background: color-mix(in srgb, var(--menu) 82%, transparent); backdrop-filter: blur(12px);
     border: 1px solid var(--border-strong); color: var(--text);
     cursor: grab; touch-action: none; -webkit-tap-highlight-color: transparent;
     box-shadow: 0 6px 18px rgba(0,0,0,0.4); }
   #chatBubble:active { cursor: grabbing; }
-  #chatBubble.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #chatBubble.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
   #chatBubble svg { width: 23px; height: 23px; fill: none; stroke: currentColor;
     stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   #chatBubble .badge { position: absolute; top: -3px; right: -3px;
@@ -283,7 +312,7 @@
   }
 
   /* collab panel */
-  #panel { width: 340px; flex-shrink: 0; background: rgba(16,18,34,0.92); backdrop-filter: blur(18px);
+  #panel { width: 340px; flex-shrink: 0; background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(18px);
     border-left: 1px solid var(--border); display: flex; flex-direction: column; }
   #panel.hidden { display: none; }
   .panel-head { display: flex; align-items: center; justify-content: space-between;
@@ -292,12 +321,16 @@
   .tab { background: transparent; border: none; color: var(--dim); padding: 7px 12px;
     border-radius: 8px; cursor: pointer; font-size: 13px; }
   .tab:hover { background: var(--surface-hover); color: var(--text); }
-  .tab.active { background: var(--accent); color: #fff; }
+  .tab.active { background: var(--accent); color: var(--on-accent); }
   #panelClose { background: transparent; border: none; color: var(--dim); font-size: 22px;
     cursor: pointer; line-height: 1; padding: 0 4px; }
 
-  .panel-version { margin-top: auto; padding: 6px 12px; border-top: 1px solid var(--border);
-    color: var(--dim); font-size: 11px; text-align: right; }
+  .panel-foot { margin-top: auto; display: flex; align-items: center; gap: 8px;
+    padding: 6px 12px; border-top: 1px solid var(--border); }
+  #themeSelect { background: var(--menu); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 3px 6px; font-size: 11px; outline: none; cursor: pointer; }
+  #themeSelect option { background: var(--menu); color: var(--text); }
+  .panel-version { margin-left: auto; color: var(--dim); font-size: 11px; text-align: right; }
   .presence { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
     padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
   .presence .me { margin-left: auto; }
@@ -314,7 +347,7 @@
   .msg .who { font-size: 11px; color: var(--dim); margin-bottom: 1px; }
   .msg .body { background: var(--surface); border-radius: 9px; padding: 6px 10px; font-size: 13px;
     line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
-  .msg.mine .body { background: rgba(109,139,255,0.22); }
+  .msg.mine .body { background: color-mix(in srgb, var(--accent) 22%, transparent); }
   #chatForm { display: flex; gap: 7px; padding: 10px 12px; border-top: 1px solid var(--border); }
   #chatForm input { flex: 1; background: var(--surface); border: 1px solid var(--border); color: var(--text);
     border-radius: 9px; padding: 8px 11px; font-size: 13px; }
@@ -324,8 +357,8 @@
     border-radius: 9px; padding: 7px 12px; font-size: 13px; cursor: pointer; display: inline-flex;
     align-items: center; gap: 6px; }
   .btn:hover { background: var(--surface-hover); }
-  .btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
-  .btn.active { background: var(--accent); border-color: transparent; color: #fff; }
+  .btn.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+  .btn.active { background: var(--accent); border-color: transparent; color: var(--on-accent); }
   .row { display: flex; flex-wrap: wrap; gap: 7px; padding: 10px 12px; border-bottom: 1px solid var(--border); align-items: center; }
   .swatch { width: 17px; height: 17px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; }
   .swatch.active { border-color: #fff; }
@@ -365,7 +398,7 @@
   /* toasts */
   #toasts { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 60;
     display: flex; flex-direction: column; gap: 8px; align-items: center; }
-  .toast { background: rgba(24,26,48,0.92); backdrop-filter: blur(12px); border: 1px solid var(--border-strong);
+  .toast { background: color-mix(in srgb, var(--menu) 92%, transparent); backdrop-filter: blur(12px); border: 1px solid var(--border-strong);
     border-radius: 10px; padding: 9px 15px; font-size: 13px; max-width: 360px; }
   .toast.error { border-color: var(--danger); }
   .toast.success { border-color: var(--success); }
@@ -375,7 +408,7 @@
     align-items: center; justify-content: center; padding: 20px;
     /* JS raises padding-top to clear the view bar, which wraps to two rows on
        a phone — the card must never slide under the controls. */
-    background: rgba(6,7,16,0.62); backdrop-filter: blur(3px);
+    background: color-mix(in srgb, var(--bg-deep) 62%, transparent); backdrop-filter: blur(3px);
     animation: dmIn 120ms ease-out; }
   #deskmap.hidden { display: none; }
   @keyframes dmIn { from { opacity: 0; } to { opacity: 1; } }
@@ -383,7 +416,7 @@
      browser's page zoom. */
   #deskmapCard { touch-action: none; display: flex; flex-direction: column; gap: 10px;
     padding: 14px 14px 11px; max-width: 100%;
-    background: rgba(24,26,48,0.9); backdrop-filter: blur(14px);
+    background: color-mix(in srgb, var(--menu) 90%, transparent); backdrop-filter: blur(14px);
     border: 1px solid var(--border-strong); border-radius: 14px;
     box-shadow: 0 24px 70px rgba(0,0,0,0.6); }
   #deskmapHead { display: flex; align-items: baseline; gap: 10px;
@@ -395,6 +428,7 @@
   #deskmapHint { color: var(--dim); font-size: 11.5px; text-align: center; }
   #deskmapHint b { color: var(--text); font-weight: 600; }
 </style>
+<!--__HOST_THEME__-->
 </head>
 <body>
   <div id="app">
@@ -505,7 +539,10 @@
         </div>
         <div id="ftXfers"></div>
       </section>
-      <div class="panel-version" id="appVersion"></div>
+      <div class="panel-foot">
+        <select id="themeSelect" title="Colour theme" aria-label="Colour theme" hidden></select>
+        <div class="panel-version" id="appVersion"></div>
+      </div>
     </aside>
   </div>
 
@@ -517,8 +554,8 @@
     <svg viewBox="0 0 24 24" width="22" height="22">
       <defs>
         <linearGradient id="curGrad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#7c9cff"/>
-          <stop offset="1" stop-color="#b07cff"/>
+          <stop offset="0" style="stop-color: var(--cursor)"/>
+          <stop offset="1" style="stop-color: var(--cursor2)"/>
         </linearGradient>
       </defs>
       <path d="M5 2 L19 12.5 L12.7 13.6 L16 20.5 L13.1 21.9 L9.9 14.9 L5.5 19.4 Z"

@@ -5,7 +5,11 @@
 //! port (default 8081) carrying binary tile batches (server→browser) and text
 //! JSON input messages (browser→server). The page is told the WS port via a
 //! `__WS_PORT__` placeholder so it can dial back to the same host.
+//!
+//! The page's colour themes come from `GET /themes.json`; the host's default
+//! theme is also written into the page's head, so it paints in it at once.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -25,6 +29,37 @@ use tracing::{info, warn};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const WEB_JS: &str = include_str!("../web/web.js");
+
+/// The themes the page offers: the built-in ones plus `<data-dir>/themes`,
+/// loaded once at startup.
+pub struct WebThemes {
+    /// A `<style>` setting the host's default theme, for the page's head.
+    style: String,
+    /// `{"default": "<id>", "themes": [...]}` for `GET /themes.json`.
+    json: String,
+}
+
+impl WebThemes {
+    pub fn load(dir: &Path, default: &str) -> Arc<Self> {
+        let loaded = collabvnc_core::theme::load(Some(dir));
+        for e in &loaded.errors {
+            warn!("theme skipped: {} (in {})", e, dir.display());
+        }
+        let theme = match loaded.themes.iter().find(|t| t.id == default) {
+            Some(t) => t,
+            None => {
+                let ids: Vec<&str> = loaded.themes.iter().map(|t| t.id.as_str()).collect();
+                warn!("no theme {:?}; using {} (themes: {})", default, loaded.themes[0].id, ids.join(", "));
+                &loaded.themes[0]
+            }
+        };
+        info!("Web client theme: {} ({} available)", theme.name, loaded.themes.len());
+        Arc::new(Self {
+            style: format!("<style id=\"hostTheme\">:root {{ {} }}</style>", theme.css_vars()),
+            json: serde_json::json!({ "default": theme.id, "themes": loaded.themes }).to_string(),
+        })
+    }
+}
 
 /// Start the HTTP page server and the WebSocket pixel/input server.
 #[allow(clippy::too_many_arguments)]
@@ -47,6 +82,7 @@ pub async fn start_web(
     monitor_count: usize,
     // Where the framebuffer sits on the virtual desktop (for the desktop map).
     mon_pos: Arc<MonitorPos>,
+    themes: Arc<WebThemes>,
 ) -> Result<()> {
     let http = TcpListener::bind(http_addr)
         .await
@@ -55,7 +91,7 @@ pub async fn start_web(
         loop {
             match http.accept().await {
                 Ok((stream, _)) => {
-                    tokio::spawn(serve_http(stream, ws_port));
+                    tokio::spawn(serve_http(stream, ws_port, themes.clone()));
                 }
                 Err(e) => {
                     warn!("web http accept error: {}", e);
@@ -103,7 +139,7 @@ pub async fn start_web(
     Ok(())
 }
 
-async fn serve_http(mut stream: TcpStream, ws_port: u16) {
+async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>) {
     let mut buf = [0u8; 2048];
     let n = match stream.read(&mut buf).await {
         Ok(n) if n > 0 => n,
@@ -119,9 +155,12 @@ async fn serve_http(mut stream: TcpStream, ws_port: u16) {
     let (content_type, body): (&str, String) = match path {
         "/" | "/index.html" => (
             "text/html; charset=utf-8",
-            INDEX_HTML.replace("__WS_PORT__", &ws_port.to_string()),
+            INDEX_HTML
+                .replace("__WS_PORT__", &ws_port.to_string())
+                .replace("<!--__HOST_THEME__-->", &themes.style),
         ),
         "/web.js" => ("application/javascript", WEB_JS.to_string()),
+        "/themes.json" => ("application/json", themes.json.clone()),
         _ => {
             let _ = stream
                 .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")

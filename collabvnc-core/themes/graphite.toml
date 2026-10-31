@@ -1,0 +1,31 @@
+# Graphite: near-black surfaces, grey text and a soft white accent.
+# The default theme. Every other theme falls back to these values for any
+# colour it leaves out.
+name = "Graphite"
+description = "Near-black and grey, with a soft white accent"
+
+[colors]
+bg            = "#0b0b0c"
+bg-deep       = "#070708"
+glass         = "rgba(24, 24, 27, 0.55)"
+glass-strong  = "rgba(28, 28, 31, 0.80)"
+panel         = "#141416"
+menu          = "#1c1c1f"
+border        = "rgba(255, 255, 255, 0.09)"
+border-strong = "rgba(255, 255, 255, 0.17)"
+text          = "#ececee"
+text-dim      = "#a1a1aa"
+text-faint    = "#63636b"
+accent        = "#e4e4e7"
+accent2       = "#9a9aa3"
+on-accent     = "#0b0b0c"
+glow          = "#ffffff"
+cursor        = "#3f3f46"
+cursor2       = "#141416"
+green         = "#3ddc97"
+amber         = "#fbbf24"
+red           = "#ff7a8a"
+field1        = "rgba(255, 255, 255, 0.045)"
+field2        = "rgba(255, 255, 255, 0.03)"
+field3        = "rgba(255, 255, 255, 0.025)"
+field4        = "rgba(255, 255, 255, 0.02)"

@@ -2,7 +2,7 @@
 
 A modern, sleek web-based remote desktop application with real-time collaboration features.
 
-![CollabVNC](https://img.shields.io/badge/CollabVNC-alpha%200.0.1-purple)
+![CollabVNC](https://img.shields.io/badge/CollabVNC-alpha%200.0.1-333333)
 ![Rust](https://img.shields.io/badge/Rust-1.75+-orange)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-1.5+-red)
@@ -10,7 +10,7 @@ A modern, sleek web-based remote desktop application with real-time collaboratio
 ## ✨ Features
 
 ### 🎨 Modern UI Design
-- **Dark Theme**: Sleek dark mode with vibrant accent colors
+- **Themes**: Graphite (black and grey) by default, Nebula (the original blue-purple), or your own as a TOML file (see THEMES.md)
 - **Glassmorphism**: Frosted glass effects and backdrop blur
 - **Smooth Animations**: Fluid transitions and micro-interactions
 - **Responsive Layout**: Adapts to all screen sizes
@@ -100,15 +100,9 @@ Display: :0
 
 ### Color Palette
 
-The UI uses a carefully crafted color palette with:
-
-- **Backgrounds**: Deep dark tones with subtle gradients
-- **Accents**: Vibrant colors for visual hierarchy
-  - Primary: `#58a6ff` (Blue)
-  - Secondary: `#238636` (Green)
-  - Danger: `#da3633` (Red)
-  - Warning: `#d29922` (Yellow)
-  - Info: `#1f6feb` (Indigo)
+Colours come from themes, TOML files shared by the desktop and browser
+clients. The default, Graphite, is near-black and grey with a soft white
+accent; Nebula is the original blue-purple. See THEMES.md.
 
 ### Typography
 
@@ -182,15 +176,18 @@ The application adapts to different screen sizes:
 
 ### Theme Colors
 
-Edit `styles.css` to customize the color palette:
+Pick a theme from the desktop client's **⋯** menu or the browser client's
+collab panel, or write your own as a TOML file:
 
-```css
-:root {
-    --accent-primary: #58a6ff;  /* Change primary accent */
-    --bg-primary: #0f1115;       /* Change background */
-    /* ... other variables */
-}
+```toml
+name = "Ocean"
+
+[colors]
+accent = "#38bdf8"
 ```
+
+Colours you leave out come from the default theme. THEMES.md lists every
+colour and where theme files go.
 
 ### Font Settings
 

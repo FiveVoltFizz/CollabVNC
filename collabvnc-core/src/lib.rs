@@ -9,6 +9,7 @@ pub mod chat;
 pub mod annotation;
 pub mod session;
 pub mod collab_wire;
+pub mod theme;
 pub mod version;
 
 // Re-export specific types to avoid ambiguity

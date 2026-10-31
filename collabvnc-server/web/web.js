@@ -565,6 +565,92 @@ connect();
 // =====================================================================
 
 const $ = (id) => document.getElementById(id);
+
+// ---------- Theme ----------
+// A theme is a set of CSS custom properties (--bg, --accent, …) from a TOML
+// file; see THEMES.md. The chosen theme's colours are cached so the next start
+// paints in them at once, before the theme list has loaded.
+const THEME_KEY = 'collabvnc.theme', THEME_VARS_KEY = 'collabvnc.themeVars';
+let themes = [];
+let themeId = localStorage.getItem(THEME_KEY);
+const themeRgb = new Map();   // key -> [r, g, b, a], for canvas drawing
+
+function applyThemeColors(colors) {
+  const root = document.documentElement.style;
+  for (const k in colors) root.setProperty('--' + k, colors[k]);
+  themeRgb.clear();
+}
+try {
+  if (themeId) applyThemeColors(JSON.parse(localStorage.getItem(THEME_VARS_KEY) || '{}'));
+} catch (_) { /* no cached colours: the stylesheet's defaults stand */ }
+
+// A theme colour as rgba() with `alpha` applied, for canvas drawing (canvas
+// can't use CSS variables). Normalised through a canvas, so a theme may use
+// any CSS colour syntax.
+const themeProbe = document.createElement('canvas').getContext('2d');
+function themeRgba(key, alpha = 1) {
+  let c = themeRgb.get(key);
+  if (!c) {
+    const v = getComputedStyle(document.documentElement).getPropertyValue('--' + key).trim();
+    themeProbe.fillStyle = '#000';
+    themeProbe.fillStyle = v || '#000';
+    const s = themeProbe.fillStyle;
+    if (s[0] === '#') {
+      c = [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16), 1];
+    } else {
+      const n = s.match(/[\d.]+/g).map(Number);
+      c = [n[0], n[1], n[2], n.length > 3 ? n[3] : 1];
+    }
+    themeRgb.set(key, c);
+  }
+  return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + c[3] * alpha + ')';
+}
+
+function setTheme(id, remember) {
+  const t = themes.find((x) => x.id === id) || themes[0];
+  if (!t) return;
+  themeId = t.id;
+  applyThemeColors(t.colors);
+  if (remember) {
+    localStorage.setItem(THEME_KEY, t.id);
+    localStorage.setItem(THEME_VARS_KEY, JSON.stringify(t.colors));
+  }
+  if (typeof onThemeChanged === 'function') onThemeChanged();
+}
+
+// The themes come from the host (built-in plus its --data-dir/themes); a
+// viewer who hasn't picked one gets the host's default, already in the page.
+async function loadThemes() {
+  try {
+    const r = await (await fetch('/themes.json', { cache: 'no-store' })).json();
+    themes = r.themes || [];
+    if (themeId && !themes.some((t) => t.id === themeId)) {
+      localStorage.removeItem(THEME_KEY);
+      localStorage.removeItem(THEME_VARS_KEY);
+      themeId = null;
+    }
+    const sel = $('themeSelect');
+    sel.replaceChildren(...themes.map((t) => {
+      const o = document.createElement('option');
+      o.value = t.id;
+      o.textContent = t.name;
+      if (t.description) o.title = t.description;
+      return o;
+    }));
+    sel.hidden = themes.length < 2;
+    setTheme(themeId || r.default, !!themeId);
+  } catch (e) {
+    console.warn('themes unavailable', e);
+  }
+}
+
+function onThemeChanged() {
+  $('themeSelect').value = themeId;
+  if (!$('deskmap').classList.contains('hidden')) drawDeskmap();
+}
+
+$('themeSelect').addEventListener('change', (e) => setTheme(e.target.value, true));
+loadThemes();
 const screenWrap = $('screenWrap');
 const annoCanvas = $('anno');
 const annoCtx = annoCanvas.getContext('2d');
@@ -1777,7 +1863,7 @@ function drawDeskmap() {
   // 1. Every display as a slab. Anything outside them stays empty, so an
   //    L-shaped or staggered desktop shows its true silhouette.
   for (const r of deskRects()) {
-    c.fillStyle = shared(r) ? 'rgba(16,18,38,0.95)' : 'rgba(12,13,26,0.9)';
+    c.fillStyle = shared(r) ? themeRgba('menu', 0.95) : themeRgba('bg', 0.9);
     dmRoundRect(c, mx(r.x), my(r.y), r.w * dmScale, r.h * dmScale, 5);
     c.fill();
   }
@@ -1808,7 +1894,7 @@ function drawDeskmap() {
   const vx = mx(vTL.x), vy = my(vTL.y);
   const vw = Math.max(2, mx(vBR.x) - vx), vh = Math.max(2, my(vBR.y) - vy);
   c.save();
-  c.fillStyle = 'rgba(6,7,16,0.6)';
+  c.fillStyle = themeRgba('bg-deep', 0.6);
   c.beginPath();
   c.rect(0, 0, cw, ch);
   c.rect(vx, vy, vw, vh);
@@ -1820,7 +1906,7 @@ function drawDeskmap() {
   for (const r of deskRects()) {
     c.save();
     c.lineWidth = 1.5;
-    c.strokeStyle = shared(r) ? 'rgba(175,185,255,0.55)' : 'rgba(150,160,255,0.34)';
+    c.strokeStyle = shared(r) ? themeRgba('text', 0.55) : themeRgba('text-dim', 0.34);
     if (!shared(r)) c.setLineDash([5, 4]);
     dmRoundRect(c, mx(r.x), my(r.y), r.w * dmScale, r.h * dmScale, 5);
     c.stroke();
@@ -1838,11 +1924,11 @@ function drawDeskmap() {
     c.shadowColor = 'rgba(0,0,0,0.85)';
     c.shadowBlur = 4;
     c.font = '600 11px "Segoe UI", system-ui, sans-serif';
-    c.fillStyle = isShared ? 'rgba(233,235,245,0.92)' : 'rgba(154,160,192,0.75)';
+    c.fillStyle = isShared ? themeRgba('text', 0.92) : themeRgba('text-dim', 0.75);
     c.fillText(r.w + ' × ' + r.h, x + w / 2, y + h / 2 - (h > 52 ? 8 : 0));
     if (h > 52) {
       c.font = '11px "Segoe UI", system-ui, sans-serif';
-      c.fillStyle = isShared ? 'rgba(154,160,192,0.9)' : 'rgba(154,160,192,0.6)';
+      c.fillStyle = isShared ? themeRgba('text-dim', 0.9) : themeRgba('text-dim', 0.6);
       c.fillText(
         isShared ? (r.x === 0 && r.y === 0 ? 'primary · shared' : 'shared') : 'not shared',
         x + w / 2, y + h / 2 + 8);
@@ -1852,9 +1938,9 @@ function drawDeskmap() {
 
   // 6. The viewport itself.
   c.save();
-  c.strokeStyle = '#6d8bff';
+  c.strokeStyle = themeRgba('accent');
   c.lineWidth = 2;
-  c.shadowColor = 'rgba(109,139,255,0.9)';
+  c.shadowColor = themeRgba('accent', 0.9);
   c.shadowBlur = 10;
   dmRoundRect(c, vx + 1, vy + 1, Math.max(2, vw - 2), Math.max(2, vh - 2), 3);
   c.stroke();

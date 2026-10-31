@@ -164,6 +164,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             app_version,
+            list_themes,
+            open_themes_dir,
             connect_vnc,
             disconnect_vnc,
             poll_sessions,

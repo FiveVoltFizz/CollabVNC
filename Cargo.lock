@@ -482,6 +482,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite 0.21.0",
+ "toml 0.8.23",
  "tracing",
  "vnc-rs",
 ]

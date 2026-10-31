@@ -712,6 +712,8 @@ struct Args {
     /// Windows: capture with `scrap` on the CPU instead of the GPU pipeline.
     #[allow(dead_code)]
     cpu_capture: bool,
+    /// The browser client's theme for viewers who haven't picked one.
+    theme: String,
 }
 
 fn parse_args() -> Result<Args> {
@@ -738,6 +740,7 @@ fn parse_args() -> Result<Args> {
         no_file_transfer: false,
         hw_selftest: false,
         cpu_capture: false,
+        theme: collabvnc_core::theme::DEFAULT.to_string(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -800,6 +803,7 @@ fn parse_args() -> Result<Args> {
                     .context("--web-ws-port must be a number")?
             }
             "--no-web" => args.no_web = true,
+            "--theme" => args.theme = it.next().context("--theme needs a value")?.to_lowercase(),
             "--no-file-transfer" => args.no_file_transfer = true,
             "--hw-selftest" => args.hw_selftest = true,
             "--version" | "-V" => {
@@ -840,6 +844,8 @@ fn parse_args() -> Result<Args> {
                      \x20 --web-port <n>      browser web client HTTP port (default 8080)\n\
                      \x20 --web-ws-port <n>   web client WebSocket port    (default 8081)\n\
                      \x20 --no-web            disable the browser web client\n\
+                     \x20 --theme <id>        browser client theme for viewers who haven't picked one\n\
+                     \x20                     (default graphite; add your own as <data-dir>/themes/<id>.toml)\n\
                      \x20 --no-file-transfer  disable file transfer (clients can otherwise read/write host paths)\n\
                      \x20 --hw-selftest       run the hardware capture + encode pipeline for a few seconds,\n\
                      \x20                     report what ran, and exit (0 = hardware works; macOS, Windows)\n\
@@ -1122,6 +1128,7 @@ async fn main() -> Result<()> {
                 .unwrap_or("5901")
                 .to_string();
             let collab_connect = format!("127.0.0.1:{}", collab_port);
+            let themes = web::WebThemes::load(&args.data_dir.join("themes"), &args.theme);
             match web::start_web(
                 surface.clone(),
                 frame_rx.clone(),
@@ -1136,6 +1143,7 @@ async fn main() -> Result<()> {
                 monitor.clone(),
                 monitor_count,
                 mon_pos.clone(),
+                themes,
             )
             .await
             {
