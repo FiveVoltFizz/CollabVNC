@@ -8,6 +8,19 @@
 </head>
 <body class="rail-closed">
 
+<!-- ======= Window title bar (desktop app on Windows / macOS; see initTitlebar) ======= -->
+<div class="titlebar" id="titlebar" data-tauri-drag-region hidden>
+  <div class="titlebar-controls">
+    <button class="tb-btn" id="tbMinBtn" title="Minimize" aria-label="Minimize">
+      <svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg>
+    </button>
+    <button class="tb-btn" id="tbMaxBtn" title="Maximize" aria-label="Maximize"></button>
+    <button class="tb-btn tb-close" id="tbCloseBtn" title="Close" aria-label="Close">
+      <svg viewBox="0 0 10 10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg>
+    </button>
+  </div>
+</div>
+
 <!-- ======= Workspace tab bar ======= -->
 <header class="tabbar glass">
   <div class="brand">

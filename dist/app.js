@@ -93,6 +93,7 @@ async function loadThemes() {
 
 function onThemeChanged() {
   if (!$('deskmap').hidden) drawDeskmap();
+  syncWindowFrame();
 }
 
 // Troubleshooting switch (persisted): hardware H.264 decode via WebCodecs can
@@ -601,6 +602,87 @@ function renderTabs() {
     nav.appendChild(tab);
   }
   updateChatBadges();
+  syncTabInk();
+  const active = nav.querySelector('.ws-tab.active');
+  if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+}
+
+// ---------- Workspace tab selector ----------
+// The tabs sit in one pill-shaped track. A pill in the accent colour rests on
+// the active tab and glides to whichever tab the mouse is over. The pill is a
+// second copy of the tabs (.ws-tabs-ink: accent background, --on-accent text)
+// clipped to the pill's shape, so the text flips colour exactly at its edge.
+let tabInkOn = null;   // the tab the pill is on: the hovered one, else the active one
+
+function tabsOf(nav) { return [...nav.children].filter((c) => c.classList.contains('ws-tab')); }
+
+// Rebuilds the pill's copy of the tabs; after anything changes their size.
+function syncTabInk() {
+  const nav = $('wsTabs');
+  let ink = nav.querySelector(':scope > .ws-tabs-ink');
+  if (!ink) {
+    ink = document.createElement('div');
+    ink.className = 'ws-tabs-ink';
+    ink.setAttribute('aria-hidden', 'true');
+    nav.appendChild(ink);
+  }
+  ink.replaceChildren(...tabsOf(nav).map((t) => t.cloneNode(true)));
+  const on = tabInkOn && tabInkOn.parentNode === nav ? tabInkOn : nav.querySelector('.ws-tab.active');
+  moveTabInk(on, false);
+}
+
+function moveTabInk(tab, animate = true) {
+  const nav = $('wsTabs');
+  const ink = nav.querySelector(':scope > .ws-tabs-ink');
+  if (!ink) return;
+  tabInkOn = tab;
+  if (!tab) { ink.style.opacity = '0'; return; }
+  const i = tabsOf(nav).indexOf(tab);
+  [...ink.children].forEach((c, j) => c.classList.toggle('hover', j === i && tab.matches(':hover')));
+  const top = tab.offsetTop, left = tab.offsetLeft;
+  const right = ink.offsetWidth - left - tab.offsetWidth;
+  const bottom = ink.offsetHeight - top - tab.offsetHeight;
+  ink.classList.toggle('no-anim', !animate);
+  if (!animate) void ink.offsetWidth; // apply the jump before re-enabling the transition
+  ink.style.clipPath = 'inset(' + top + 'px ' + right + 'px ' + bottom + 'px ' + left + 'px round 999px)';
+  ink.style.opacity = '1';
+  if (!animate) requestAnimationFrame(() => ink.classList.remove('no-anim'));
+}
+
+function initTabSelector() {
+  const nav = $('wsTabs');
+  nav.addEventListener('mouseover', (e) => {
+    const tab = e.target.closest('.ws-tab');
+    if (!tab || tab.parentNode !== nav) return;
+    if (tab !== tabInkOn) moveTabInk(tab);
+    // The pill hides the real ✎ / × under it; light up its copy instead.
+    const i = tabsOf(nav).indexOf(tab);
+    const copy = nav.querySelector(':scope > .ws-tabs-ink').children[i];
+    const hot = e.target.closest('button');
+    copy.querySelectorAll('button').forEach((b) =>
+      b.classList.toggle('hot', !!hot && b.className.split(' ')[0] === hot.className.split(' ')[0]));
+    copy.classList.add('hover');
+  });
+  nav.addEventListener('mouseleave', () => {
+    const ink = nav.querySelector(':scope > .ws-tabs-ink');
+    if (ink) ink.querySelectorAll('.hover, .hot').forEach((c) => c.classList.remove('hover', 'hot'));
+    moveTabInk(nav.querySelector('.ws-tab.active'));
+  });
+
+  // A mouse wheel scrolls the tabs sideways, smoothly, when they overflow.
+  let target = null, settle = null;
+  nav.addEventListener('wheel', (e) => {
+    if (nav.scrollWidth <= nav.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    const max = nav.scrollWidth - nav.clientWidth;
+    target = Math.max(0, Math.min(max, (target === null ? nav.scrollLeft : target) + e.deltaY));
+    nav.scrollTo({ left: target, behavior: 'smooth' });
+    clearTimeout(settle);
+    settle = setTimeout(() => { target = null; }, 300);
+  }, { passive: false });
+
+  // Fonts loading or the window resizing can change the tabs' widths.
+  new ResizeObserver(() => syncTabInk()).observe(nav);
 }
 
 function renameWorkspace(ws, tab, nameEl) {
@@ -608,10 +690,12 @@ function renameWorkspace(ws, tab, nameEl) {
   input.value = ws.name;
   input.maxLength = 30;
   tab.replaceChild(input, nameEl);
+  $('wsTabs').classList.add('renaming');
   input.focus();
   input.select();
   const commit = () => {
     ws.name = input.value.trim() || ws.name;
+    $('wsTabs').classList.remove('renaming');
     persistWorkspaces();
     renderTabs();
   };
@@ -1408,6 +1492,7 @@ function toggleMute(connId) {
 /// Refresh per-tile unread pills (active workspace) and the per-workspace-tab
 /// unread badge, so each tab shows the count of new chats originating in it.
 function updateChatBadges() {
+  let badgesChanged = false;
   for (const ws of workspaces) {
     let wsTotal = 0;
     for (const conn of ws.connections) {
@@ -1425,10 +1510,15 @@ function updateChatBadges() {
     }
     const wb = wsBadges.get(ws.id);
     if (wb) {
-      wb.hidden = wsTotal === 0;
-      wb.textContent = wsTotal > 99 ? '99+' : String(wsTotal);
+      const text = wsTotal > 99 ? '99+' : String(wsTotal);
+      if (wb.hidden !== (wsTotal === 0) || wb.textContent !== text) {
+        wb.hidden = wsTotal === 0;
+        wb.textContent = text;
+        badgesChanged = true;
+      }
     }
   }
+  if (badgesChanged) syncTabInk();
 }
 
 /// Auto-dismissing pop-up for a new chat message; click opens that session.
@@ -2680,6 +2770,70 @@ function renderDockThumbs() {
     if (!s || !s.tileCanvas || !s.tileCanvas.width) continue;
     try { ctx.drawImage(s.tileCanvas, 0, 0, ctx.canvas.width, ctx.canvas.height); } catch (_) {}
   }
+}
+
+// ---------- Window title bar ----------
+// On Windows and macOS the desktop app draws its own title bar, in the theme's
+// colours: tauri.windows.conf.json turns the system one off, and
+// tauri.macos.conf.json lays it over the page, keeping the traffic lights. On
+// Linux, or with this page open in a browser, the system's stays.
+const IS_WIN = /Win/i.test(navigator.platform || '');
+const IN_APP = !!window.__TAURI__ || location.protocol === 'tauri:' ||
+               location.hostname === 'tauri.localhost';
+const HAS_TITLEBAR = IN_APP && (IS_WIN || IS_MAC);
+
+const TB_MAXIMIZE = '<svg viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" rx="1.5"/></svg>';
+const TB_RESTORE = '<svg viewBox="0 0 10 10"><path d="M2.5 2.5v-1a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1"/>' +
+                   '<rect x="0.5" y="2.5" width="7" height="7" rx="1"/></svg>';
+
+function initTitlebar() {
+  if (!HAS_TITLEBAR) return;
+  const body = document.body;
+  body.classList.add('has-titlebar', IS_MAC ? 'titlebar-mac' : 'titlebar-win', 'window-focused');
+  $('titlebar').prepend(document.querySelector('.tabbar .brand'));
+  $('titlebar').hidden = false;
+  $('tbMaxBtn').innerHTML = TB_MAXIMIZE;
+
+  const win = tauriAppWindow;
+  $('tbMinBtn').addEventListener('click', () => win() && win().minimize());
+  $('tbMaxBtn').addEventListener('click', () => win() && win().toggleMaximize());
+  $('tbCloseBtn').addEventListener('click', () => win() && win().close());
+  window.addEventListener('focus', () => body.classList.add('window-focused'));
+  window.addEventListener('blur', () => body.classList.remove('window-focused'));
+
+  // The maximize button turns into "restore" while maximized, and the bar
+  // steps aside in OS fullscreen (macOS's green button, say) as it does in
+  // the app's own. Checked once per burst of resize events.
+  let pending = false;
+  const sync = () => {
+    const w = win();
+    if (!w || pending) return;
+    pending = true;
+    requestAnimationFrame(async () => {
+      pending = false;
+      try {
+        const [max, full] = await Promise.all([w.isMaximized(), w.isFullscreen()]);
+        $('tbMaxBtn').innerHTML = max ? TB_RESTORE : TB_MAXIMIZE;
+        $('tbMaxBtn').title = max ? 'Restore' : 'Maximize';
+        body.classList.toggle('os-fullscreen', full);
+      } catch (_) { /* the window API isn't up yet; the next resize retries */ }
+    });
+  };
+  const w = win();
+  if (w && typeof w.onResized === 'function') w.onResized(sync);
+  sync();
+}
+
+// Windows 11 draws a thin border round the window; colour it like the bar's
+// edge. A theme colour may be translucent, so it's laid over the background.
+function syncWindowFrame() {
+  if (!HAS_TITLEBAR || !IS_WIN || !_invoke) return;
+  themeRgba('border-strong');
+  themeRgba('bg-deep');
+  const [r, g, b, a] = themeRgb.get('border-strong'), under = themeRgb.get('bg-deep');
+  const hex = '#' + [r, g, b].map((v, i) =>
+    Math.round(v * a + under[i] * (1 - a)).toString(16).padStart(2, '0')).join('');
+  invoke('set_window_frame', { color: hex }).catch((e) => log('set_window_frame failed: ' + e));
 }
 
 // ---------- True fullscreen (the monitor becomes a remote portal) ----------
@@ -4095,6 +4249,9 @@ document.addEventListener('DOMContentLoaded', () => {
     openAppMenu();
   });
   $('debugCloseBtn').addEventListener('click', () => { $('debugDrawer').hidden = true; });
+
+  initTitlebar();
+  initTabSelector();
 
   // Start the global frame loop
   requestAnimationFrame(frameLoop);

@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use collabvnc_tauri::chrome;
 use collabvnc_tauri::commands::*;
 use collabvnc_vnc::{SharedFramebuffer, TileQueue};
 use tauri::Manager;
@@ -127,6 +128,9 @@ fn main() {
                 *state.data_dir.lock().unwrap() = Some(dir);
             }
             app.manage(state);
+            if let Some(window) = app.get_window("main") {
+                chrome::init(&window);
+            }
             Ok(())
         })
         // Binary frame transport, one endpoint for all sessions:
@@ -166,6 +170,7 @@ fn main() {
             app_version,
             list_themes,
             open_themes_dir,
+            chrome::set_window_frame,
             connect_vnc,
             disconnect_vnc,
             poll_sessions,

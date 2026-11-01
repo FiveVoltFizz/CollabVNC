@@ -1,0 +1,78 @@
+//! The window frame.
+//!
+//! The app draws its own themed title bar on Windows and macOS. On macOS the
+//! system one is an overlay over the page (tauri.macos.conf.json), keeping the
+//! traffic lights and the native rounded corners. On Windows the window has no
+//! decorations at all (tauri.windows.conf.json), which would also cost it the
+//! drop shadow and Windows 11's rounded corners; `init` asks the DWM for both
+//! back, and `set_window_frame` colours its thin border to match the theme.
+
+/// Restores the frame's shadow and rounded corners on an undecorated window.
+pub fn init(window: &tauri::Window) {
+    #[cfg(windows)]
+    imp::init(window);
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+/// Colours the window border (`#rrggbb`). Windows 11 only; elsewhere, and on
+/// Windows 10, nothing happens.
+#[tauri::command]
+pub fn set_window_frame(window: tauri::Window, color: String) -> Result<(), String> {
+    let hex = color.strip_prefix('#').filter(|h| h.len() == 6);
+    let rgb = hex
+        .and_then(|h| u32::from_str_radix(h, 16).ok())
+        .ok_or_else(|| format!("not a #rrggbb colour: {color}"))?;
+    #[cfg(windows)]
+    imp::set_border(&window, rgb);
+    #[cfg(not(windows))]
+    let _ = (window, rgb);
+    Ok(())
+}
+
+#[cfg(windows)]
+mod imp {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+    use windows_sys::Win32::UI::Controls::MARGINS;
+
+    /// The window's handle, if it's one we draw the title bar for.
+    fn hwnd(window: &tauri::Window) -> Option<isize> {
+        if window.is_decorated().unwrap_or(true) {
+            return None;
+        }
+        window.hwnd().ok().map(|h| h.0)
+    }
+
+    fn set_attribute<T>(hwnd: isize, attribute: i32, value: &T) {
+        // Fails harmlessly where the attribute doesn't exist (Windows 10).
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                attribute as u32,
+                value as *const T as *const _,
+                std::mem::size_of::<T>() as u32,
+            );
+        }
+    }
+
+    pub fn init(window: &tauri::Window) {
+        let Some(hwnd) = hwnd(window) else { return };
+        // A one-pixel sliver of DWM frame is enough for the system to draw the
+        // shadow (and, on Windows 11, round the corners); the page covers it.
+        let margins = MARGINS { cxLeftWidth: 1, cxRightWidth: 1, cyTopHeight: 1, cyBottomHeight: 1 };
+        unsafe {
+            DwmExtendFrameIntoClientArea(hwnd, &margins);
+        }
+        set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
+    }
+
+    pub fn set_border(window: &tauri::Window, rgb: u32) {
+        let Some(hwnd) = hwnd(window) else { return };
+        // COLORREF is 0x00BBGGRR.
+        let colorref = ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff);
+        set_attribute(hwnd, DWMWA_BORDER_COLOR, &colorref);
+    }
+}

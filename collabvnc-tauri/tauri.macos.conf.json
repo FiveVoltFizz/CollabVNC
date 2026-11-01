@@ -1,0 +1,16 @@
+{
+  "tauri": {
+    "windows": [
+      {
+        "label": "main",
+        "fullscreen": false,
+        "resizable": true,
+        "title": "CollabVNC",
+        "width": 1024,
+        "height": 768,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ]
+  }
+}

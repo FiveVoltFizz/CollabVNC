@@ -11,6 +11,7 @@ A modern, sleek web-based remote desktop application with real-time collaboratio
 
 ### 🎨 Modern UI Design
 - **Themes**: Graphite (black and grey) by default, Nebula (the original blue-purple), or your own as a TOML file (see THEMES.md)
+- **Custom Title Bar**: The desktop app draws its own, in the theme's colours, with rounded window corners (Windows 11's native ones, and macOS's with the traffic lights kept)
 - **Glassmorphism**: Frosted glass effects and backdrop blur
 - **Smooth Animations**: Fluid transitions and micro-interactions
 - **Responsive Layout**: Adapts to all screen sizes
