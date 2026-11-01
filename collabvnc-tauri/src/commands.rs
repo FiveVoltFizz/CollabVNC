@@ -24,6 +24,8 @@ pub struct SessionHandle {
     pub collab: Option<Arc<CollabClient>>,
     /// Compressed-tile queue for browser-side decode (CollabVNC servers only).
     pub tiles: Option<Arc<TileQueue>>,
+    /// Pauses the tiles while the page isn't reading them (see `set_tiles_paused`).
+    pub tiles_paused: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 pub struct AppState {
@@ -183,14 +185,16 @@ pub async fn connect_vnc(
 
     // Browser-side decode: only for our own server (whose Tight subset the JS
     // decoder understands). General TightVNC servers keep the in-Rust decode.
-    let tiles: Option<Arc<TileQueue>> = if browser_decode.unwrap_or(false)
+    let (tiles, tiles_paused) = if browser_decode.unwrap_or(false)
         && client.server_name().as_deref() == Some("CollabVNC")
     {
         let q = Arc::new(TileQueue::new(Vec::new()));
         client.set_tile_queue(q.clone());
-        Some(q)
+        let (pause_tx, pause_rx) = tokio::sync::watch::channel(false);
+        client.set_pause_channel(pause_rx);
+        (Some(q), Some(pause_tx))
     } else {
-        None
+        (None, None)
     };
     let has_browser_decode = tiles.is_some();
 
@@ -249,6 +253,7 @@ pub async fn connect_vnc(
             port,
             collab,
             tiles,
+            tiles_paused,
         },
     );
 
@@ -301,6 +306,21 @@ pub async fn collab_status(sid: u32, state: State<'_, AppState>) -> Result<Colla
         }),
         None => Ok(CollabStatus { remote: false, users: vec![] }),
     }
+}
+
+/// Pause or resume a browser-decode session's tiles. The page pauses them
+/// while it isn't reading them (the expanded session while H.264 drives the
+/// view, sessions in other workspaces), since the queue would otherwise fill
+/// and drop its oldest tiles, losing parts of the picture. Resuming asks the
+/// server for a full frame. Does nothing for other sessions.
+#[tauri::command]
+pub async fn set_tiles_paused(sid: u32, paused: bool, state: State<'_, AppState>) -> Result<(), String> {
+    let sessions = state.sessions.lock().unwrap();
+    let h = sessions.get(&sid).ok_or("No such session")?;
+    if let Some(tx) = &h.tiles_paused {
+        tx.send_replace(paused);
+    }
+    Ok(())
 }
 
 #[tauri::command]

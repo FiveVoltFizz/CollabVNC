@@ -631,6 +631,18 @@ function syncTabInk() {
   moveTabInk(on, false);
 }
 
+// The pill's clip, inset from the ink layer's edges to the tab's. The edges are
+// snapped to device pixels: the track can sit at a fractional position (it is
+// centred in the bar), and its background snaps to whole pixels while a
+// clip-path does not, which would leave the pill's flat top and bottom as
+// half-covered grey lines.
+function pillInset(ink, tab) {
+  const d = window.devicePixelRatio || 1;
+  const snap = (v) => Math.round(v * d) / d;
+  const r = ink.getBoundingClientRect(), t = tab.getBoundingClientRect();
+  return [snap(t.top) - r.top, r.right - snap(t.right), r.bottom - snap(t.bottom), snap(t.left) - r.left];
+}
+
 function moveTabInk(tab, animate = true) {
   const nav = $('wsTabs');
   const ink = nav.querySelector(':scope > .ws-tabs-ink');
@@ -639,9 +651,7 @@ function moveTabInk(tab, animate = true) {
   if (!tab) { ink.style.opacity = '0'; return; }
   const i = tabsOf(nav).indexOf(tab);
   [...ink.children].forEach((c, j) => c.classList.toggle('hover', j === i && tab.matches(':hover')));
-  const top = tab.offsetTop, left = tab.offsetLeft;
-  const right = ink.offsetWidth - left - tab.offsetWidth;
-  const bottom = ink.offsetHeight - top - tab.offsetHeight;
+  const [top, right, bottom, left] = pillInset(ink, tab);
   ink.classList.toggle('no-anim', !animate);
   if (!animate) void ink.offsetWidth; // apply the jump before re-enabling the transition
   ink.style.clipPath = 'inset(' + top + 'px ' + right + 'px ' + bottom + 'px ' + left + 'px round 999px)';
@@ -900,10 +910,17 @@ function renderGrid() {
     // Bind (or rebind) the live session's canvas; force a full repaint.
     const s = live.get(conn.id);
     if (s) {
+      const old = s.tileCanvas;
       s.tileCanvas = canvas;
       s.tileCtx = canvas.getContext('2d', { alpha: false }); // opaque framebuffer, see bigCtx
       if (s.fbW) { canvas.width = s.fbW; canvas.height = s.fbH; }
       s.lastFrame = 0;
+      // Browser-decode sessions only ever receive changed tiles, and the
+      // old canvas holds the only full picture: carry it over, or the new
+      // tile stays black where the screen hasn't changed since.
+      if (s.browserDecode && old && old !== canvas && old.width) {
+        try { s.tileCtx.drawImage(old, 0, 0); } catch (_) {}
+      }
     }
   }
   updateStatusUI();
@@ -1444,12 +1461,29 @@ function drawTileOp(ctx, op) {
 let fpsCount = 0;
 let fpsTime = 0;
 
+// Browser-decode tiles are deltas queued in the backend, and the queue drops
+// its oldest when nothing drains it — losing parts of the picture. So pause a
+// session's tiles while the loop below doesn't read them (the expanded
+// session while H.264 drives the view, sessions in other workspaces); resuming
+// brings a full frame that repaints the tile.
+function syncTilePause(ws) {
+  const shown = new Set(ws.connections.map((c) => c.id));
+  for (const [connId, s] of live) {
+    if (!s.browserDecode || !s.sid || s.status !== 'connected') continue;
+    const paused = !shown.has(connId) || (connId === expandedConn && videoActive);
+    if (paused === !!s.tilesPaused) continue;
+    s.tilesPaused = paused;
+    invoke('set_tiles_paused', { sid: s.sid, paused }).catch((e) => log('set_tiles_paused failed: ' + e));
+  }
+}
+
 function frameLoop() {
   requestAnimationFrame(frameLoop);
   tick++;
 
   const ws = activeWs();
   if (!ws || !frameUrl) return;
+  if (tick % 4 === 0) syncTilePause(ws);
 
   for (const conn of ws.connections) {
     const s = live.get(conn.id);

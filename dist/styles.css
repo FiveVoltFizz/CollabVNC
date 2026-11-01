@@ -680,8 +680,20 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
 .expand-view[data-edge="right"] .win-ctl span { display: none; }
 .expand-view[data-edge="left"] .fps-badge,
 .expand-view[data-edge="right"] .fps-badge { min-width: 0; padding: 2px 4px; font-size: 9px; }
+/* The display picker becomes a button the size of the others: the icon, with
+   the dropdown laid invisibly over it, so a click still opens the list. */
+.expand-view[data-edge="left"] .expand-monitor,
+.expand-view[data-edge="right"] .expand-monitor {
+  position: relative; justify-content: center; flex-shrink: 0;
+  width: 29px; height: 29px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+.expand-view[data-edge="left"] .expand-monitor:hover,
+.expand-view[data-edge="right"] .expand-monitor:hover { background: var(--glass-light); color: var(--text); }
+.expand-view[data-edge="left"] .expand-monitor svg,
+.expand-view[data-edge="right"] .expand-monitor svg { width: 15px; height: 15px; }
 .expand-view[data-edge="left"] .expand-monitor select,
-.expand-view[data-edge="right"] .expand-monitor select { max-width: 56px; }
+.expand-view[data-edge="right"] .expand-monitor select { position: absolute; inset: 0; width: 100%; opacity: 0; }
 .expand-view[data-edge="left"] .expand-top .win-controls,
 .expand-view[data-edge="right"] .expand-top .win-controls {
   flex-direction: column; margin: 2px 0 0; padding: 6px 0 0;
@@ -775,7 +787,9 @@ body.collab-off #fsChatBtn { display: none !important; }
 /* Stage fills the whole area below the topbar; the chat sidebar floats over
    it (absolute) instead of taking row space, so the framebuffer goes full
    width under the chat — same as fullscreen. */
-.expand-body { flex: 1; display: flex; min-height: 0; position: relative; }
+/* Clips the switcher drawer: closed, it slides out past the right edge, and
+   with the toolbar down that side it would otherwise sit on top of it. */
+.expand-body { flex: 1; display: flex; min-height: 0; position: relative; overflow: hidden; }
 
 .expand-stage {
   position: relative;

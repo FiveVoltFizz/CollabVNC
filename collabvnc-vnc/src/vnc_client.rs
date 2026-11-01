@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{error, info, warn};
 
 use crate::vnc_protocol::{
@@ -101,6 +101,14 @@ impl VncClient {
     pub fn set_tile_queue(&mut self, queue: Arc<TileQueue>) {
         if let Some(protocol) = &mut self.protocol {
             protocol.set_tile_queue(queue);
+        }
+    }
+
+    /// Pause/resume channel for screen updates (before calling start); see
+    /// `VncProtocol::set_pause_channel`.
+    pub fn set_pause_channel(&mut self, rx: watch::Receiver<bool>) {
+        if let Some(protocol) = &mut self.protocol {
+            protocol.set_pause_channel(rx);
         }
     }
 

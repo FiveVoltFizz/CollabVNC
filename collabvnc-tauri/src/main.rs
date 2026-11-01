@@ -177,6 +177,7 @@ fn main() {
             collab_status,
             send_input,
             send_key,
+            set_tiles_paused,
             ping,
             list_workspaces,
             save_workspaces,

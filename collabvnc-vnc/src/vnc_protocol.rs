@@ -20,7 +20,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
 // RFB encodings we support, in order of preference.
@@ -334,6 +334,7 @@ pub struct VncProtocol {
     framebuffer: Option<Arc<SharedFramebuffer>>,
     input_rx: Option<mpsc::UnboundedReceiver<InputEvent>>,
     tile_queue: Option<Arc<TileQueue>>,
+    pause_rx: Option<watch::Receiver<bool>>,
     clip_tx: Option<mpsc::UnboundedSender<String>>,
     running: bool,
 }
@@ -349,6 +350,7 @@ impl VncProtocol {
             framebuffer: None,
             input_rx: None,
             tile_queue: None,
+            pause_rx: None,
             clip_tx: None,
             running: false,
         }
@@ -358,6 +360,15 @@ impl VncProtocol {
     /// instead of decoding them in Rust.
     pub fn set_tile_queue(&mut self, queue: Arc<TileQueue>) {
         self.tile_queue = Some(queue);
+    }
+
+    /// Pause and resume screen updates. While the value is true the loop stops
+    /// asking the server for updates, so nothing is sent or queued; when it
+    /// turns false the next request is a full (non-incremental) one, so
+    /// whatever the queue's reader missed is repainted. For browser-side decode,
+    /// whose tiles pile up (and the oldest are dropped) while nothing drains them.
+    pub fn set_pause_channel(&mut self, rx: watch::Receiver<bool>) {
+        self.pause_rx = Some(rx);
     }
 
     /// Where to deliver clipboard text received from the server (ServerCutText).
@@ -572,6 +583,7 @@ impl VncProtocol {
             .take()
             .ok_or_else(|| anyhow::anyhow!("Not connected"))?;
         let mut input_rx = self.input_rx.take();
+        let mut pause_rx = self.pause_rx.take();
         let tile_queue = self.tile_queue.clone();
         let clip_tx = self.clip_tx.clone();
 
@@ -582,8 +594,11 @@ impl VncProtocol {
 
         // First request is non-incremental (full frame); every subsequent
         // request is incremental. Exactly one request is outstanding at any
-        // time, pipelined before decode (TurboVNC-style).
+        // time, pipelined before decode (TurboVNC-style) — none while paused.
         send_update_request(&mut writer, 0, 0, width, height, false).await?;
+        let mut outstanding = true;
+        let mut paused = false;
+        let mut want_full = false;
 
         loop {
             let mut msg_type = [0u8; 1];
@@ -617,6 +632,26 @@ impl VncProtocol {
                         }
                         continue;
                     }
+                    r = changed(&mut pause_rx) => {
+                        match r {
+                            Some(now) if now != paused => {
+                                paused = now;
+                                if !paused {
+                                    // Resume with a full frame: now if nothing is
+                                    // in flight, else as the next request.
+                                    if outstanding {
+                                        want_full = true;
+                                    } else {
+                                        send_update_request(&mut writer, 0, 0, width, height, false).await?;
+                                        outstanding = true;
+                                    }
+                                }
+                            }
+                            Some(_) => {}
+                            None => pause_rx = None, // sender gone: never paused again
+                        }
+                        continue;
+                    }
                 }
             } else if reader.read_exact(&mut msg_type).await.is_err() {
                 break;
@@ -626,7 +661,12 @@ impl VncProtocol {
                 0 => {
                     // FramebufferUpdate. Pipeline the next (incremental)
                     // request immediately so the server works while we decode.
-                    send_update_request(&mut writer, 0, 0, width, height, true).await?;
+                    outstanding = false;
+                    if !paused {
+                        let incremental = !std::mem::take(&mut want_full);
+                        send_update_request(&mut writer, 0, 0, width, height, incremental).await?;
+                        outstanding = true;
+                    }
 
                     if let Err(e) = handle_framebuffer_update(
                         &mut reader,
@@ -747,6 +787,18 @@ fn encode_input_events(events: &[InputEvent]) -> Vec<u8> {
     }
     flush_ptr(&mut buf, &mut pending_ptr);
     buf
+}
+
+/// The pause channel's next value; never resolves without a channel, and
+/// resolves to None once the sender is gone.
+async fn changed(rx: &mut Option<watch::Receiver<bool>>) -> Option<bool> {
+    match rx {
+        Some(rx) => match rx.changed().await {
+            Ok(()) => Some(*rx.borrow_and_update()),
+            Err(_) => None,
+        },
+        None => std::future::pending().await,
+    }
 }
 
 /// Send a FramebufferUpdateRequest.

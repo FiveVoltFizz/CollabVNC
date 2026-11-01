@@ -1150,9 +1150,14 @@ for (const tab of document.querySelectorAll('.tab')) {
   const active = () => track.querySelector('.tab.active');
   function move(tab, animate = true) {
     if (!tab || !track.offsetWidth) return;   // the panel is closed
-    const top = tab.offsetTop, left = tab.offsetLeft;
-    const right = ink.offsetWidth - left - tab.offsetWidth;
-    const bottom = ink.offsetHeight - top - tab.offsetHeight;
+    // Edges snapped to device pixels: the track's background snaps to whole
+    // pixels but a clip-path does not, so at a fractional position the pill's
+    // flat top and bottom would be half-covered grey lines.
+    const d = window.devicePixelRatio || 1;
+    const snap = (v) => Math.round(v * d) / d;
+    const r = ink.getBoundingClientRect(), t = tab.getBoundingClientRect();
+    const top = snap(t.top) - r.top, left = snap(t.left) - r.left;
+    const right = r.right - snap(t.right), bottom = r.bottom - snap(t.bottom);
     ink.classList.toggle('no-anim', !animate);
     if (!animate) void ink.offsetWidth;
     ink.style.clipPath = 'inset(' + top + 'px ' + right + 'px ' + bottom + 'px ' + left + 'px round 999px)';
