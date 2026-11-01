@@ -60,6 +60,8 @@ pub const KEYS: &[(&str, &str)] = &[
 const BUILTIN: &[(&str, &str)] = &[
     ("graphite", include_str!("../themes/graphite.toml")),
     ("nebula", include_str!("../themes/nebula.toml")),
+    ("emerald", include_str!("../themes/emerald.toml")),
+    ("abyss", include_str!("../themes/abyss.toml")),
 ];
 
 /// A loaded theme. `colors` holds every one of the [`KEYS`].
@@ -290,9 +292,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
 
         let ids: Vec<&str> = themes.themes.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["graphite", "nebula", "ocean"]);
-        assert_eq!(themes.themes[1].name, "My Nebula");
-        assert!(!themes.themes[1].builtin);
+        assert_eq!(ids, ["graphite", "abyss", "emerald", "nebula", "ocean"]);
+        assert_eq!(themes.themes[3].name, "My Nebula");
+        assert!(!themes.themes[3].builtin);
         assert_eq!(themes.errors.len(), 1);
         assert!(themes.errors[0].starts_with("broken.toml: unknown colour"), "{:?}", themes.errors);
     }
