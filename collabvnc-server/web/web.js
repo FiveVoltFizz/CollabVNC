@@ -1128,6 +1128,46 @@ for (const tab of document.querySelectorAll('.tab')) {
     if (tab.dataset.tab === 'files' && !$('ftList').childElementCount) ftList('');
   });
 }
+
+// The panel tabs' sliding pill (the same as the desktop app's workspace tabs).
+// It rests on the open tab and glides to the hovered one. It's a copy of the
+// tabs in --on-accent on an accent background, clipped to the pill's shape,
+// so the text flips colour exactly at its edge.
+(() => {
+  const track = document.querySelector('.panel-head .tabs');
+  const tabs = [...track.querySelectorAll('.tab')];
+  const ink = document.createElement('div');
+  ink.className = 'tabs-ink';
+  ink.setAttribute('aria-hidden', 'true');
+  ink.append(...tabs.map((t) => {
+    const copy = document.createElement('span');
+    copy.className = 'tab-copy';
+    copy.textContent = t.textContent;
+    return copy;
+  }));
+  track.appendChild(ink);
+
+  const active = () => track.querySelector('.tab.active');
+  function move(tab, animate = true) {
+    if (!tab || !track.offsetWidth) return;   // the panel is closed
+    const top = tab.offsetTop, left = tab.offsetLeft;
+    const right = ink.offsetWidth - left - tab.offsetWidth;
+    const bottom = ink.offsetHeight - top - tab.offsetHeight;
+    ink.classList.toggle('no-anim', !animate);
+    if (!animate) void ink.offsetWidth;
+    ink.style.clipPath = 'inset(' + top + 'px ' + right + 'px ' + bottom + 'px ' + left + 'px round 999px)';
+    ink.style.opacity = '1';
+    if (!animate) requestAnimationFrame(() => ink.classList.remove('no-anim'));
+  }
+  track.addEventListener('mouseover', (e) => {
+    const tab = e.target.closest('.tab');
+    if (tab) move(tab);
+  });
+  track.addEventListener('mouseleave', () => move(active()));
+  for (const t of tabs) t.addEventListener('click', () => move(t));
+  // Opening the panel (or fonts loading) sizes the track.
+  new ResizeObserver(() => move(active(), false)).observe(track);
+})();
 $('chatForm').addEventListener('submit', submitChat);
 $('nameInput').value = userName;
 $('nameInput').addEventListener('change', () => {

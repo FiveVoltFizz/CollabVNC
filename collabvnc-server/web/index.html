@@ -38,11 +38,16 @@
   :root {
     /* Derived from the theme. */
     --dim: var(--text-dim); --danger: var(--red); --success: var(--green);
-    --surface: rgba(255,255,255,0.05); --surface-hover: rgba(255,255,255,0.09);
+    --surface: color-mix(in srgb, var(--text) 5%, transparent);
+    --surface-hover: color-mix(in srgb, var(--text) 9%, transparent);
+    /* Flat and compact, like the desktop app: hairline borders, small radii. */
+    --radius: 7px; --radius-sm: 5px;
+    --shadow: 0 4px 14px rgba(0,0,0,0.35);
+    --font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; background: var(--bg); color: var(--text);
-    font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden;
+    font-family: var(--font); font-size: 13px; overflow: hidden;
     /* Touch-drag must never select page text. */
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   input, textarea { -webkit-user-select: text; user-select: text; }
@@ -50,22 +55,19 @@
      layout fits without vertical scrolling; vh is the fallback. */
   #app { display: flex; height: 100vh; height: 100dvh; }
   #stage { position: relative; flex: 1; min-width: 0; display: flex; align-items: safe center; justify-content: safe center;
-    background:
-      radial-gradient(900px 600px at 20% 0%, var(--field1), transparent 55%),
-      radial-gradient(900px 600px at 90% 10%, var(--field2), transparent 55%),
-      var(--bg); overflow: hidden; }
-  #stage { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--accent) transparent; }
-  #stage::-webkit-scrollbar { width: 12px; height: 12px; }
-  #stage::-webkit-scrollbar-track { background: color-mix(in srgb, var(--bg) 60%, transparent); }
+    background: var(--bg); overflow: hidden; }
+  #stage { overflow: auto; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent; }
+  #stage::-webkit-scrollbar { width: 10px; height: 10px; }
+  #stage::-webkit-scrollbar-track { background: transparent; }
   #stage::-webkit-scrollbar-thumb {
-    background: linear-gradient(var(--accent), var(--accent2));
-    border-radius: 8px; border: 3px solid transparent; background-clip: padding-box; }
-  #stage::-webkit-scrollbar-thumb:hover { background: var(--accent); background-clip: padding-box; }
+    background: color-mix(in srgb, var(--text) 18%, transparent);
+    border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+  #stage::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--text) 30%, transparent); background-clip: padding-box; }
   #stage::-webkit-scrollbar-corner { background: transparent; }
   #screenWrap { position: relative; line-height: 0; }
   /* Default (fit) sizing; JS overrides width/height for zoom/native. */
   #screen { display: block; image-rendering: auto; touch-action: none;
-    box-shadow: 0 20px 60px rgba(0,0,0,0.6); outline: none; cursor: none; }
+    box-shadow: 0 8px 28px rgba(0,0,0,0.5); outline: none; cursor: none; }
   /* Fit mode sizes the canvas explicitly in JS (applyScale) so it scales UP as
      well as down to fill the stage; no CSS max-* caps needed here. */
   .overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -74,9 +76,9 @@
   #notes { z-index: 11; pointer-events: none; }
   #screenWrap.note #screen { cursor: copy; }
 
-  /* Custom remote pointer — gradient arrow matching the desktop client */
+  /* Custom remote pointer, matching the desktop client */
   #cursor { position: fixed; left: 0; top: 0; z-index: 45; pointer-events: none;
-    filter: drop-shadow(0 2px 5px rgba(0,0,0,0.6)) drop-shadow(0 0 8px color-mix(in srgb, var(--glow) 45%, transparent));
+    filter: drop-shadow(0 1px 3px rgba(0,0,0,0.6));
     will-change: transform; }
   #cursor.hidden { display: none; }
 
@@ -87,9 +89,9 @@
      map is open is useful anyway; the map redraws to match. */
   #viewbar { position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 70;
     display: flex; align-items: center; flex-wrap: wrap; justify-content: center;
-    gap: 6px; row-gap: 5px; padding: 5px 9px; max-width: calc(100vw - 16px);
-    background: color-mix(in srgb, var(--menu) 82%, transparent); backdrop-filter: blur(12px);
-    border: 1px solid var(--border-strong); border-radius: 12px; font-size: 13px; }
+    gap: 3px; row-gap: 4px; padding: 3px 5px; max-width: calc(100vw - 16px);
+    background: var(--panel); box-shadow: var(--shadow);
+    border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: 12px; }
   /* Mobile / narrow layout: span the top edge, compact controls, icons only.
      The bar still wraps so EVERY control stays visible and tappable. */
   @media (max-width: 640px) {
@@ -101,7 +103,7 @@
     .vb-mon > span { display: none; }          /* drop the "Display" word, keep select */
   }
   #viewbar .vbtn { background: transparent; border: none; color: var(--dim); cursor: pointer;
-    border-radius: 7px; padding: 4px 9px; font-size: 13px; }
+    border-radius: var(--radius-sm); padding: 3px 8px; font-size: 12px; font-family: inherit; }
   /* Only show the hover background on real pointer (mouse) devices — otherwise
      touch leaves a "stuck" gray background after tapping. */
   @media (hover: hover) and (pointer: fine) {
@@ -166,7 +168,7 @@
   body[data-dock="left"] #vbMon, body[data-dock="right"] #vbMon { max-width: 58px; }
   #dockHint { position: fixed; inset: 0; z-index: 69; pointer-events: none; display: none; }
   #dockHint.show { display: block; }
-  #dockHint > div { position: absolute; border-radius: 12px; transition: background 0.12s, border-color 0.12s;
+  #dockHint > div { position: absolute; border-radius: var(--radius); transition: background 0.12s, border-color 0.12s;
     background: color-mix(in srgb, var(--accent) 8%, transparent); border: 2px dashed color-mix(in srgb, var(--accent) 40%, transparent); }
   #dockHint > [data-edge="top"]    { left: 70px; right: 70px; top: 8px; height: 52px; }
   #dockHint > [data-edge="bottom"] { left: 70px; right: 70px; bottom: 8px; height: 52px; }
@@ -249,7 +251,7 @@
   .vb-mon { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .vb-mon.hidden { display: none; }
   #vbMon { background: var(--menu); color: var(--text); border: 1px solid var(--border);
-    border-radius: 7px; padding: 3px 6px; font-size: 12px; }
+    border-radius: var(--radius-sm); padding: 2px 5px; font-size: 12px; }
   /* Windows renders the native option list with the element's own colors —
      give it a solid dark background + light text so it's readable. */
   #vbMon option { background: var(--menu); color: var(--text); }
@@ -272,15 +274,15 @@
 
   /* status pill */
   #status { position: fixed; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%);
-    background: color-mix(in srgb, var(--menu) 70%, transparent); backdrop-filter: blur(14px);
+    background: var(--menu); box-shadow: var(--shadow);
     border: 1px solid var(--border-strong); border-radius: 999px;
-    padding: 6px 16px; font-size: 13px; transition: opacity 0.4s; z-index: 50; }
+    padding: 4px 12px; font-size: 12px; transition: opacity 0.4s; z-index: 50; }
   #status.hide { opacity: 0; pointer-events: none; }
   /* The bar has the bottom edge: show connection status at the top instead. */
   body[data-dock="bottom"] #status { bottom: auto; top: calc(14px + env(safe-area-inset-top, 0px)); }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
     background: var(--amber); margin-right: 7px; vertical-align: middle; }
-  .dot.on { background: var(--success); box-shadow: 0 0 8px color-mix(in srgb, var(--green) 80%, transparent); }
+  .dot.on { background: var(--success); }
 
   /* collab toggle (now lives inside the view bar as a .vbtn) */
   #vbCollab { display: inline-flex; align-items: center; gap: 5px; }
@@ -293,7 +295,7 @@
   #chatBubble { display: none; position: fixed; z-index: 41;
     width: 50px; height: 50px; border-radius: 50%;
     align-items: center; justify-content: center;
-    background: color-mix(in srgb, var(--menu) 82%, transparent); backdrop-filter: blur(12px);
+    background: var(--menu);
     border: 1px solid var(--border-strong); color: var(--text);
     cursor: grab; touch-action: none; -webkit-tap-highlight-color: transparent;
     box-shadow: 0 6px 18px rgba(0,0,0,0.4); }
@@ -312,72 +314,89 @@
   }
 
   /* collab panel */
-  #panel { width: 340px; flex-shrink: 0; background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(18px);
+  #panel { width: 320px; flex-shrink: 0; background: var(--panel);
     border-left: 1px solid var(--border); display: flex; flex-direction: column; }
   #panel.hidden { display: none; }
   .panel-head { display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 12px; border-bottom: 1px solid var(--border); }
-  .tabs { display: flex; gap: 4px; }
-  .tab { background: transparent; border: none; color: var(--dim); padding: 7px 12px;
-    border-radius: 8px; cursor: pointer; font-size: 13px; }
-  .tab:hover { background: var(--surface-hover); color: var(--text); }
-  .tab.active { background: var(--accent); color: var(--on-accent); }
-  #panelClose { background: transparent; border: none; color: var(--dim); font-size: 22px;
-    cursor: pointer; line-height: 1; padding: 0 4px; }
+    padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  /* The panel tabs: one pill-shaped track. A pill in the accent colour rests on
+     the open tab and glides to the hovered one, the text flipping to
+     --on-accent as it passes; the pill is a copy of the tabs (.tabs-ink)
+     clipped to its shape. Same as the desktop app's workspace tabs. */
+  .tabs { position: relative; display: flex; align-items: center; gap: 2px; padding: 3px;
+    border-radius: 999px; background: color-mix(in srgb, var(--text) 6%, transparent); }
+  .tab, .tab-copy { display: inline-flex; align-items: center; height: 24px; padding: 0 12px;
+    background: transparent; border: none; border-radius: 999px; color: var(--dim);
+    font: inherit; font-size: 12px; font-weight: 550; white-space: nowrap; cursor: pointer;
+    transition: color 0.15s, background 0.15s; -webkit-tap-highlight-color: transparent; }
+  .tab:hover { color: var(--text); }
+  .tab:focus { outline: none; }
+  .tab.active { color: var(--text); background: color-mix(in srgb, var(--text) 9%, transparent); }
+  .tabs-ink { position: absolute; top: 0; left: 0; height: 100%; display: flex; align-items: center;
+    gap: 2px; padding: 3px; background: var(--accent); pointer-events: none; opacity: 0;
+    clip-path: inset(0 100% 0 0 round 999px);
+    transition: clip-path 0.4s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s; }
+  .tabs-ink.no-anim { transition: none; }
+  .tabs-ink .tab-copy { color: var(--on-accent); }
+  #panelClose { background: transparent; border: none; color: var(--dim); font-size: 20px;
+    cursor: pointer; line-height: 1; padding: 0 4px; border-radius: var(--radius-sm); }
+  #panelClose:hover { color: var(--text); background: var(--surface-hover); }
 
   .panel-foot { margin-top: auto; display: flex; align-items: center; gap: 8px;
-    padding: 6px 12px; border-top: 1px solid var(--border); }
+    padding: 5px 10px; border-top: 1px solid var(--border); }
   #themeSelect { background: var(--menu); color: var(--text); border: 1px solid var(--border);
-    border-radius: 7px; padding: 3px 6px; font-size: 11px; outline: none; cursor: pointer; }
+    border-radius: var(--radius-sm); padding: 2px 5px; font-size: 11px; outline: none; cursor: pointer; }
   #themeSelect option { background: var(--menu); color: var(--text); }
   .panel-version { margin-left: auto; color: var(--dim); font-size: 11px; text-align: right; }
-  .presence { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-    padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .presence { display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
+    padding: 5px 10px; border-bottom: 1px solid var(--border); font-size: 11.5px; }
   .presence .me { margin-left: auto; }
-  .presence input { background: var(--surface); border: 1px solid var(--border); color: var(--text);
-    border-radius: 7px; padding: 4px 8px; font-size: 12px; width: 110px; }
+  .presence input { background: var(--bg-deep); border: 1px solid var(--border); color: var(--text);
+    border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; width: 110px; outline: none; }
+  .presence input:focus { border-color: var(--accent); }
   .chip { background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
-    padding: 2px 9px; color: var(--text); }
+    padding: 1px 8px; color: var(--text); }
 
   .tabpane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .tabpane.hidden { display: none; }
 
   /* chat */
-  .chat-list { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; }
-  .msg .who { font-size: 11px; color: var(--dim); margin-bottom: 1px; }
-  .msg .body { background: var(--surface); border-radius: 9px; padding: 6px 10px; font-size: 13px;
-    line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
-  .msg.mine .body { background: color-mix(in srgb, var(--accent) 22%, transparent); }
-  #chatForm { display: flex; gap: 7px; padding: 10px 12px; border-top: 1px solid var(--border); }
-  #chatForm input { flex: 1; background: var(--surface); border: 1px solid var(--border); color: var(--text);
-    border-radius: 9px; padding: 8px 11px; font-size: 13px; }
+  .chat-list { flex: 1; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .msg .who { font-size: 10.5px; color: var(--dim); margin-bottom: 1px; }
+  .msg .body { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 5px 9px; font-size: 12.5px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+  .msg.mine .body { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  #chatForm { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); }
+  #chatForm input { flex: 1; background: var(--bg-deep); border: 1px solid var(--border-strong); color: var(--text);
+    border-radius: var(--radius-sm); padding: 6px 9px; font: inherit; font-size: 12.5px; outline: none; }
+  #chatForm input:focus { border-color: var(--accent); }
 
   /* buttons */
-  .btn { background: var(--surface); border: 1px solid var(--border); color: var(--text);
-    border-radius: 9px; padding: 7px 12px; font-size: 13px; cursor: pointer; display: inline-flex;
-    align-items: center; gap: 6px; }
+  .btn { background: transparent; border: 1px solid var(--border-strong); color: var(--text);
+    border-radius: var(--radius-sm); padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; }
   .btn:hover { background: var(--surface-hover); }
   .btn.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
   .btn.active { background: var(--accent); border-color: transparent; color: var(--on-accent); }
-  .row { display: flex; flex-wrap: wrap; gap: 7px; padding: 10px 12px; border-bottom: 1px solid var(--border); align-items: center; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); align-items: center; }
   .swatch { width: 17px; height: 17px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; }
   .swatch.active { border-color: #fff; }
 
   /* notes list */
-  .notes-list { flex: 1; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 9px; }
-  .note-card { border-left: 3px solid var(--accent); background: var(--surface); border-radius: 8px; padding: 8px 10px; }
+  .notes-list { flex: 1; overflow-y: auto; padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .note-card { border-left: 3px solid var(--accent); background: var(--surface); border-radius: var(--radius-sm); padding: 6px 9px; }
   .note-card textarea { width: 100%; background: transparent; border: none; color: var(--text);
-    resize: vertical; min-height: 36px; font: inherit; font-size: 13px; outline: none; }
+    resize: vertical; min-height: 36px; font: inherit; font-size: 12.5px; outline: none; }
   .note-card .meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--dim); margin-top: 3px; }
   .note-card .del { background: none; border: none; color: var(--dim); cursor: pointer; }
   .note-card .del:hover { color: var(--danger); }
 
   /* files */
-  .ft-nav { display: flex; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--border); }
-  .ft-nav input { flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--border);
-    color: var(--text); border-radius: 8px; padding: 6px 9px; font-size: 12px; font-family: ui-monospace, monospace; }
+  .ft-nav { display: flex; gap: 5px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  .ft-nav input { flex: 1; min-width: 0; background: var(--bg-deep); border: 1px solid var(--border-strong);
+    color: var(--text); border-radius: var(--radius-sm); padding: 4px 8px; font-size: 12px; font-family: ui-monospace, monospace; outline: none; }
   .ft-list { flex: 1; overflow-y: auto; padding: 4px; min-height: 80px; }
-  .ft-row { display: flex; gap: 9px; align-items: center; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+  .ft-row { display: flex; gap: 8px; align-items: center; padding: 4px 8px; border-radius: var(--radius-sm); cursor: pointer; font-size: 12.5px; }
   .ft-row:hover { background: var(--surface-hover); }
   .ft-row .ic { width: 18px; text-align: center; }
   .ft-row.dir .ic { color: var(--accent); }
@@ -385,8 +404,8 @@
   .ft-row .sz { color: var(--dim); font-size: 11px; }
   .ft-msg { padding: 14px; color: var(--dim); font-size: 12px; white-space: pre-wrap; }
   .ft-msg.err { color: var(--danger); }
-  .ft-up { padding: 9px 12px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
-  #ftXfers { padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 7px; max-height: 170px; overflow-y: auto; }
+  .ft-up { padding: 6px 8px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
+  #ftXfers { padding: 4px 10px 10px; display: flex; flex-direction: column; gap: 7px; max-height: 170px; overflow-y: auto; }
   .xfer { font-size: 12px; }
   .xfer-top { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 3px; }
   .xfer-top .st { color: var(--dim); flex-shrink: 0; }
@@ -398,8 +417,8 @@
   /* toasts */
   #toasts { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 60;
     display: flex; flex-direction: column; gap: 8px; align-items: center; }
-  .toast { background: color-mix(in srgb, var(--menu) 92%, transparent); backdrop-filter: blur(12px); border: 1px solid var(--border-strong);
-    border-radius: 10px; padding: 9px 15px; font-size: 13px; max-width: 360px; }
+  .toast { background: var(--menu); box-shadow: var(--shadow); border: 1px solid var(--border-strong);
+    border-radius: var(--radius); padding: 7px 14px; font-size: 12.5px; max-width: 360px; }
   .toast.error { border-color: var(--danger); }
   .toast.success { border-color: var(--success); }
 
@@ -416,14 +435,14 @@
      browser's page zoom. */
   #deskmapCard { touch-action: none; display: flex; flex-direction: column; gap: 10px;
     padding: 14px 14px 11px; max-width: 100%;
-    background: color-mix(in srgb, var(--menu) 90%, transparent); backdrop-filter: blur(14px);
-    border: 1px solid var(--border-strong); border-radius: 14px;
-    box-shadow: 0 24px 70px rgba(0,0,0,0.6); }
+    background: var(--menu);
+    border: 1px solid var(--border-strong); border-radius: var(--radius);
+    box-shadow: 0 12px 32px rgba(0,0,0,0.5); }
   #deskmapHead { display: flex; align-items: baseline; gap: 10px;
     flex-wrap: wrap; font-size: 13px; }
   #deskmapTitle { font-weight: 600; }
   #deskmapSub { color: var(--dim); font-size: 12px; }
-  #deskmapCanvas { display: block; border-radius: 8px; cursor: crosshair;
+  #deskmapCanvas { display: block; border-radius: var(--radius-sm); cursor: crosshair;
     touch-action: none; }
   #deskmapHint { color: var(--dim); font-size: 11.5px; text-align: center; }
   #deskmapHint b { color: var(--text); font-weight: 600; }
@@ -549,7 +568,7 @@
   <div id="status"><span class="dot" id="dot"></span><span id="statusText">Connecting…</span></div>
   <div id="toasts"></div>
 
-  <!-- Custom remote pointer (gradient arrow, like the desktop client) -->
+  <!-- Custom remote pointer (like the desktop client's) -->
   <div id="cursor" class="hidden">
     <svg viewBox="0 0 24 24" width="22" height="22">
       <defs>

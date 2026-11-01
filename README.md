@@ -2,7 +2,7 @@
 
 A modern, sleek web-based remote desktop application with real-time collaboration features.
 
-![CollabVNC](https://img.shields.io/badge/CollabVNC-alpha%200.0.1-333333)
+![CollabVNC](https://img.shields.io/badge/CollabVNC-alpha%200.0.2-333333)
 ![Rust](https://img.shields.io/badge/Rust-1.75+-orange)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-1.5+-red)
@@ -238,7 +238,7 @@ The frontend emits these events:
 
 ## 🏷️ Versioning
 
-The current release is **Alpha 0.0.1** (git tag `v0.0.1-alpha`). The desktop
+The current release is **Alpha 0.0.2** (git tag `v0.0.2-alpha`). The desktop
 client shows its version beside the wordmark; the browser client shows the
 host's in the collab panel; `collabvnc-server --version` prints it, and the
 server logs it at startup.

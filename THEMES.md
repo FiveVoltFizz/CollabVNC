@@ -6,7 +6,7 @@ the browser client read the same files and use the same colour names.
 Two themes are built in:
 
 - **Graphite** (default): near-black and grey, with a soft white accent.
-- **Nebula**: the original blue-purple glass over a drifting coloured glow.
+- **Nebula**: the original blue-purple.
 
 ## Picking a theme
 
@@ -58,31 +58,31 @@ Built-in themes live in `collabvnc-core/themes/`; add one there and to
 | Key | What it paints | Graphite | Nebula |
 |---|---|---|---|
 | `bg` | page background | `#0b0b0c` | `#0a0b14` |
-| `bg-deep` | deepest background, behind the background glow | `#070708` | `#07080f` |
-| `glass` | frosted bars and panels (usually translucent) | `rgba(24, 24, 27, 0.55)` | `rgba(22, 24, 44, 0.40)` |
-| `glass-strong` | frosted popovers and dialogs (usually translucent) | `rgba(28, 28, 31, 0.80)` | `rgba(24, 26, 48, 0.66)` |
-| `panel` | solid side panels | `#141416` | `#10122a` |
-| `menu` | drop-down menus and thumbnails | `#1c1c1f` | `#1a1c30` |
+| `bg-deep` | deepest background: title bar, behind the remote screen, text fields | `#070708` | `#07080f` |
+| `glass` | not used since the flat redesign; still accepted | `rgba(24, 24, 27, 0.55)` | `rgba(22, 24, 44, 0.40)` |
+| `glass-strong` | not used since the flat redesign; still accepted | `rgba(28, 28, 31, 0.80)` | `rgba(24, 26, 48, 0.66)` |
+| `panel` | bars, side panels and tiles | `#141416` | `#10122a` |
+| `menu` | menus, dialogs and toasts | `#1c1c1f` | `#1a1c30` |
 | `border` | hairline borders | `rgba(255, 255, 255, 0.09)` | `rgba(140, 150, 255, 0.12)` |
 | `border-strong` | borders that need to stand out | `rgba(255, 255, 255, 0.17)` | `rgba(150, 160, 255, 0.25)` |
 | `text` | body text | `#ececee` | `#e9ebf5` |
 | `text-dim` | secondary text | `#a1a1aa` | `#9aa1c0` |
 | `text-faint` | hints and placeholders | `#63636b` | `#5b6080` |
 | `accent` | buttons, selection and focus | `#e4e4e7` | `#6d8bff` |
-| `accent2` | second colour of accent gradients | `#9a9aa3` | `#a06bff` |
+| `accent2` | secondary accent: the wordmark's "VNC" and the emblem | `#9a9aa3` | `#a06bff` |
 | `on-accent` | text and icons drawn on the accent | `#0b0b0c` | `#ffffff` |
-| `glow` | halos and soft shadows around highlighted things | `#ffffff` | `#8278ff` |
+| `glow` | the pulse around unread badges | `#ffffff` | `#8278ff` |
 | `cursor` | remote pointer, top of its gradient | `#3f3f46` | `#7c9cff` |
 | `cursor2` | remote pointer, bottom of its gradient | `#141416` | `#b07cff` |
 | `green` | connected / success | `#3ddc97` | `#3ddc97` |
 | `amber` | connecting / warning | `#fbbf24` | `#fbbf24` |
 | `red` | errors, destructive actions and unread badges | `#ff7a8a` | `#ff7a8a` |
-| `field1` | background glow, top left | `rgba(255, 255, 255, 0.045)` | `rgba(109, 139, 255, 0.32)` |
-| `field2` | background glow, top right | `rgba(255, 255, 255, 0.03)` | `rgba(160, 107, 255, 0.28)` |
-| `field3` | background glow, bottom right | `rgba(255, 255, 255, 0.025)` | `rgba(70, 150, 255, 0.22)` |
-| `field4` | background glow, bottom left | `rgba(255, 255, 255, 0.02)` | `rgba(160, 107, 255, 0.18)` |
+| `field1` | not used since the flat redesign; still accepted | `rgba(255, 255, 255, 0.045)` | `rgba(109, 139, 255, 0.32)` |
+| `field2` | not used since the flat redesign; still accepted | `rgba(255, 255, 255, 0.03)` | `rgba(160, 107, 255, 0.28)` |
+| `field3` | not used since the flat redesign; still accepted | `rgba(255, 255, 255, 0.025)` | `rgba(70, 150, 255, 0.22)` |
+| `field4` | not used since the flat redesign; still accepted | `rgba(255, 255, 255, 0.02)` | `rgba(160, 107, 255, 0.18)` |
 
-Translucent tints, such as a selected tab's background or a button's glow,
+Translucent tints, such as the active tab's background or a hover highlight,
 are mixed from these colours, so they follow the theme. White highlights and
 black shadows are the same in every theme, and the themes are designed for
 dark backgrounds.
