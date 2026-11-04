@@ -85,10 +85,10 @@ button { font-family: inherit; }
    on macOS the system title bar is an overlay, so the traffic lights sit on
    this one. Everything else moves down by --titlebar-h. */
 :root { --titlebar-h: 0px; }
-body.has-titlebar { --titlebar-h: 30px; padding-top: var(--titlebar-h); }
+body.has-titlebar { --titlebar-h: 36px; padding-top: var(--titlebar-h); }
 body.has-titlebar.titlebar-mac { --titlebar-h: 28px; }
-body.has-titlebar.is-fullscreen,
-body.has-titlebar.os-fullscreen { --titlebar-h: 0px; }
+body.has-titlebar .tabbar { display: none; }
+body.has-titlebar.is-fullscreen { --titlebar-h: 0px; }
 
 .titlebar {
   position: fixed;
@@ -96,6 +96,7 @@ body.has-titlebar.os-fullscreen { --titlebar-h: 0px; }
   height: var(--titlebar-h);
   display: flex;
   align-items: center;
+  gap: 6px;
   padding-left: 10px;
   background: var(--bg-deep);
   border-bottom: 1px solid var(--border);
@@ -103,20 +104,44 @@ body.has-titlebar.os-fullscreen { --titlebar-h: 0px; }
   -webkit-user-select: none;
   z-index: 1000;
 }
-body.is-fullscreen .titlebar,
-body.os-fullscreen .titlebar { display: none; }
+body.is-fullscreen .titlebar { display: none; }
 body.titlebar-mac .titlebar { padding-left: 80px; }
+/* In OS fullscreen (macOS's green button, say) the window buttons go but the
+   bar stays: it holds the workspace tabs. */
+body.os-fullscreen .titlebar-controls { display: none; }
+body.titlebar-mac.os-fullscreen .titlebar { padding-left: 10px; }
 body.titlebar-win:not(.window-focused) .titlebar .brand { opacity: 0.6; }
 
 /* The wordmark moves up here from the tab bar. It ignores the mouse, so a
    press on it is a press on the bar: drag to move, double-click to maximize. */
 .titlebar .brand { padding-bottom: 0; gap: 6px; pointer-events: none; transition: opacity 0.15s; }
-.titlebar .brand-emblem-box { width: 18px; height: 18px; }
-.titlebar .brand-emblem { width: 22px; height: 22px; }
+.titlebar .brand-logo { height: 15px; }
 .titlebar .brand-name { font-size: 12px; }
 .titlebar .brand-version { font-size: 9px; padding: 0 5px; }
 
-.titlebar-controls { margin-left: auto; align-self: stretch; display: flex; }
+.titlebar-controls { margin-left: auto; align-self: stretch; display: flex; flex-shrink: 0; }
+
+/* The workspace tabs and the name / ⋯ menu, moved up from the tab bar. The
+   bar's bare background between them is the drag region; the tabs shrink
+   (and scroll) before anything else does. */
+.titlebar .brand { flex-shrink: 0; margin-right: 22px; }
+/* A size down from the tab bar's, so the track (26px) sits with room above
+   and below in the 36px bar. The pill's copies are .ws-tab too, so they match. */
+.titlebar .ws-tab { height: 20px; }
+/* The margin keeps some bare bar to drag by, however many tabs there are. */
+.titlebar .ws-add { width: 24px; height: 24px; margin-right: 48px; }
+.titlebar .tabbar-right { flex-shrink: 0; margin-right: 4px; }
+.titlebar .tabbar-right + .titlebar-controls { margin-left: 0; }
+.titlebar .name-input { padding: 2px 10px; }
+/* macOS keeps the system's 28px bar (the traffic lights sit at its centre), so
+   the tabs are a size smaller there. The pill's copy must keep the same padding. */
+body.titlebar-mac .titlebar .ws-tabs,
+body.titlebar-mac .titlebar .ws-tabs-ink { padding: 2px; }
+body.titlebar-mac .titlebar .ws-tab { height: 20px; }
+body.titlebar-mac .titlebar .ws-add { width: 24px; height: 24px; font-size: 14px; }
+body.titlebar-mac .titlebar .name-input { padding: 1px 9px; font-size: 11.5px; }
+body.titlebar-mac .titlebar .icon-btn { width: 24px; height: 22px; }
+body.titlebar-mac .titlebar .tabbar-right { margin-right: 8px; }
 body.titlebar-mac .titlebar-controls { display: none; }
 .tb-btn {
   width: 46px;
@@ -146,21 +171,15 @@ body.titlebar-mac .titlebar-controls { display: none; }
 }
 
 .brand { display: flex; align-items: center; gap: 7px; user-select: none; }
-/* The box keeps the wordmark's layout footprint; the canvas is larger and
-   centered, free to overflow it. */
-.brand-emblem-box {
-  position: relative;
-  width: 22px;
-  height: 22px;
+/* The logo (logo.png, white on clear) is used as a mask over the theme's text
+   colour, so it follows the theme. */
+.brand-logo {
+  height: 17px;
+  aspect-ratio: 182 / 96;
   flex: none;
-}
-.brand-emblem {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 28px;
-  height: 28px;
-  transform: translate(-50%, -50%);
+  background: var(--text);
+  -webkit-mask: url(logo.png) center / contain no-repeat;
+  mask: url(logo.png) center / contain no-repeat;
 }
 .brand-name { font-weight: 650; font-size: 13px; }
 .brand-version {
@@ -287,6 +306,36 @@ body.titlebar-mac .titlebar-controls { display: none; }
 .ws-tabs-ink .ws-tab { color: var(--on-accent); background: none; }
 .ws-tabs-ink .ws-live { background: color-mix(in srgb, var(--on-accent) 14%, transparent); color: var(--on-accent); }
 .ws-tabs.renaming .ws-tabs-ink { opacity: 0 !important; }
+/* Click pop: the pill brightens for a moment and a burst of --accent2 spreads
+   from the click point, under the text and clipped to the pill. */
+.ws-tabs-ink.pop { animation: ws-pop-flash 0.45s ease-out; }
+.ws-pop {
+  position: absolute;
+  z-index: -1;
+  width: 16px; height: 16px;
+  margin: -8px 0 0 -8px;
+  border-radius: 50%;
+  background: radial-gradient(circle,
+    color-mix(in srgb, var(--accent2) 70%, white) 0%,
+    var(--accent2) 45%,
+    color-mix(in srgb, var(--accent2) 0%, transparent) 72%);
+  pointer-events: none;
+  animation: ws-pop-burst 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes ws-pop-burst {
+  0%   { transform: scale(0.4); opacity: 0.95; }
+  60%  { opacity: 0.7; }
+  100% { transform: scale(14); opacity: 0; }
+}
+@keyframes ws-pop-flash {
+  0%   { filter: brightness(1) saturate(1); }
+  25%  { filter: brightness(1.25) saturate(1.4); }
+  100% { filter: brightness(1) saturate(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-tabs-ink.pop { animation: none; }
+  .ws-pop { display: none; }
+}
 
 /* New workspace: a round segment of its own beside the track. */
 .ws-add {
@@ -338,7 +387,7 @@ body.titlebar-mac .titlebar-controls { display: none; }
   align-items: center;
   gap: 6px;
   padding: 3px 8px;
-  border-left: none; border-right: none; border-top: none;
+  border-left: none; border-right: none; border-bottom: none;
   flex-shrink: 0;
   z-index: 50;
 }
@@ -495,6 +544,36 @@ body.rail-closed .connrail { display: none; }
   0%, 40% { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 }
 
+/* The grid's last cell: adds a connection. Sized like a tile: the 16:10 view
+   plus the footer's height (29px), split above and below so the content
+   sits in the middle. Content-box, so the padding adds to the ratio. */
+.tile-add {
+  box-sizing: content-box;
+  aspect-ratio: 16 / 10;
+  padding: 14.5px 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px;
+  border-radius: var(--radius);
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.tile-add:hover { border-color: var(--accent); border-style: solid; background: var(--accent-soft); color: var(--accent); }
+.tile-add:active { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.tile-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tile-add-icon {
+  width: 38px; height: 38px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  transition: background 0.15s, color 0.15s, transform 0.15s;
+}
+.tile-add:hover .tile-add-icon { background: var(--accent); color: var(--on-accent); transform: scale(1.06); }
+.tile-add-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.tile-add-label { font-size: 11px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; }
+
 /* Drag + drop indicators */
 .tile.drag-ghost {
   transform: scale(1.03);
@@ -634,7 +713,18 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
   border-left: none; border-right: none; border-top: none;
   flex-shrink: 0;
 }
-.expand-title { font-weight: 600; font-size: 12.5px; }
+.expand-title {
+  font-weight: 600; font-size: 12.5px;
+  min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* Nothing on the bar wraps or squashes; when it runs out of room the buttons
+   go icon-only (.compact, set by fitToolbar in app.js). */
+.expand-top > :not(.expand-title):not(.toolbar-spacer) { flex-shrink: 0; }
+.expand-top .btn, .expand-top .win-ctl, .expand-top .fps-badge { white-space: nowrap; }
+.expand-top.compact .btn { font-size: 0; gap: 0; padding: 5px 7px; }
+.expand-top.compact .btn svg { width: 14px; height: 14px; }
+.expand-top.compact .win-ctl span { display: none; }
+.expand-top.compact .win-ctl { padding: 0 7px; }
 
 /* Compact toolbar buttons — scoped to the top bar only, so the main
    toolbar/modals keep their normal sizing. Kept tight to maximise the area
@@ -645,7 +735,7 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
 .expand-top .win-ctl { height: 26px; padding: 0 10px; font-size: 12px; }
 .expand-top .win-ctl svg { width: 14px; height: 14px; }
 
-/* ---------- Toolbar edge: top (default), bottom, left or right ----------
+/* ---------- Toolbar edge: bottom (default), top, left or right ----------
    Set on .expand-view as data-edge from the grip at the toolbar's start. */
 .edge-grip {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
@@ -1456,9 +1546,10 @@ body.is-fullscreen .sidebar { position: absolute; }
 
 /* ---------- Toasts ---------- */
 
+/* Clear of the bars along the bottom (the grid's toolbar, a session's). */
 .toast-region {
   position: fixed;
-  bottom: 20px; left: 50%;
+  bottom: 52px; left: 50%;
   transform: translateX(-50%);
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   z-index: 300; pointer-events: none;

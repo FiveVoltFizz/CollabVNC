@@ -24,7 +24,7 @@
 <!-- ======= Workspace tab bar ======= -->
 <header class="tabbar glass">
   <div class="brand">
-    <span class="brand-emblem-box"><canvas class="brand-emblem" id="brandEmblem" width="64" height="64" aria-hidden="true"></canvas></span>
+    <span class="brand-logo" aria-hidden="true"></span>
     <span class="brand-name">Collab<em>VNC</em></span>
     <span class="brand-version" id="appVersion" hidden></span>
   </div>
@@ -40,29 +40,6 @@
     </button>
   </div>
 </header>
-
-<!-- ======= Toolbar ======= -->
-<div class="toolbar glass">
-  <button class="btn btn-primary" id="addConnBtn">
-    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-    Add connection
-  </button>
-  <button class="btn btn-ghost" id="connectAllBtn">
-    <svg viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7z"/></svg>
-    Connect all
-  </button>
-
-  <div class="toolbar-spacer"></div>
-
-  <div class="tile-size-ctl" title="Tile size">
-    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-    <input type="range" id="tileSize" min="220" max="560" value="320" step="20">
-  </div>
-
-  <button class="btn btn-ghost" id="railToggleBtn" title="Toggle connection list">
-    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg>
-  </button>
-</div>
 
 <!-- ======= Main workspace ======= -->
 <main class="workspace">
@@ -80,6 +57,20 @@
     </div>
   </section>
 </main>
+
+<!-- ======= Toolbar (along the bottom of the window) ======= -->
+<div class="toolbar glass">
+  <div class="toolbar-spacer"></div>
+
+  <div class="tile-size-ctl" title="Tile size">
+    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+    <input type="range" id="tileSize" min="220" max="560" value="320" step="20">
+  </div>
+
+  <button class="btn btn-ghost" id="railToggleBtn" title="Toggle connection list">
+    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg>
+  </button>
+</div>
 
 <!-- ======= Expanded session view ======= -->
 <div class="expand-view" id="expandView" hidden>

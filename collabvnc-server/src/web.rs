@@ -29,6 +29,11 @@ use tracing::{info, warn};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const WEB_JS: &str = include_str!("../web/web.js");
+// The app icon (tab / bookmark / home-screen) and the logo mark the page draws
+// as a mask in its theme colour.
+const FAVICON_ICO: &[u8] = include_bytes!("../web/favicon.ico");
+const ICON_PNG: &[u8] = include_bytes!("../web/icon.png");
+const LOGO_PNG: &[u8] = include_bytes!("../web/logo.png");
 
 /// The themes the page offers: the built-in ones plus `<data-dir>/themes`,
 /// loaded once at startup.
@@ -152,15 +157,19 @@ async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>)
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/");
 
-    let (content_type, body): (&str, String) = match path {
+    let (content_type, body): (&str, Vec<u8>) = match path {
         "/" | "/index.html" => (
             "text/html; charset=utf-8",
             INDEX_HTML
                 .replace("__WS_PORT__", &ws_port.to_string())
-                .replace("<!--__HOST_THEME__-->", &themes.style),
+                .replace("<!--__HOST_THEME__-->", &themes.style)
+                .into_bytes(),
         ),
-        "/web.js" => ("application/javascript", WEB_JS.to_string()),
-        "/themes.json" => ("application/json", themes.json.clone()),
+        "/web.js" => ("application/javascript", WEB_JS.as_bytes().to_vec()),
+        "/themes.json" => ("application/json", themes.json.clone().into_bytes()),
+        "/favicon.ico" => ("image/x-icon", FAVICON_ICO.to_vec()),
+        "/icon.png" => ("image/png", ICON_PNG.to_vec()),
+        "/logo.png" => ("image/png", LOGO_PNG.to_vec()),
         _ => {
             let _ = stream
                 .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -179,7 +188,7 @@ async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>)
         body.len()
     );
     let _ = stream.write_all(header.as_bytes()).await;
-    let _ = stream.write_all(body.as_bytes()).await;
+    let _ = stream.write_all(&body).await;
 }
 
 #[derive(Deserialize)]

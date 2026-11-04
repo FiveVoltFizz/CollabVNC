@@ -115,5 +115,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[build-dependencies]
+embed-resource = "2.5"
+
 [features]
 video = ["dep:openh264"]

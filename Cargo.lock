@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-relay"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-server"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -516,6 +516,7 @@ dependencies = [
  "collabvnc-core",
  "collabvnc-vnc",
  "dispatch2",
+ "embed-resource",
  "enigo",
  "futures-util",
  "objc2 0.6.4",
@@ -542,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-tauri"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -563,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-vnc"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "collabvnc-core",

@@ -60,6 +60,7 @@ function connect() {
         canvas.width = m.w; canvas.height = m.h;
         applyMonitors(m);
         applyScale();
+        renderNotes(); renderStrokes(); // placed in framebuffer pixels
       }
       else if (m.t === 'mons') applyMonitors(m); // capture target moved/resized
       else if (m.t === 'clip' && m.text != null && navigator.clipboard) {
@@ -134,6 +135,7 @@ async function handleTileBatch(buf) {
         if (canvas.width !== op.w || canvas.height !== op.h) {
           canvas.width = op.w; canvas.height = op.h;
           applyScale(); // re-apply zoom/fit to the new resolution (e.g. monitor switch)
+          renderNotes(); renderStrokes();
         }
         break;
     }
@@ -519,6 +521,11 @@ function releaseHostKeys(keys) {
 }
 
 function onKey(e, down) {
+  if (e.key === 'Escape' && (noteMode || drawMode)) {
+    if (down) { setNoteMode(false); setDrawMode(false); }
+    e.preventDefault();
+    return;
+  }
   const sym = keysymFor(e);
   if (sym === null) return;
   e.preventDefault();
@@ -717,12 +724,13 @@ function handleCollab(line) {
       chat = m.chat || []; notesData = m.notes || []; strokesData = m.strokes || [];
       renderChat(); renderNotes(); renderStrokes(); renderPresence(m.users || []);
       break;
-    case 'chat':
-      if (!chat.some((c) => c.id === m.msg.id)) {
-        chat.push(m.msg); renderChat();
-        if ($('panel').classList.contains('hidden') && m.msg.author !== userName) bumpUnread();
-      }
+    case 'chat': {
+      const i = chat.findIndex((c) => c.id === m.msg.id);
+      if (i >= 0) { chat[i] = m.msg; renderChat(); break; }
+      chat.push(m.msg); renderChat();
+      if ($('panel').classList.contains('hidden') && m.msg.author !== myName()) bumpUnread();
       break;
+    }
     case 'note': {
       const i = notesData.findIndex((n) => n.id === m.note.id);
       if (i >= 0) notesData[i] = m.note; else notesData.push(m.note);
@@ -760,25 +768,35 @@ function handleCollab(line) {
 // ---------- Presence ----------
 
 function renderPresence(users) {
-  $('presenceList').innerHTML = users.map((u) => '<span class="chip">' + esc(u) + '</span>').join(' ');
+  const el = $('presenceList');
+  el.textContent = '● shared session · ' + (users.length ? users.length + ' online: ' + users.join(', ') : 'online');
+  el.title = users.join(', ');
+  el.classList.add('live');
 }
+function myName() { return userName || 'Guest'; }
 
 // ---------- Chat ----------
 
 function renderChat() {
   const el = $('chatList');
-  el.innerHTML = chat.map((c) =>
-    '<div class="msg' + (c.author === userName ? ' mine' : '') + '">' +
-    '<div class="who">' + esc(c.author) + '</div>' +
-    '<div class="body">' + esc(c.text) + '</div></div>'
-  ).join('');
+  if (!chat.length) {
+    el.innerHTML = '<div class="chat-empty">No messages yet.<br>Say hello to your collaborators!</div>';
+    return;
+  }
+  el.innerHTML = chat.map((c) => {
+    // Our own message shows no time until the hub's copy (which has one) is back.
+    const time = c.ts ? new Date(c.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    return '<div class="chat-msg' + (c.author === myName() ? ' mine' : '') + '">' +
+      '<div class="meta"><span>' + esc(c.author) + '</span><span>' + time + '</span></div>' +
+      '<div class="bubble">' + esc(c.text) + '</div></div>';
+  }).join('');
   el.scrollTop = el.scrollHeight;
 }
 function submitChat(e) {
   e.preventDefault();
   const text = $('chatText').value.trim();
   if (!text) return;
-  const msg = { id: uuid(), author: userName || 'Guest', text, ts: 0 };
+  const msg = { id: uuid(), author: myName(), text, ts: 0 };
   chat.push(msg); renderChat();
   sendC({ type: 'chat', msg });
   $('chatText').value = '';
@@ -786,7 +804,16 @@ function submitChat(e) {
 
 // ---------- Notes ----------
 
-const NOTE_COLORS = ['#ffd23f', '#ff5a5a', '#3ddc97', '#6d8bff', '#f0a6ff'];
+// The desktop app's note colours (its stylesheet's class names, which is what
+// goes over the wire). Notes this page made before it used them carry a hex
+// colour instead; those map to the nearest.
+const NOTE_COLORS = ['note-yellow', 'note-mint', 'note-sky', 'note-rose', 'note-violet'];
+const OLD_NOTE_COLORS = { '#ffd23f': 'note-yellow', '#3ddc97': 'note-mint', '#6d8bff': 'note-sky',
+  '#ff5a5a': 'note-rose', '#f0a6ff': 'note-violet' };
+function noteClass(n) {
+  if (NOTE_COLORS.includes(n.color)) return n.color;
+  return OLD_NOTE_COLORS[String(n.color || '').toLowerCase()] || 'note-yellow';
+}
 
 function placeNote(e) {
   const p = fbCoords(e);
@@ -794,100 +821,176 @@ function placeNote(e) {
   const note = {
     id: uuid(), x: p.x, y: p.y,
     color: NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)],
-    text: '', author: userName || 'Guest', created_at: 0, updated_at: 0,
+    text: '', author: myName(), created_at: 0, updated_at: 0,
   };
   notesData.push(note); renderNotes();
   sendC({ type: 'note_save', note });
-  // focus the new note's editor
-  setTimeout(() => {
-    const ta = document.querySelector('.note-card[data-id="' + note.id + '"] textarea');
-    if (ta) ta.focus();
-  }, 0);
+  const rec = noteEls.get(note.id);
+  if (rec) setTimeout(() => rec.ta.focus(), 0);
 }
+
+// Saves are debounced while typing, dragging or resizing. The timer sends the
+// note as it is when it fires, which is the current copy in notesData.
+const noteSaveTimers = {};
+function scheduleNoteSave(id) {
+  clearTimeout(noteSaveTimers[id]);
+  noteSaveTimers[id] = setTimeout(() => {
+    delete noteSaveTimers[id];
+    const n = notesData.find((x) => x.id === id);
+    if (n) { n.updated_at = 0; sendC({ type: 'note_save', note: n }); }
+  }, 400);
+}
+function deleteNote(id) {
+  clearTimeout(noteSaveTimers[id]);
+  notesData = notesData.filter((x) => x.id !== id);
+  renderNotes();
+  sendC({ type: 'note_delete', id });
+}
+
+// The notes on the screen, kept by id and updated in place, so a note from
+// the hub (anyone's save, our own echoed back) never takes away the text box
+// you're typing in or the note you're dragging.
+const noteEls = new Map();   // id → { el, ta, author, busy }
 
 function renderNotes() {
-  // overlay pins
-  notesLayer.innerHTML = '';
   const fbW = canvas.width || 1, fbH = canvas.height || 1;
+  const seen = new Set();
   for (const n of notesData) {
-    const pin = document.createElement('div');
-    pin.className = 'note-pin';
-    pin.style.left = (n.x / fbW * 100) + '%';
-    pin.style.top = (n.y / fbH * 100) + '%';
-    pin.style.borderLeftColor = n.color || '#ffd23f';
-    if (n.w > 0) { pin.style.width = n.w + 'px'; pin.classList.add('sized'); }
-    if (n.h > 0) { pin.style.height = n.h + 'px'; pin.classList.add('sized'); }
-    pin.innerHTML =
-      '<div class="who">' + esc(n.author || 'note') + '</div>' +
-      '<div class="body">' + (n.text ? esc(n.text) : '<span style="opacity:.5">(empty)</span>') + '</div>';
-    const grip = document.createElement('div');
-    grip.className = 'note-resize';
-    grip.title = 'Drag to resize';
-    pin.appendChild(grip);
-    wirePinResize(pin, grip, n);
-    notesLayer.appendChild(pin);
+    seen.add(n.id);
+    let rec = noteEls.get(n.id);
+    if (!rec) { rec = buildNote(n.id); noteEls.set(n.id, rec); notesLayer.appendChild(rec.el); }
+    // What you're in the middle of wins over the copy that just arrived.
+    if (document.activeElement === rec.ta) n.text = rec.ta.value;
+    else if (rec.ta.value !== (n.text || '')) rec.ta.value = n.text || '';
+    if (rec.busy) { n.x = rec.local.x; n.y = rec.local.y; n.w = rec.local.w; n.h = rec.local.h; }
+    rec.el.className = 'sticky-note ' + noteClass(n) + (rec.busy ? ' ' + rec.busy : '');
+    rec.el.style.left = (n.x / fbW * 100) + '%';
+    rec.el.style.top = (n.y / fbH * 100) + '%';
+    rec.el.style.width = n.w > 0 ? n.w + 'px' : '';
+    rec.el.style.height = n.h > 0 ? n.h + 'px' : '';
+    rec.author.textContent = n.author || 'note';
   }
-  // side list
-  const list = $('notesList');
-  list.innerHTML = '';
-  if (!notesData.length) { list.innerHTML = '<div class="ft-msg">No notes yet. Click “Pin a note”, then click the screen.</div>'; return; }
-  for (const n of notesData) {
-    const card = document.createElement('div');
-    card.className = 'note-card';
-    card.dataset.id = n.id;
-    card.style.borderLeftColor = n.color || '#ffd23f';
-    const ta = document.createElement('textarea');
-    ta.value = n.text || '';
-    ta.addEventListener('change', () => {
-      n.text = ta.value; n.updated_at = 0;
-      sendC({ type: 'note_save', note: n });
-    });
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    meta.innerHTML = '<span>' + esc(n.author || '') + '</span>';
-    const del = document.createElement('button');
-    del.className = 'del'; del.textContent = 'Delete';
-    del.addEventListener('click', () => {
-      notesData = notesData.filter((x) => x.id !== n.id); renderNotes();
-      sendC({ type: 'note_delete', id: n.id });
-    });
-    meta.appendChild(del);
-    card.appendChild(ta); card.appendChild(meta);
-    list.appendChild(card);
+  for (const [id, rec] of noteEls) {
+    if (!seen.has(id)) { rec.el.remove(); noteEls.delete(id); }
   }
+  for (const b of document.querySelectorAll('.note-count')) {
+    b.textContent = notesData.length;
+    b.hidden = !notesData.length;
+  }
+  renderNotesList();
 }
 
-// Drag the bottom-right grip to resize a pinned note (size persists for all).
-function wirePinResize(pin, grip, n) {
-  grip.addEventListener('pointerdown', (e) => {
+function buildNote(id) {
+  const note = () => notesData.find((x) => x.id === id);
+  const el = document.createElement('div');
+  el.dataset.id = id;
+  const head = document.createElement('div');
+  head.className = 'note-head';
+  head.title = 'Drag to move';
+  const author = document.createElement('span');
+  author.className = 'note-author';
+  const del = document.createElement('button');
+  del.className = 'note-del';
+  del.title = 'Delete note';
+  del.textContent = '✕';
+  del.addEventListener('click', (e) => { e.stopPropagation(); deleteNote(id); });
+  head.append(author, del);
+  const ta = document.createElement('textarea');
+  ta.placeholder = 'Write something…';
+  ta.rows = 3;
+  ta.addEventListener('input', () => { const n = note(); if (n) { n.text = ta.value; scheduleNoteSave(id); } });
+  ta.addEventListener('blur', () => renderNotesList());
+  const colors = document.createElement('div');
+  colors.className = 'note-colors';
+  for (const c of NOTE_COLORS) {
+    const b = document.createElement('button');
+    b.className = c;
+    b.title = c.replace('note-', '');
+    b.addEventListener('click', () => {
+      const n = note(); if (!n) return;
+      n.color = c; scheduleNoteSave(id); renderNotes();
+    });
+    colors.appendChild(b);
+  }
+  const grip = document.createElement('div');
+  grip.className = 'note-resize';
+  grip.title = 'Drag to resize';
+  el.append(head, ta, colors, grip);
+  const rec = { el, ta, author, busy: '', local: null };
+  wireNoteGesture(rec, id, head, 'dragging');
+  wireNoteGesture(rec, id, grip, 'resizing');
+  return rec;
+}
+
+// Drag a note by its header, or resize it from the corner. Positions are in
+// framebuffer pixels (so they land in the same place for everyone), sizes in
+// CSS pixels; both are saved for everyone when you let go.
+function wireNoteGesture(rec, id, handle, kind) {
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.note-del')) return;
+    const n = notesData.find((x) => x.id === id);
+    if (!n) return;
     e.preventDefault();
     e.stopPropagation();
-    grip.setPointerCapture(e.pointerId);
-    const sx = e.clientX, sy = e.clientY;
-    const r = pin.getBoundingClientRect();
-    const sw = r.width, sh = r.height;
-    pin.classList.add('sized');
+    try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+    const r = rec.el.getBoundingClientRect();
+    const sx = e.clientX, sy = e.clientY, sw = r.width, sh = r.height;
+    rec.busy = kind;
+    rec.local = { x: n.x, y: n.y, w: n.w, h: n.h };
+    rec.el.classList.add(kind);
     const move = (ev) => {
-      n.w = Math.round(Math.max(120, sw + (ev.clientX - sx)));
-      n.h = Math.round(Math.max(70, sh + (ev.clientY - sy)));
-      pin.style.width = n.w + 'px';
-      pin.style.height = n.h + 'px';
+      const l = rec.local;
+      if (kind === 'dragging') {
+        const c = canvas.getBoundingClientRect();
+        const W = canvas.width || 1, H = canvas.height || 1;
+        l.x = Math.round(Math.max(0, Math.min(W - 1, (ev.clientX - c.left) * W / c.width)));
+        l.y = Math.round(Math.max(0, Math.min(H - 1, (ev.clientY - c.top) * H / c.height)));
+        rec.el.style.left = (l.x / W * 100) + '%';
+        rec.el.style.top = (l.y / H * 100) + '%';
+      } else {
+        l.w = Math.round(Math.max(132, sw + (ev.clientX - sx)));
+        l.h = Math.round(Math.max(92, sh + (ev.clientY - sy)));
+        rec.el.style.width = l.w + 'px';
+        rec.el.style.height = l.h + 'px';
+      }
     };
     const up = () => {
-      grip.removeEventListener('pointermove', move);
-      grip.removeEventListener('pointerup', up);
-      n.updated_at = 0;
-      sendC({ type: 'note_save', note: n });
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+      const cur = notesData.find((x) => x.id === id);
+      if (cur) Object.assign(cur, rec.local);
+      rec.busy = '';
+      rec.el.classList.remove(kind);
+      scheduleNoteSave(id);
     };
-    grip.addEventListener('pointermove', move);
-    grip.addEventListener('pointerup', up);
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
   });
+}
+
+function renderNotesList() {
+  const list = $('notesList');
+  if (!notesData.length) {
+    list.innerHTML = '<div class="chat-empty">No notes on this screen yet.<br>Press <b>N</b> and click to add one.</div>';
+    return;
+  }
+  list.innerHTML = '';
+  for (const n of notesData) {
+    const item = document.createElement('div');
+    item.className = 'note-item ' + noteClass(n);
+    item.innerHTML = '<div class="who">' + esc(n.author || 'note') + '</div>' + esc(n.text || '(empty note)');
+    item.addEventListener('click', () => { const rec = noteEls.get(n.id); if (rec) rec.ta.focus(); });
+    list.appendChild(item);
+  }
 }
 
 function setNoteMode(on) {
   noteMode = on;
   if (on) setDrawMode(false);
-  $('noteModeBtn').classList.toggle('active', on);
+  $('vbNote').classList.toggle('active', on);
+  $('noteModeHint').hidden = !on;
   screenWrap.classList.toggle('note', on);
 }
 
@@ -923,8 +1026,8 @@ function renderStrokes() {
 function setDrawMode(on) {
   drawMode = on;
   if (on) setNoteMode(false);
-  $('drawBtn').classList.toggle('active', on);
-  $('drawTools').style.display = on ? 'flex' : 'none';
+  $('vbDraw').classList.toggle('active', on);
+  $('drawTools').hidden = !on;
   screenWrap.classList.toggle('draw', on);
 }
 annoCanvas.addEventListener('pointerdown', (e) => {
@@ -943,7 +1046,7 @@ function finishStroke() {
   if (!drawing) return;
   drawing = false;
   if (curStroke && curStroke.points.length) {
-    const stroke = { id: uuid(), color: curStroke.color, width: curStroke.width, points: curStroke.points, author: userName || 'Guest', created_at: 0 };
+    const stroke = { id: uuid(), color: curStroke.color, width: curStroke.width, points: curStroke.points, author: myName(), created_at: 0 };
     strokesData.push(stroke);
     sendC({ type: 'stroke_add', stroke });
   }
@@ -988,11 +1091,14 @@ function renderXfers() {
   for (const [, x] of [...xfers].reverse()) {
     const pct = x.total ? Math.min(100, Math.round(x.received * 100 / x.total)) : (x.done ? 100 : 0);
     const dir = x.kind === 'upload' ? '↑' : '↓';
-    const st = x.done ? (x.ok ? 'Done' : 'Failed') : pct + '%';
+    const st = x.done
+      ? (x.ok ? (x.kind === 'download' ? 'Saved' : 'Sent') : 'Failed' + (x.error ? ': ' + x.error : ''))
+      : pct + '%';
     const div = document.createElement('div');
-    div.className = 'xfer' + (x.done ? (x.ok ? ' done' : ' fail') : '');
-    div.innerHTML = '<div class="xfer-top"><span>' + dir + ' ' + esc(x.name) + '</span><span class="st">' + esc(st) + '</span></div>' +
-      '<div class="bar"><div style="width:' + pct + '%"></div></div>';
+    div.className = 'ft-xfer' + (x.done ? (x.ok ? ' done' : ' fail') : '');
+    div.innerHTML = '<div class="ft-xfer-top"><span class="ft-xfer-name">' + dir + ' ' + esc(x.name) +
+      '</span><span class="ft-xfer-status">' + esc(st) + '</span></div>' +
+      '<div class="ft-bar"><div class="ft-bar-fill" style="width:' + pct + '%"></div></div>';
     wrap.appendChild(div);
   }
 }
@@ -1001,18 +1107,20 @@ function ftList(path) {
   $('ftList').innerHTML = '<div class="ft-msg">Loading…</div>';
   sendC({ type: 'file_list_req', req_id: ftReqId, path: path || '' });
 }
+const FT_ICON_DIR = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+const FT_ICON_FILE = '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
 function renderFtList(path, entries, error) {
   ftPath = path; $('ftPath').value = path;
   const el = $('ftList');
-  if (error) { el.innerHTML = '<div class="ft-msg err">' + esc(error) + '</div>'; return; }
+  if (error) { el.innerHTML = '<div class="ft-msg ft-err">' + esc(error) + '</div>'; return; }
   if (!entries.length) { el.innerHTML = '<div class="ft-msg">Empty folder</div>'; return; }
   el.innerHTML = '';
   for (const ent of entries) {
     const row = document.createElement('div');
-    row.className = 'ft-row' + (ent.is_dir ? ' dir' : '');
-    row.innerHTML = '<span class="ic">' + (ent.is_dir ? '📁' : '📄') + '</span>' +
-      '<span class="nm">' + esc(ent.name) + '</span>' +
-      '<span class="sz">' + (ent.is_dir ? '' : fmtSize(ent.size)) + '</span>';
+    row.className = 'ft-row' + (ent.is_dir ? ' is-dir' : '');
+    row.innerHTML = '<span class="ft-icon">' + (ent.is_dir ? FT_ICON_DIR : FT_ICON_FILE) + '</span>' +
+      '<span class="ft-name">' + esc(ent.name) + '</span>' +
+      '<span class="ft-size">' + (ent.is_dir ? '' : fmtSize(ent.size)) + '</span>';
     if (ent.is_dir) row.addEventListener('click', () => ftList(ent.path));
     else row.addEventListener('click', () => ftDownload(ent.path, ent.name));
     el.appendChild(row);
@@ -1060,16 +1168,40 @@ function clearUnread() {
     const b = $(id); if (b) b.classList.remove('show');
   }
 }
+let panelTab = 'chat';
 function togglePanel(show) {
   const p = $('panel');
   const open = show === undefined ? p.classList.contains('hidden') : show;
   p.classList.toggle('hidden', !open);
-  $('vbCollab').classList.toggle('active', open);
+  document.body.classList.toggle('panel-open', open);
   const cb = $('chatBubble'); if (cb) cb.classList.toggle('active', open);
   if (open) clearUnread();
+  syncPanelButtons();
+}
+// Lit: Chat while the panel shows chat or notes, Files while it shows files.
+function syncPanelButtons() {
+  const open = !$('panel').classList.contains('hidden');
+  $('vbCollab').classList.toggle('active', open && panelTab !== 'files');
+  $('vbFiles').classList.toggle('active', open && panelTab === 'files');
+}
+function activateTab(name) {
+  panelTab = name;
+  for (const t of document.querySelectorAll('.panel-head .tab')) t.classList.toggle('active', t.dataset.tab === name);
+  $('paneChat').classList.toggle('hidden', name !== 'chat');
+  $('paneNotes').classList.toggle('hidden', name !== 'notes');
+  $('paneFiles').classList.toggle('hidden', name !== 'files');
+  if (name === 'files' && !$('ftList').childElementCount) ftList('');
+  syncPanelButtons();
+}
+// Open the panel on a tab, or close it if it's already showing that one.
+function panelButton(isMine, tab) {
+  if (!$('panel').classList.contains('hidden') && isMine()) { togglePanel(false); return; }
+  if (!isMine()) activateTab(tab);
+  togglePanel(true);
 }
 
-$('vbCollab').addEventListener('click', () => togglePanel());
+$('vbCollab').addEventListener('click', () => panelButton(() => panelTab !== 'files', 'chat'));
+$('vbFiles').addEventListener('click', () => panelButton(() => panelTab === 'files', 'files'));
 $('panelClose').addEventListener('click', () => togglePanel(false));
 
 // Mobile chat bubble: draggable launcher (tap toggles the collab panel).
@@ -1114,19 +1246,8 @@ $('panelClose').addEventListener('click', () => togglePanel(false));
   cb.addEventListener('click', (e) => { if (suppress) { suppress = false; e.preventDefault(); } });
   window.addEventListener('resize', () => { clamp(); apply(); });
 })();
-for (const tab of document.querySelectorAll('.tab')) {
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
-    tab.classList.add('active');
-    $('paneChat').classList.toggle('hidden', tab.dataset.tab !== 'chat');
-    $('paneNotes').classList.toggle('hidden', tab.dataset.tab !== 'notes');
-    $('paneDraw').classList.toggle('hidden', tab.dataset.tab !== 'draw');
-    $('paneFiles').classList.toggle('hidden', tab.dataset.tab !== 'files');
-    // Leaving the Draw tab exits draw mode so the ink overlay stops capturing
-    // pointer events over the screen.
-    if (tab.dataset.tab !== 'draw' && drawMode) setDrawMode(false);
-    if (tab.dataset.tab === 'files' && !$('ftList').childElementCount) ftList('');
-  });
+for (const tab of document.querySelectorAll('.panel-head .tab')) {
+  tab.addEventListener('click', () => activateTab(tab.dataset.tab));
 }
 
 // The panel tabs' sliding pill (the same as the desktop app's workspace tabs).
@@ -1142,7 +1263,8 @@ for (const tab of document.querySelectorAll('.tab')) {
   ink.append(...tabs.map((t) => {
     const copy = document.createElement('span');
     copy.className = 'tab-copy';
-    copy.textContent = t.textContent;
+    copy.innerHTML = t.innerHTML;
+    for (const el of copy.querySelectorAll('[id]')) el.removeAttribute('id');
     return copy;
   }));
   track.appendChild(ink);
@@ -1181,8 +1303,21 @@ $('nameInput').addEventListener('change', () => {
   sendC({ type: 'hello', name: userName });
   renderChat();
 });
-$('noteModeBtn').addEventListener('click', () => setNoteMode(!noteMode));
-$('drawBtn').addEventListener('click', () => setDrawMode(!drawMode));
+$('vbNote').addEventListener('click', () => setNoteMode(!noteMode));
+$('vbDraw').addEventListener('click', () => setDrawMode(!drawMode));
+$('drawDoneBtn').addEventListener('click', () => setDrawMode(false));
+// N and D, as in the desktop app, while the keyboard isn't going to the host
+// (the screen doesn't have focus) or into a text box.
+window.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (t === canvas || (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT'))) return;
+  if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (e.key === 'Escape' && (noteMode || drawMode)) { setNoteMode(false); setDrawMode(false); }
+  else if (e.key === 'n' || e.key === 'N') setNoteMode(!noteMode);
+  else if (e.key === 'd' || e.key === 'D') setDrawMode(!drawMode);
+  else return;
+  e.preventDefault();
+});
 $('clearDrawBtn').addEventListener('click', () => { strokesData = []; renderStrokes(); sendC({ type: 'stroke_clear' }); });
 for (const sw of document.querySelectorAll('.swatch')) {
   sw.addEventListener('click', () => {

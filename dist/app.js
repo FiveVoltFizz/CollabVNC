@@ -119,220 +119,6 @@ function escapeHtml(s) {
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// ============================================================
-// Brand emblem — a swarm of connected light-points that morphs through
-// shapes: portal (remote access) → key (access) → link (collaboration) →
-// puzzle (collaboration). The morph + connecting lines carry the "alive,
-// connected" feel; the literal shapes are intentionally abstract at logo size.
-// ============================================================
-
-/// Distribute `n` points evenly (by arc length) around a closed polygon.
-function samplePolygon(verts, n) {
-  const segs = [];
-  let total = 0;
-  for (let i = 0; i < verts.length; i++) {
-    const a = verts[i], b = verts[(i + 1) % verts.length];
-    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    segs.push({ a, b, len });
-    total += len;
-  }
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    let d = (i / n) * total;
-    for (let s = 0; s < segs.length; s++) {
-      const seg = segs[s];
-      if (d <= seg.len || s === segs.length - 1) {
-        const t = seg.len > 0 ? d / seg.len : 0;
-        out.push([seg.a[0] + (seg.b[0] - seg.a[0]) * t, seg.a[1] + (seg.b[1] - seg.a[1]) * t]);
-        break;
-      }
-      d -= seg.len;
-    }
-  }
-  return out;
-}
-
-function emblemShapes(n) {
-  // Portal: two concentric rings (outer + inner). Spun continuously in the
-  // frame loop so it reads as a swirling remote-access portal/vortex.
-  const ring = [];
-  {
-    const outer = Math.round(n * 0.62);
-    for (let i = 0; i < outer; i++) {
-      const a = (i / outer) * Math.PI * 2;
-      ring.push([0.5 + 0.40 * Math.cos(a), 0.5 + 0.40 * Math.sin(a)]);
-    }
-    const inner = n - outer;
-    for (let i = 0; i < inner; i++) {
-      const a = (i / inner) * Math.PI * 2;
-      ring.push([0.5 + 0.20 * Math.cos(a), 0.5 + 0.20 * Math.sin(a)]);
-    }
-  }
-
-  const key = []; // round bow (left) + blade (middle) + downward teeth (right)
-  const head = Math.round(n * 0.40);
-  for (let i = 0; i < head; i++) {
-    const a = (i / head) * Math.PI * 2;
-    key.push([0.24 + 0.15 * Math.cos(a), 0.5 + 0.15 * Math.sin(a)]); // bow
-  }
-  const shaft = Math.round(n * 0.30);
-  for (let i = 0; i < shaft; i++) {
-    key.push([0.40 + (i / (shaft - 1)) * 0.48, 0.5]); // blade along the centre
-  }
-  // Teeth: short prongs hanging off the blade's right end, varied bitting so
-  // they read as a key. Each connects up to the blade (distance < link range).
-  const teeth = n - key.length;
-  const bitting = [0.20, 0.12, 0.23, 0.14, 0.19, 0.11, 0.22];
-  for (let i = 0; i < teeth; i++) {
-    const x = 0.58 + (teeth > 1 ? i / (teeth - 1) : 0) * 0.30; // 0.58 → 0.88
-    key.push([x, 0.5 + bitting[i % bitting.length]]);
-  }
-  key.length = n;
-
-  const link = []; // two interlocking rings (collaboration / handshake)
-  const half = Math.floor(n / 2);
-  for (let i = 0; i < half; i++) {
-    const a = (i / half) * Math.PI * 2;
-    link.push([0.37 + 0.20 * Math.cos(a), 0.5 + 0.20 * Math.sin(a)]);
-  }
-  for (let i = half; i < n; i++) {
-    const a = ((i - half) / (n - half)) * Math.PI * 2;
-    link.push([0.63 + 0.20 * Math.cos(a), 0.5 + 0.20 * Math.sin(a)]);
-  }
-
-  const puzzle = []; // square outline with a bump on the top edge
-  for (let i = 0; i < n; i++) {
-    const t = i / n;
-    if (t < 0.25) {
-      const u = t / 0.25;
-      const bump = Math.max(0, 1 - Math.abs(u - 0.5) / 0.16) * 0.13;
-      puzzle.push([0.2 + u * 0.6, 0.2 - bump]);
-    } else if (t < 0.5) puzzle.push([0.8, 0.2 + ((t - 0.25) / 0.25) * 0.6]);
-    else if (t < 0.75) puzzle.push([0.8 - ((t - 0.5) / 0.25) * 0.6, 0.8]);
-    else puzzle.push([0.2, 0.8 - ((t - 0.75) / 0.25) * 0.6]);
-  }
-
-  // Mouse pointer (classic arrow cursor outline).
-  const pointer = samplePolygon(
-    [[0.28, 0.12], [0.28, 0.74], [0.40, 0.62], [0.50, 0.86],
-     [0.59, 0.82], [0.49, 0.58], [0.66, 0.55]],
-    n
-  );
-
-  // Window grid: a 2×2 of window outlines.
-  const windowGrid = [];
-  {
-    const size = 0.30;
-    const cells = [[0.15, 0.15], [0.55, 0.15], [0.15, 0.55], [0.55, 0.55]];
-    const per = Math.floor(n / 4);
-    for (let c = 0; c < 4; c++) {
-      const [x, y] = cells[c];
-      const verts = [[x, y], [x + size, y], [x + size, y + size], [x, y + size]];
-      const k = c < 3 ? per : n - windowGrid.length;
-      for (const p of samplePolygon(verts, k)) windowGrid.push(p);
-    }
-  }
-
-  // Bridge: a deck line, an arch above it, and a few suspenders between.
-  const bridge = [];
-  {
-    const deckY = 0.64;
-    const arch = (t) => deckY - 0.34 * 4 * t * (1 - t); // parabola peak above deck
-    const deckN = Math.round(n * 0.4);
-    for (let i = 0; i < deckN; i++) bridge.push([0.08 + (i / (deckN - 1)) * 0.84, deckY]);
-    const archN = Math.round(n * 0.4);
-    for (let i = 0; i < archN; i++) {
-      const t = i / (archN - 1);
-      bridge.push([0.12 + t * 0.76, arch(t)]);
-    }
-    const rest = n - bridge.length;
-    for (let i = 0; i < rest; i++) {
-      const t = (i + 1) / (rest + 1);
-      bridge.push([0.20 + t * 0.6, (arch(t) + deckY) / 2]); // suspenders
-    }
-  }
-
-  return [ring, pointer, key, windowGrid, bridge, link, puzzle];
-}
-
-function initBrandEmblem() {
-  const cv = document.getElementById('brandEmblem');
-  if (!cv) return;
-  const ctx = cv.getContext('2d');
-  const W = cv.width, H = cv.height, PAD = 6;
-  const N = 22;
-  const shapes = emblemShapes(N);
-  const pts = [];
-  for (let i = 0; i < N; i++) pts.push({ x: Math.random(), y: Math.random(), tx: 0, ty: 0 });
-
-  const PORTAL = 0;                 // index of the spinning-portal shape
-  const portalBase = shapes[PORTAL].map((p) => [p[0], p[1]]);
-  let spin = 0;
-
-  let idx = 0;
-  const setTargets = (si) => { for (let i = 0; i < N; i++) { pts[i].tx = shapes[si][i][0]; pts[i].ty = shapes[si][i][1]; } };
-  setTargets(0);
-  let holdUntil = performance.now() + 2800;
-
-  const sx = (v) => PAD + v * (W - 2 * PAD);
-  const sy = (v) => PAD + v * (H - 2 * PAD);
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    if (document.hidden) return;
-    // Hold the portal a little longer so the spin is visible.
-    if (now > holdUntil) {
-      idx = (idx + 1) % shapes.length;
-      setTargets(idx);
-      holdUntil = now + (idx === PORTAL ? 3600 : 2800);
-    }
-
-    // While the portal is showing, rotate its target points around the centre
-    // so the swarm chases a spinning ring.
-    if (idx === PORTAL) {
-      spin += 0.03;
-      const c = Math.cos(spin), s = Math.sin(spin);
-      for (let i = 0; i < N; i++) {
-        const bx = portalBase[i][0] - 0.5, by = portalBase[i][1] - 0.5;
-        pts[i].tx = 0.5 + bx * c - by * s;
-        pts[i].ty = 0.5 + bx * s + by * c;
-      }
-    }
-
-    for (const p of pts) { p.x += (p.tx - p.x) * 0.07; p.y += (p.ty - p.y) * 0.07; }
-
-    ctx.clearRect(0, 0, W, H);
-    // Connections between nearby points (the "network/swarm").
-    ctx.lineWidth = 1;
-    for (let i = 0; i < N; i++) {
-      for (let j = i + 1; j < N; j++) {
-        const dx = pts[i].x - pts[j].x, dy = pts[i].y - pts[j].y;
-        const d = Math.hypot(dx, dy);
-        if (d < 0.27) {
-          ctx.strokeStyle = themeRgba('accent', (1 - d / 0.27) * 0.45);
-          ctx.beginPath();
-          ctx.moveTo(sx(pts[i].x), sy(pts[i].y));
-          ctx.lineTo(sx(pts[j].x), sy(pts[j].y));
-          ctx.stroke();
-        }
-      }
-    }
-    // Glowing dots.
-    for (let k = 0; k < N; k++) {
-      const p = pts[k];
-      const col = themeRgba(k % 2 ? 'accent2' : 'accent');
-      ctx.fillStyle = col;
-      ctx.shadowColor = col;
-      ctx.shadowBlur = 4;
-      ctx.beginPath();
-      ctx.arc(sx(p.x), sy(p.y), 1.7, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.shadowBlur = 0;
-  }
-  requestAnimationFrame(frame);
-}
-
 // ---------- Platform ----------
 // macOS needs its own keyboard translation (keysymFor / handleKey) and its own
 // shortcut glyphs. navigator.platform is deprecated but remains the dependable
@@ -471,6 +257,7 @@ async function loadWorkspaces() {
   }
   if (!workspaces.find((w) => w.id === activeWsId)) activeWsId = workspaces[0].id;
   renderAll();
+  connectAll();
 }
 
 // ---------- Export / import workspace files ----------
@@ -626,7 +413,8 @@ function syncTabInk() {
     ink.setAttribute('aria-hidden', 'true');
     nav.appendChild(ink);
   }
-  ink.replaceChildren(...tabsOf(nav).map((t) => t.cloneNode(true)));
+  // Keep a click pop that is still playing.
+  ink.replaceChildren(...tabsOf(nav).map((t) => t.cloneNode(true)), ...ink.querySelectorAll(':scope > .ws-pop'));
   const on = tabInkOn && tabInkOn.parentNode === nav ? tabInkOn : nav.querySelector('.ws-tab.active');
   moveTabInk(on, false);
 }
@@ -672,6 +460,37 @@ function initTabSelector() {
     copy.querySelectorAll('button').forEach((b) =>
       b.classList.toggle('hot', !!hot && b.className.split(' ')[0] === hot.className.split(' ')[0]));
     copy.classList.add('hover');
+  });
+  // Click pop. Switching workspace rebuilds the tabs and the pill, so the press
+  // is noted on pointerdown and the pop played on the new pill once the click
+  // (handled by the tab itself, first) is done.
+  let press = null;
+  nav.addEventListener('pointerdown', (e) => {
+    const tab = e.target.closest('.ws-tab');
+    press = tab && tab.parentNode === nav && !e.target.closest('button, input')
+      ? { i: tabsOf(nav).indexOf(tab), x: e.clientX, y: e.clientY } : null;
+  });
+  nav.addEventListener('click', () => {
+    if (!press) return;
+    const { i, x, y } = press;
+    press = null;
+    const tab = tabsOf(nav)[i];
+    const ink = nav.querySelector(':scope > .ws-tabs-ink');
+    if (!tab || !ink || nav.classList.contains('renaming')) return;
+    if (tab !== tabInkOn) moveTabInk(tab, false);
+    const r = ink.getBoundingClientRect();
+    const pop = document.createElement('span');
+    pop.className = 'ws-pop';
+    pop.style.left = (x - r.left) + 'px';
+    pop.style.top = (y - r.top) + 'px';
+    pop.addEventListener('animationend', () => pop.remove());
+    ink.appendChild(pop);
+    ink.classList.remove('pop');
+    void ink.offsetWidth; // restart the flash on a quick second click
+    ink.classList.add('pop');
+  });
+  nav.addEventListener('animationend', (e) => {
+    if (e.target.classList.contains('ws-tabs-ink')) e.target.classList.remove('pop');
   });
   nav.addEventListener('mouseleave', () => {
     const ink = nav.querySelector(':scope > .ws-tabs-ink');
@@ -723,6 +542,7 @@ function switchWorkspace(id) {
   activeWsId = id;
   localStorage.setItem('collabvnc.activeWs', id);
   renderAll();
+  connectAll();
 }
 
 function deleteWorkspace(id) {
@@ -922,6 +742,19 @@ function renderGrid() {
         try { s.tileCtx.drawImage(old, 0, 0); } catch (_) {}
       }
     }
+  }
+
+  // The last cell adds a connection. It isn't a .tile, so dragging ignores it;
+  // a tile dropped after the last one lands before it. An empty workspace has
+  // its own prompt instead.
+  if (conns.length) {
+    const add = document.createElement('button');
+    add.className = 'tile-add';
+    add.title = 'Add a VNC connection to this workspace';
+    add.innerHTML = '<span class="tile-add-icon"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>' +
+      '<span class="tile-add-label">New connection</span>';
+    add.addEventListener('click', () => openConnModal(null));
+    grid.appendChild(add);
   }
   updateStatusUI();
   updateChatBadges();
@@ -1269,9 +1102,11 @@ function removeConn(connId) {
   renderAll();
 }
 
+// Opening a workspace (at start-up, or by its tab) connects everything in it
+// that isn't already connected or connecting.
 async function connectAll() {
   const ws = activeWs();
-  if (!ws || !ws.connections.length) return;
+  if (!ws || !ws.connections.length || !_invoke) return;
   await Promise.allSettled(ws.connections.map((c) => connectConn(c.id)));
 }
 
@@ -2560,16 +2395,19 @@ function wireZoomControls() {
 // ---------- Toolbar edge: dock the top bar to any side ----------
 // Drag the grip and drop near an edge; the nearest edge lights up while you
 // drag. A click without dragging steps to the next edge clockwise, and the
-// arrow keys dock straight to that side. The choice is remembered.
+// arrow keys dock straight to that side. The bar starts at the bottom; a side
+// the user picks is remembered. (The old 'collabvnc.toolbarEdge' key was saved
+// on every start, chosen or not, so it is not read.)
 const TOOLBAR_EDGES = ['top', 'right', 'bottom', 'left'];
 const EDGE_KEYS = { ArrowUp: 'top', ArrowRight: 'right', ArrowDown: 'bottom', ArrowLeft: 'left' };
-let toolbarEdge = localStorage.getItem('collabvnc.toolbarEdge');
-if (!TOOLBAR_EDGES.includes(toolbarEdge)) toolbarEdge = 'top';
+let toolbarEdge = localStorage.getItem('collabvnc.toolbarDock');
+if (!TOOLBAR_EDGES.includes(toolbarEdge)) toolbarEdge = 'bottom';
 
-function setToolbarEdge(edge) {
+function setToolbarEdge(edge, save = true) {
   toolbarEdge = edge;
   $('expandView').dataset.edge = edge;
-  localStorage.setItem('collabvnc.toolbarEdge', edge);
+  if (save) localStorage.setItem('collabvnc.toolbarDock', edge);
+  fitToolbar();
   // The stage just changed shape without a window resize: re-fit a fitted view
   // (once now, once after layout settles), or re-clamp a manual zoom's pan.
   if (!expandedConn) return;
@@ -2631,7 +2469,27 @@ function wireToolbarEdge() {
     e.preventDefault();
     e.stopPropagation(); // not a key for the remote
   });
-  setToolbarEdge(toolbarEdge); // the saved edge
+  setToolbarEdge(toolbarEdge, false); // the saved edge, or the default
+
+  // Re-fit when the window resizes or a button appears, hides or relabels.
+  const bar = document.querySelector('#expandView .expand-top');
+  const ro = new ResizeObserver(() => fitToolbar());
+  ro.observe(bar);
+  for (const el of bar.children) ro.observe(el);
+}
+
+// Along the top or bottom, the buttons drop their labels (icons only, names in
+// the tooltips) when the bar is too narrow for them; the session title
+// shortens first, down to a readable length.
+const TOOLBAR_TITLE_MIN = 150;
+function fitToolbar() {
+  const bar = document.querySelector('#expandView .expand-top');
+  if (!bar) return;
+  bar.classList.remove('compact');
+  if (toolbarEdge === 'left' || toolbarEdge === 'right' || !bar.clientWidth) return;
+  const title = $('expandTitle');
+  const cramped = title && title.clientWidth < Math.min(title.scrollWidth, TOOLBAR_TITLE_MIN);
+  if (cramped || bar.scrollWidth > bar.clientWidth + 1) bar.classList.add('compact');
 }
 
 // ---------- Collapsible / draggable control cluster ----------
@@ -2824,8 +2682,12 @@ function initTitlebar() {
   if (!HAS_TITLEBAR) return;
   const body = document.body;
   body.classList.add('has-titlebar', IS_MAC ? 'titlebar-mac' : 'titlebar-win', 'window-focused');
-  $('titlebar').prepend(document.querySelector('.tabbar .brand'));
-  $('titlebar').hidden = false;
+  // The wordmark, the workspace tabs and the name / ⋯ menu all move up here,
+  // and the tab bar they came from is hidden (CSS), leaving room for content.
+  const bar = $('titlebar'), tabbar = document.querySelector('.tabbar');
+  bar.prepend(tabbar.querySelector('.brand'));
+  bar.querySelector('.titlebar-controls').before($('wsTabs'), $('wsAddBtn'), tabbar.querySelector('.tabbar-right'));
+  bar.hidden = false;
   $('tbMaxBtn').innerHTML = TB_MAXIMIZE;
 
   const win = tauriAppWindow;
@@ -4119,7 +3981,6 @@ document.addEventListener('DOMContentLoaded', () => {
   // DirectComposition on Windows).
   bigCtx = bigCanvas.getContext('2d', { alpha: false });
 
-  initBrandEmblem();
 
   // Tab bar
   $('wsAddBtn').addEventListener('click', () => {
@@ -4139,9 +4000,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Toolbar
-  $('addConnBtn').addEventListener('click', () => openConnModal(null));
   $('emptyAddBtn').addEventListener('click', () => openConnModal(null));
-  $('connectAllBtn').addEventListener('click', connectAll);
   // Export / import workspace files (triggered from the ⋯ app menu).
   $('importFile').addEventListener('change', (e) => {
     const f = e.target.files && e.target.files[0];
