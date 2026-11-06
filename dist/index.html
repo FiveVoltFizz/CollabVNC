@@ -33,7 +33,6 @@
   <button class="ws-add" id="wsAddBtn" title="New workspace">+</button>
 
   <div class="tabbar-right">
-    <input type="text" class="name-input" id="userNameInput" placeholder="Your name" maxlength="24" title="Display name for chat & notes">
     <input type="file" id="importFile" accept="application/json,.json" hidden>
     <button class="icon-btn" id="menuBtn" title="Menu — export / import workspaces, debug log">
       <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
@@ -60,6 +59,8 @@
 
 <!-- ======= Toolbar (along the bottom of the window) ======= -->
 <div class="toolbar glass">
+  <label class="brand-name name-label" for="userNameInput">Collab<em>NAME</em></label>
+  <input type="text" class="name-input" id="userNameInput" placeholder="Your name" maxlength="24" title="Display name for chat & notes">
   <div class="toolbar-spacer"></div>
 
   <div class="tile-size-ctl" title="Tile size">

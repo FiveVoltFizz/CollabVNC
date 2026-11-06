@@ -96,8 +96,6 @@ body.has-titlebar.is-fullscreen { --titlebar-h: 0px; }
   height: var(--titlebar-h);
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding-left: 10px;
   background: var(--bg-deep);
   border-bottom: 1px solid var(--border);
   user-select: none;
@@ -105,11 +103,9 @@ body.has-titlebar.is-fullscreen { --titlebar-h: 0px; }
   z-index: 1000;
 }
 body.is-fullscreen .titlebar { display: none; }
-body.titlebar-mac .titlebar { padding-left: 80px; }
 /* In OS fullscreen (macOS's green button, say) the window buttons go but the
    bar stays: it holds the workspace tabs. */
 body.os-fullscreen .titlebar-controls { display: none; }
-body.titlebar-mac.os-fullscreen .titlebar { padding-left: 10px; }
 body.titlebar-win:not(.window-focused) .titlebar .brand { opacity: 0.6; }
 
 /* The wordmark moves up here from the tab bar. It ignores the mouse, so a
@@ -121,25 +117,37 @@ body.titlebar-win:not(.window-focused) .titlebar .brand { opacity: 0.6; }
 
 .titlebar-controls { margin-left: auto; align-self: stretch; display: flex; flex-shrink: 0; }
 
-/* The workspace tabs and the name / ⋯ menu, moved up from the tab bar. The
-   bar's bare background between them is the drag region; the tabs shrink
-   (and scroll) before anything else does. */
-.titlebar .brand { flex-shrink: 0; margin-right: 22px; }
+/* Wordmark | workspace tabs | ⋯ menu and window buttons. The two ends start
+   from nothing and grow alike, so the tabs keep to the window's centre until
+   an end's own content needs more; then the tabs shrink (and scroll). The
+   bare background of the bar and of each group is the drag region. */
+.titlebar-start, .titlebar-end {
+  flex: 1 1 0;
+  min-width: max-content;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+}
+/* The inset goes on the wordmark, not the group: a group's own padding would
+   add to its share and push the tabs off centre. */
+.titlebar-start .brand { margin-left: 10px; }
+.titlebar-end { justify-content: flex-end; }
+/* The margins keep some bare bar to drag by, however many tabs there are. */
+.titlebar-center { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0 40px; }
+body.titlebar-mac .titlebar-start .brand { margin-left: 80px; }
+body.titlebar-mac.os-fullscreen .titlebar-start .brand { margin-left: 10px; }
 /* A size down from the tab bar's, so the track (26px) sits with room above
    and below in the 36px bar. The pill's copies are .ws-tab too, so they match. */
 .titlebar .ws-tab { height: 20px; }
-/* The margin keeps some bare bar to drag by, however many tabs there are. */
-.titlebar .ws-add { width: 24px; height: 24px; margin-right: 48px; }
+.titlebar .ws-add { width: 24px; height: 24px; }
 .titlebar .tabbar-right { flex-shrink: 0; margin-right: 4px; }
 .titlebar .tabbar-right + .titlebar-controls { margin-left: 0; }
-.titlebar .name-input { padding: 2px 10px; }
 /* macOS keeps the system's 28px bar (the traffic lights sit at its centre), so
    the tabs are a size smaller there. The pill's copy must keep the same padding. */
 body.titlebar-mac .titlebar .ws-tabs,
 body.titlebar-mac .titlebar .ws-tabs-ink { padding: 2px; }
 body.titlebar-mac .titlebar .ws-tab { height: 20px; }
 body.titlebar-mac .titlebar .ws-add { width: 24px; height: 24px; font-size: 14px; }
-body.titlebar-mac .titlebar .name-input { padding: 1px 9px; font-size: 11.5px; }
 body.titlebar-mac .titlebar .icon-btn { width: 24px; height: 22px; }
 body.titlebar-mac .titlebar .tabbar-right { margin-right: 8px; }
 body.titlebar-mac .titlebar-controls { display: none; }
@@ -393,6 +401,11 @@ body.titlebar-mac .titlebar-controls { display: none; }
 }
 
 .toolbar-spacer { flex: 1; }
+/* The toolbar buttons' height, so the field sits level with them on whole
+   pixels (at 22px it centred on a half pixel and its edge blurred). */
+/* The name field's label, in the wordmark's style. */
+.name-label { flex-shrink: 0; margin-left: 4px; font-size: 12px; user-select: none; -webkit-user-select: none; }
+.toolbar .name-input { width: 150px; height: 23px; box-sizing: border-box; padding-top: 0; padding-bottom: 0; }
 
 .tile-size-ctl {
   display: flex;
@@ -560,8 +573,9 @@ body.rail-closed .connrail { display: none; }
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
-.tile-add:hover { border-color: var(--accent); border-style: solid; background: var(--accent-soft); color: var(--accent); }
-.tile-add:active { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+/* A quiet hover: the outline and text brighten a step, no accent fill. */
+.tile-add:hover { border-color: color-mix(in srgb, var(--text) 32%, transparent); background: color-mix(in srgb, var(--text) 3%, transparent); color: var(--text); }
+.tile-add:active { background: color-mix(in srgb, var(--text) 6%, transparent); }
 .tile-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tile-add-icon {
   width: 38px; height: 38px;
@@ -570,7 +584,7 @@ body.rail-closed .connrail { display: none; }
   background: color-mix(in srgb, var(--text) 6%, transparent);
   transition: background 0.15s, color 0.15s, transform 0.15s;
 }
-.tile-add:hover .tile-add-icon { background: var(--accent); color: var(--on-accent); transform: scale(1.06); }
+.tile-add:hover .tile-add-icon { background: color-mix(in srgb, var(--text) 11%, transparent); }
 .tile-add-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .tile-add-label { font-size: 11px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; }
 

@@ -168,6 +168,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             app_version,
+            host_name,
             list_themes,
             open_themes_dir,
             chrome::set_window_frame,

@@ -20,6 +20,7 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 base64 = { workspace = true }
 arboard = "3"
+gethostname = "1"
 
 # The window frame for the app's own title bar (see src/chrome.rs).
 [target.'cfg(windows)'.dependencies]

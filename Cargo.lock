@@ -551,6 +551,7 @@ dependencies = [
  "collabvnc-core",
  "collabvnc-relay",
  "collabvnc-vnc",
+ "gethostname",
  "serde",
  "serde_json",
  "tauri",

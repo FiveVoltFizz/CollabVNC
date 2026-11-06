@@ -118,6 +118,14 @@ pub fn app_version() -> String {
     collabvnc_core::version::label()
 }
 
+/// This computer's name, the collaboration name until one is typed in. Only
+/// the first label: macOS adds ".local", some networks a domain.
+#[tauri::command]
+pub fn host_name() -> String {
+    let name = gethostname::gethostname().to_string_lossy().into_owned();
+    name.split('.').next().unwrap_or_default().trim().to_string()
+}
+
 /// The colour themes: the built-in ones plus `<app data>/themes/*.toml`, and
 /// a line for each theme file that couldn't be loaded.
 #[tauri::command]
@@ -323,8 +331,12 @@ pub async fn set_tiles_paused(sid: u32, paused: bool, state: State<'_, AppState>
     Ok(())
 }
 
+// Input commands aren't async: Tauri runs each async call as a task of its
+// own, so a click's press and release could reach the host out of order (a
+// lost or stuck click). Sync ones run one by one, in the order sent, and are
+// only a channel send.
 #[tauri::command]
-pub async fn send_input(
+pub fn send_input(
     sid: u32,
     button_mask: u8,
     x: u16,
@@ -339,7 +351,7 @@ pub async fn send_input(
 }
 
 #[tauri::command]
-pub async fn send_key(
+pub fn send_key(
     sid: u32,
     down: bool,
     keysym: u32,

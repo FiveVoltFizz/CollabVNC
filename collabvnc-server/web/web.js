@@ -176,9 +176,11 @@ canvas.addEventListener('mousedown', (e) => {
   const p = fbCoords(e); send({ t: 'ptr', buttons, x: p.x, y: p.y });
   e.preventDefault();
 });
-canvas.addEventListener('mouseup', (e) => {
+// On the window, not the canvas: a button let go outside the view must still
+// reach the host, or it stays held down there and the next click is lost.
+window.addEventListener('mouseup', (e) => {
   if (panView) { mousePanning = false; return; }
-  if (noteMode || drawMode) return;
+  if (noteMode || drawMode || !(buttons & (1 << e.button))) return;
   buttons &= ~(1 << e.button);
   const p = fbCoords(e); send({ t: 'ptr', buttons, x: p.x, y: p.y });
 });

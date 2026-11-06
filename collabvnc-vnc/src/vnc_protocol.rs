@@ -13,7 +13,9 @@
 //!   plain mutex. No per-frame channel sends, no per-frame clones. Dirty
 //!   rectangles are accumulated so consumers can fetch only changed pixels.
 //! - Input events are coalesced (consecutive pointer moves collapse into the
-//!   newest position) and never trigger full-screen refreshes.
+//!   newest position) and never trigger full-screen refreshes. They're written
+//!   by a task of their own, so a click goes out at once, not after the
+//!   framebuffer update being read (or decoded) at the time.
 
 use anyhow::{bail, Result};
 use flate2::{Decompress, FlushDecompress, Status};
@@ -578,11 +580,34 @@ impl VncProtocol {
             .reader
             .take()
             .ok_or_else(|| anyhow::anyhow!("Not connected"))?;
-        let mut writer = self
+        let writer = self
             .writer
             .take()
             .ok_or_else(|| anyhow::anyhow!("Not connected"))?;
-        let mut input_rx = self.input_rx.take();
+        // Shared by this loop (update requests) and the input task; each
+        // message is written whole under the lock, so they never interleave.
+        let writer = Arc::new(tokio::sync::Mutex::new(writer));
+        // Input goes out as it comes, whatever the loop is busy with. The task
+        // ends when the UI hangs up (the session is dropped) or the socket
+        // fails, and that ends the loop too.
+        let mut input_task = self.input_rx.take().map(|mut rx| {
+            let writer = writer.clone();
+            AbortOnDrop(tokio::spawn(async move {
+                while let Some(first) = rx.recv().await {
+                    // Coalesce all queued input into one write.
+                    let mut events = vec![first];
+                    while let Ok(e) = rx.try_recv() {
+                        events.push(e);
+                    }
+                    let buf = encode_input_events(&events);
+                    let mut w = writer.lock().await;
+                    if w.write_all(&buf).await.is_err() {
+                        break;
+                    }
+                    let _ = w.flush().await;
+                }
+            }))
+        });
         let mut pause_rx = self.pause_rx.take();
         let tile_queue = self.tile_queue.clone();
         let clip_tx = self.clip_tx.clone();
@@ -595,7 +620,7 @@ impl VncProtocol {
         // First request is non-incremental (full frame); every subsequent
         // request is incremental. Exactly one request is outstanding at any
         // time, pipelined before decode (TurboVNC-style) — none while paused.
-        send_update_request(&mut writer, 0, 0, width, height, false).await?;
+        send_update_request(&mut *writer.lock().await, 0, 0, width, height, false).await?;
         let mut outstanding = true;
         let mut paused = false;
         let mut want_full = false;
@@ -603,58 +628,37 @@ impl VncProtocol {
         loop {
             let mut msg_type = [0u8; 1];
 
-            if let Some(rx) = input_rx.as_mut() {
-                tokio::select! {
-                    result = reader.read_exact(&mut msg_type) => {
-                        if let Err(e) = result {
-                            warn!("VNC read error: {}", e);
-                            break;
-                        }
-                    }
-                    ev = rx.recv() => {
-                        match ev {
-                            Some(first) => {
-                                // Coalesce all queued input into one write.
-                                let mut events = vec![first];
-                                while let Ok(e) = rx.try_recv() {
-                                    events.push(e);
-                                }
-                                let buf = encode_input_events(&events);
-                                if writer.write_all(&buf).await.is_err() {
-                                    break;
-                                }
-                                let _ = writer.flush().await;
-                            }
-                            None => {
-                                // UI hung up — stop the loop.
-                                break;
-                            }
-                        }
-                        continue;
-                    }
-                    r = changed(&mut pause_rx) => {
-                        match r {
-                            Some(now) if now != paused => {
-                                paused = now;
-                                if !paused {
-                                    // Resume with a full frame: now if nothing is
-                                    // in flight, else as the next request.
-                                    if outstanding {
-                                        want_full = true;
-                                    } else {
-                                        send_update_request(&mut writer, 0, 0, width, height, false).await?;
-                                        outstanding = true;
-                                    }
-                                }
-                            }
-                            Some(_) => {}
-                            None => pause_rx = None, // sender gone: never paused again
-                        }
-                        continue;
+            tokio::select! {
+                result = reader.read_exact(&mut msg_type) => {
+                    if let Err(e) = result {
+                        warn!("VNC read error: {}", e);
+                        break;
                     }
                 }
-            } else if reader.read_exact(&mut msg_type).await.is_err() {
-                break;
+                _ = finished(&mut input_task) => {
+                    // UI hung up (or the socket failed) — stop the loop.
+                    break;
+                }
+                r = changed(&mut pause_rx) => {
+                    match r {
+                        Some(now) if now != paused => {
+                            paused = now;
+                            if !paused {
+                                // Resume with a full frame: now if nothing is
+                                // in flight, else as the next request.
+                                if outstanding {
+                                    want_full = true;
+                                } else {
+                                    send_update_request(&mut *writer.lock().await, 0, 0, width, height, false).await?;
+                                    outstanding = true;
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                        None => pause_rx = None, // sender gone: never paused again
+                    }
+                    continue;
+                }
             }
 
             match msg_type[0] {
@@ -664,7 +668,7 @@ impl VncProtocol {
                     outstanding = false;
                     if !paused {
                         let incremental = !std::mem::take(&mut want_full);
-                        send_update_request(&mut writer, 0, 0, width, height, incremental).await?;
+                        send_update_request(&mut *writer.lock().await, 0, 0, width, height, incremental).await?;
                         outstanding = true;
                     }
 
@@ -787,6 +791,26 @@ fn encode_input_events(events: &[InputEvent]) -> Vec<u8> {
     }
     flush_ptr(&mut buf, &mut pending_ptr);
     buf
+}
+
+/// A task that's stopped when the loop that started it returns, however it
+/// returns.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Resolves when the input task ends; never without one.
+async fn finished(task: &mut Option<AbortOnDrop>) {
+    match task {
+        Some(t) => {
+            let _ = (&mut t.0).await;
+        }
+        None => std::future::pending().await,
+    }
 }
 
 /// The pause channel's next value; never resolves without a channel, and

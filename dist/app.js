@@ -162,10 +162,42 @@ async function showVersion() {
   }
 }
 
+// The name field. Until a name is typed in, it shows and uses the computer's
+// name (loadHostName), which isn't saved, so it follows a rename. Clearing the
+// field goes back to it.
+function initNameInput() {
+  const input = $('userNameInput');
+  input.value = userName;
+  input.addEventListener('change', () => {
+    const typed = input.value.trim();
+    if (typed && typed !== hostName) localStorage.setItem('collabvnc.name', typed);
+    else localStorage.removeItem('collabvnc.name');
+    userName = typed || hostName;
+    input.value = userName;
+  });
+}
+
+async function loadHostName() {
+  const input = $('userNameInput');
+  try {
+    hostName = await invoke('host_name');
+  } catch (e) {
+    log('host_name failed: ' + e);
+    return;
+  }
+  if (!localStorage.getItem('collabvnc.name')) {
+    userName = hostName;
+    if (document.activeElement !== input) input.value = hostName;
+  }
+}
+
 // ---------- App state ----------
 let workspaces = [];            // [{id, name, connections:[{id,label,host,port,display,password}]}]
 let activeWsId = localStorage.getItem('collabvnc.activeWs') || null;
+// The collaboration name: the one typed in, else this computer's name (filled
+// in once the backend is up; see loadHostName).
 let userName = localStorage.getItem('collabvnc.name') || '';
+let hostName = '';
 
 // Per-connection chat-notification mute, persisted locally by connection id.
 let mutedSet = new Set(JSON.parse(localStorage.getItem('collabvnc.muted') || '[]'));
@@ -2682,11 +2714,22 @@ function initTitlebar() {
   if (!HAS_TITLEBAR) return;
   const body = document.body;
   body.classList.add('has-titlebar', IS_MAC ? 'titlebar-mac' : 'titlebar-win', 'window-focused');
-  // The wordmark, the workspace tabs and the name / ⋯ menu all move up here,
-  // and the tab bar they came from is hidden (CSS), leaving room for content.
+  // The wordmark, the workspace tabs and the ⋯ menu all move up here, and the
+  // tab bar they came from is hidden (CSS), leaving room for content. Three
+  // groups: the two ends share the spare width evenly, so the tabs sit in the
+  // middle of the window. Each group's bare background drags the window too.
   const bar = $('titlebar'), tabbar = document.querySelector('.tabbar');
-  bar.prepend(tabbar.querySelector('.brand'));
-  bar.querySelector('.titlebar-controls').before($('wsTabs'), $('wsAddBtn'), tabbar.querySelector('.tabbar-right'));
+  const group = (cls, ...kids) => {
+    const g = document.createElement('div');
+    g.className = cls;
+    g.setAttribute('data-tauri-drag-region', '');
+    g.append(...kids);
+    return g;
+  };
+  bar.append(
+    group('titlebar-start', tabbar.querySelector('.brand')),
+    group('titlebar-center', $('wsTabs'), $('wsAddBtn')),
+    group('titlebar-end', tabbar.querySelector('.tabbar-right'), bar.querySelector('.titlebar-controls')));
   bar.hidden = false;
   $('tbMaxBtn').innerHTML = TB_MAXIMIZE;
 
@@ -2833,9 +2876,11 @@ function wireExpandedInput() {
     e.preventDefault();
   });
 
-  bigCanvas.addEventListener('mouseup', (e) => {
+  // On the window, not the canvas: a button let go outside the view must still
+  // reach the host, or it stays held down there and the next click is lost.
+  window.addEventListener('mouseup', (e) => {
     if (panning) { panning = null; return; }
-    if (noteMode) return;
+    if (noteMode || !(mouseButtons & (1 << e.button))) return;
     mouseButtons &= ~(1 << e.button);
     const p = fbCoords(e);
     sendPointer(mouseButtons, p.x, p.y);
@@ -3992,12 +4037,7 @@ document.addEventListener('DOMContentLoaded', () => {
     renderAll();
   });
 
-  const nameInput = $('userNameInput');
-  nameInput.value = userName;
-  nameInput.addEventListener('change', () => {
-    userName = nameInput.value.trim();
-    localStorage.setItem('collabvnc.name', userName);
-  });
+  initNameInput();
 
   // Toolbar
   $('emptyAddBtn').addEventListener('click', () => openConnModal(null));
@@ -4155,6 +4195,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (findTauriBridge()) {
       log('Tauri bridge ready');
       showVersion();
+      loadHostName();
       loadThemes();
       loadWorkspaces();
     } else if (++retries < 20) {
