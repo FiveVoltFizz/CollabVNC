@@ -142,20 +142,57 @@ const TIGHT_MIN_TO_COMPRESS: usize = 12;
 /// Implementations typically forward to an OS input-injection backend. Methods
 /// are called from async tasks and must not block for long.
 pub trait InputSink: Send + Sync + 'static {
-    /// Pointer state: `buttons` is the RFB button bitmask (bit0 left, bit1
-    /// middle, bit2 right, bit3 wheel-up, bit4 wheel-down), `x`/`y` in pixels.
-    fn pointer(&self, buttons: u8, x: u16, y: u16);
+    /// Pointer state from one client (`client`, see [`InputClient`]):
+    /// `buttons` is that client's RFB button bitmask (bit0 left, bit1 middle,
+    /// bit2 right, bit3 wheel-up, bit4 wheel-down), `x`/`y` in pixels. Each
+    /// client's mask is its own: one viewer moving with no buttons down must
+    /// not release a button another is holding.
+    fn pointer(&self, client: u64, buttons: u8, x: u16, y: u16);
     /// Key event. `keysym` is an X11 keysym.
     fn key(&self, down: bool, keysym: u32);
     /// Clipboard text from a client (ClientCutText) → set the host clipboard.
     fn clipboard(&self, _text: String) {}
+    /// The client has gone: release whatever it still held down.
+    fn client_gone(&self, _client: u64) {}
 }
 
 /// A no-op input sink (view-only servers).
 pub struct NullInput;
 impl InputSink for NullInput {
-    fn pointer(&self, _buttons: u8, _x: u16, _y: u16) {}
+    fn pointer(&self, _client: u64, _buttons: u8, _x: u16, _y: u16) {}
     fn key(&self, _down: bool, _keysym: u32) {}
+}
+
+/// One connection's way into an [`InputSink`]: tags its pointer events with
+/// the connection's own id, and on drop (the connection's reader ending or
+/// being aborted) tells the sink it's gone, so a button held at disconnect
+/// isn't left down on the host.
+pub struct InputClient {
+    sink: Arc<dyn InputSink>,
+    id: u64,
+}
+
+impl InputClient {
+    pub fn new(sink: Arc<dyn InputSink>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { sink, id }
+    }
+    pub fn pointer(&self, buttons: u8, x: u16, y: u16) {
+        self.sink.pointer(self.id, buttons, x, y);
+    }
+    pub fn key(&self, down: bool, keysym: u32) {
+        self.sink.key(down, keysym);
+    }
+    pub fn clipboard(&self, text: String) {
+        self.sink.clipboard(text);
+    }
+}
+
+impl Drop for InputClient {
+    fn drop(&mut self) {
+        self.sink.client_gone(self.id);
+    }
 }
 
 /// The authoritative framebuffer shared between the capture loop (writer) and
@@ -451,7 +488,7 @@ async fn handle_client(
     // Reader task → writer: each FramebufferUpdateRequest forwards its
     // `incremental` flag. Input events go straight to the sink.
     let (req_tx, mut req_rx) = mpsc::unbounded_channel::<bool>();
-    let reader_input = input.clone();
+    let reader_input = InputClient::new(input.clone());
     let reader_task = tokio::spawn(async move {
         if let Err(e) = client_read_loop(&mut reader, req_tx, reader_input).await {
             warn!("vnc client read loop ended: {}", e);
@@ -561,7 +598,7 @@ async fn send_clip_if_changed(
 async fn client_read_loop(
     reader: &mut BufReader<OwnedReadHalf>,
     req_tx: mpsc::UnboundedSender<bool>,
-    input: Arc<dyn InputSink>,
+    input: InputClient,
 ) -> Result<()> {
     loop {
         let mut t = [0u8; 1];

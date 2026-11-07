@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use collabvnc_vnc::{encode_web_update, snapshot_update, InputSink, ServeOpts, Surface};
+use collabvnc_vnc::{encode_web_update, snapshot_update, InputClient, InputSink, ServeOpts, Surface};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 
@@ -205,7 +205,7 @@ struct InputMsg {
 
 fn handle_input_msg(
     text: &str,
-    input: &Arc<dyn InputSink>,
+    input: &InputClient,
     clip: &Arc<ClipboardBridge>,
     monitor: &Arc<AtomicUsize>,
 ) {
@@ -287,7 +287,8 @@ async fn handle_ws(
     .await?;
 
     // Input + incoming clipboard reader.
-    let input_reader = input.clone();
+    // Dropped with the reader task, which releases any button still held.
+    let input_reader = InputClient::new(input.clone());
     let clip_reader = clip.clone();
     let monitor_reader = monitor.clone();
     let reader = tokio::spawn(async move {

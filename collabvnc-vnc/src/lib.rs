@@ -8,7 +8,7 @@ pub mod vnc_protocol;
 
 pub use vnc_client::VncClient;
 pub use vnc_server::{
-    encode_web_update, serve as serve_vnc, snapshot_update, InputSink, NullInput, ServeOpts,
+    encode_web_update, serve as serve_vnc, snapshot_update, InputClient, InputSink, NullInput, ServeOpts,
     Surface, SurfaceViewer, UpdateSnapshot, VncServer, VncServerConfig,
 };
 pub use vnc_protocol::{

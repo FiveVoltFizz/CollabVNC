@@ -4,8 +4,10 @@
 //! drives `enigo` (cross-platform mouse/keyboard synthesis). A thread is used
 //! because `enigo` calls are blocking and platform handles are not `Send`.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use collabvnc_vnc::InputSink;
 use enigo::{
@@ -17,8 +19,33 @@ use crate::clipboard::ClipboardBridge;
 use crate::MonitorPos;
 
 enum Cmd {
-    Pointer { buttons: u8, x: u16, y: u16 },
+    Pointer { client: u64, buttons: u8, x: u16, y: u16 },
     Key { down: bool, keysym: u32 },
+    Gone { client: u64 },
+}
+
+/// The left / middle / right bits of an RFB button mask.
+const BUTTONS: u8 = 0x07;
+
+/// How long a press waits after the cursor jumps somewhere new: a touch tap
+/// moves and presses at once, and pressing before the OS has delivered the
+/// move to the window under it made taps need two presses. A press after the
+/// cursor has been still that long (any ordinary click) doesn't wait.
+const SETTLE: Duration = Duration::from_millis(12);
+
+/// Logs a refused injection, at most once a few seconds.
+struct Refusals(Option<Instant>);
+
+impl Refusals {
+    fn note(&mut self, what: &str, e: enigo::InputError) {
+        if self.0.map_or(true, |t| t.elapsed() > Duration::from_secs(5)) {
+            self.0 = Some(Instant::now());
+            warn!(
+                "{what} not delivered ({e}). Windows refuses input into windows run as \
+                 administrator unless the server is too, and into the UAC / lock screen."
+            );
+        }
+    }
 }
 
 /// [`InputSink`] backed by `enigo` (+ clipboard via the [`ClipboardBridge`]).
@@ -36,14 +63,17 @@ impl EnigoInput {
 }
 
 impl InputSink for EnigoInput {
-    fn pointer(&self, buttons: u8, x: u16, y: u16) {
-        let _ = self.tx.send(Cmd::Pointer { buttons, x, y });
+    fn pointer(&self, client: u64, buttons: u8, x: u16, y: u16) {
+        let _ = self.tx.send(Cmd::Pointer { client, buttons, x, y });
     }
     fn key(&self, down: bool, keysym: u32) {
         let _ = self.tx.send(Cmd::Key { down, keysym });
     }
     fn clipboard(&self, text: String) {
         self.clip.set(text);
+    }
+    fn client_gone(&self, client: u64) {
+        let _ = self.tx.send(Cmd::Gone { client });
     }
 }
 
@@ -56,8 +86,11 @@ fn input_thread(rx: std::sync::mpsc::Receiver<Cmd>, mon_pos: Arc<MonitorPos>) {
         }
     };
 
-    // RFB sends an absolute button mask each event; derive press/release edges.
-    let mut prev: u8 = 0;
+    let mut buttons_down = Buttons::default();
+    // Where the cursor was last put, and when it got there (see SETTLE).
+    let mut last_pos: Option<(i32, i32)> = None;
+    let mut moved_at = Instant::now();
+    let mut refusals = Refusals(None);
     // Track held Ctrl/Alt so we can detect a Ctrl+Alt+Del chord (which can't be
     // synthesized as a real Secure Attention Sequence — see secure_attention).
     let mut ctrl_down = false;
@@ -65,7 +98,7 @@ fn input_thread(rx: std::sync::mpsc::Receiver<Cmd>, mon_pos: Arc<MonitorPos>) {
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            Cmd::Pointer { buttons, x, y } => {
+            Cmd::Pointer { client, buttons, x, y } => {
                 // Offset by the captured monitor's virtual-desktop origin so
                 // clicks land on the right monitor. enigo's Abs move only covers
                 // the primary (origin 0,0); for offset monitors inject across the
@@ -99,39 +132,37 @@ fn input_thread(rx: std::sync::mpsc::Receiver<Cmd>, mon_pos: Arc<MonitorPos>) {
                     }
                 }
 
-                // If a button is being newly pressed, let the move settle first
-                // so the click lands on the freshly-positioned target. Without
-                // this, a touch tap can press before the OS has processed the
-                // move (the target window hasn't seen the cursor yet), which
-                // made taps require two presses to register.
-                let pressing = (buttons & !prev) & 0x07 != 0;
-                if pressing {
-                    std::thread::sleep(std::time::Duration::from_millis(12));
+                if last_pos != Some((tx, ty)) {
+                    last_pos = Some((tx, ty));
+                    moved_at = Instant::now();
                 }
 
-                for (bit, button) in [
-                    (0x01u8, Button::Left),
-                    (0x02, Button::Middle),
-                    (0x04, Button::Right),
-                ] {
-                    let was = prev & bit != 0;
-                    let now = buttons & bit != 0;
-                    if now && !was {
-                        let _ = enigo.button(button, Direction::Press);
-                    } else if !now && was {
-                        let _ = enigo.button(button, Direction::Release);
+                let (press, release, wheel) = buttons_down.pointer(client, buttons);
+                if press != 0 {
+                    let since = moved_at.elapsed();
+                    if since < SETTLE {
+                        std::thread::sleep(SETTLE - since);
                     }
                 }
+                set_buttons(&mut enigo, press, release, &mut refusals);
 
                 // Wheel: buttons 4/5 are momentary; act on the rising edge.
-                if buttons & 0x08 != 0 && prev & 0x08 == 0 {
-                    let _ = enigo.scroll(-1, Axis::Vertical); // wheel up
+                if wheel & 0x08 != 0 {
+                    if let Err(e) = enigo.scroll(-1, Axis::Vertical) {
+                        refusals.note("scroll", e); // wheel up
+                    }
                 }
-                if buttons & 0x10 != 0 && prev & 0x10 == 0 {
-                    let _ = enigo.scroll(1, Axis::Vertical); // wheel down
+                if wheel & 0x10 != 0 {
+                    if let Err(e) = enigo.scroll(1, Axis::Vertical) {
+                        refusals.note("scroll", e); // wheel down
+                    }
                 }
-
-                prev = buttons;
+            }
+            Cmd::Gone { client } => {
+                // A viewer that dropped mid-click or mid-drag would otherwise
+                // leave its button down on the host until someone clicks.
+                let release = buttons_down.gone(client);
+                set_buttons(&mut enigo, 0, release, &mut refusals);
             }
             Cmd::Key { down, keysym } => {
                 match keysym {
@@ -169,6 +200,71 @@ fn input_thread(rx: std::sync::mpsc::Receiver<Cmd>, mon_pos: Arc<MonitorPos>) {
                     warn!("unmapped keysym {:#06x}", keysym);
                 }
             }
+        }
+    }
+}
+
+/// Which mouse buttons each client holds, and so which the OS should. RFB
+/// sends a client's whole button mask with every event; the presses and
+/// releases come from comparing it with that client's previous one, never
+/// another's, so viewers can't release each other's buttons. A button is down
+/// on the host while any client holds it.
+#[derive(Default)]
+struct Buttons {
+    masks: HashMap<u64, u8>,
+    /// What the OS has been told is down (left / middle / right bits).
+    held: u8,
+}
+
+impl Buttons {
+    /// `client` now reports `mask`. Returns the buttons to press and release
+    /// on the host, and the wheel bits that just went down.
+    fn pointer(&mut self, client: u64, mask: u8) -> (u8, u8, u8) {
+        let prev = self.masks.get(&client).copied().unwrap_or(0);
+        let others = self.others(client);
+        let press = mask & !prev & BUTTONS & !self.held;
+        let release = prev & !mask & BUTTONS & !others & self.held;
+        let wheel = mask & !prev & !BUTTONS;
+        self.held = (self.held | press) & !release;
+        if mask == 0 {
+            self.masks.remove(&client);
+        } else {
+            self.masks.insert(client, mask);
+        }
+        (press, release, wheel)
+    }
+
+    /// `client` has gone. Returns the buttons to release: those it held that
+    /// no other client does.
+    fn gone(&mut self, client: u64) -> u8 {
+        let prev = self.masks.remove(&client).unwrap_or(0);
+        let release = prev & BUTTONS & !self.others(client) & self.held;
+        self.held &= !release;
+        release
+    }
+
+    fn others(&self, client: u64) -> u8 {
+        self.masks
+            .iter()
+            .filter(|(&c, _)| c != client)
+            .fold(0, |acc, (_, &m)| acc | m)
+            & BUTTONS
+    }
+}
+
+/// Press the buttons in `press` and release those in `release` (RFB mask
+/// bits) on the host.
+fn set_buttons(enigo: &mut Enigo, press: u8, release: u8, refusals: &mut Refusals) {
+    for (bit, button) in [(0x01u8, Button::Left), (0x02, Button::Middle), (0x04, Button::Right)] {
+        let dir = if press & bit != 0 {
+            Direction::Press
+        } else if release & bit != 0 {
+            Direction::Release
+        } else {
+            continue;
+        };
+        if let Err(e) = enigo.button(button, dir) {
+            refusals.note("click", e);
         }
     }
 }
@@ -292,4 +388,60 @@ fn map_keysym(keysym: u32) -> Option<Key> {
         0xffc9 => Key::F12,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Buttons;
+
+    const LEFT: u8 = 0x01;
+    const RIGHT: u8 = 0x04;
+
+    #[test]
+    fn a_click_presses_then_releases() {
+        let mut b = Buttons::default();
+        assert_eq!(b.pointer(1, 0), (0, 0, 0)); // a move
+        assert_eq!(b.pointer(1, LEFT), (LEFT, 0, 0));
+        assert_eq!(b.pointer(1, LEFT), (0, 0, 0)); // a drag
+        assert_eq!(b.pointer(1, 0), (0, LEFT, 0));
+    }
+
+    #[test]
+    fn another_viewer_moving_keeps_a_button_down() {
+        let mut b = Buttons::default();
+        b.pointer(1, LEFT);
+        // Viewer 2 moves with no buttons: viewer 1's drag carries on.
+        assert_eq!(b.pointer(2, 0), (0, 0, 0));
+        assert_eq!(b.pointer(1, 0), (0, LEFT, 0));
+    }
+
+    #[test]
+    fn a_shared_button_is_released_by_the_last_holder() {
+        let mut b = Buttons::default();
+        assert_eq!(b.pointer(1, LEFT), (LEFT, 0, 0));
+        assert_eq!(b.pointer(2, LEFT), (0, 0, 0)); // already down
+        assert_eq!(b.pointer(1, 0), (0, 0, 0)); // viewer 2 still holds it
+        assert_eq!(b.pointer(2, 0), (0, LEFT, 0));
+    }
+
+    #[test]
+    fn a_viewer_leaving_releases_what_it_held() {
+        let mut b = Buttons::default();
+        b.pointer(1, LEFT | RIGHT);
+        b.pointer(2, RIGHT);
+        assert_eq!(b.gone(1), LEFT); // right is still viewer 2's
+        assert_eq!(b.gone(2), RIGHT);
+        assert_eq!(b.gone(3), 0);
+        // Nothing left held: the next click presses again.
+        assert_eq!(b.pointer(1, LEFT), (LEFT, 0, 0));
+    }
+
+    #[test]
+    fn the_wheel_acts_on_its_rising_edge() {
+        let mut b = Buttons::default();
+        assert_eq!(b.pointer(1, 0x08), (0, 0, 0x08));
+        assert_eq!(b.pointer(1, 0x08), (0, 0, 0));
+        assert_eq!(b.pointer(1, 0), (0, 0, 0));
+        assert_eq!(b.pointer(1, 0x10), (0, 0, 0x10));
+    }
 }
