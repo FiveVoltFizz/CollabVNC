@@ -401,11 +401,18 @@ body.titlebar-mac .titlebar-controls { display: none; }
 }
 
 .toolbar-spacer { flex: 1; }
-/* The toolbar buttons' height, so the field sits level with them on whole
-   pixels (at 22px it centred on a half pixel and its edge blurred). */
 /* The name field's label, in the wordmark's style. */
 .name-label { flex-shrink: 0; margin-left: 4px; font-size: 12px; user-select: none; -webkit-user-select: none; }
-.toolbar .name-input { width: 150px; height: 23px; box-sizing: border-box; padding-top: 0; padding-bottom: 0; }
+/* Windows 11 draws its 1px window border over the bar's bottom row (not when
+   maximized or fullscreen), so a pixel more padding there centres the bar's
+   contents between its top line and that border. */
+body.titlebar-win:not(.maximized):not(.os-fullscreen) .toolbar { padding-bottom: 4px; }
+/* 21px, two less than the buttons, so it centres on whole pixels beside them
+   (at 22px it sat on a half pixel and its edge blurred). */
+.toolbar .name-input { width: 150px; height: 21px; box-sizing: border-box; padding-top: 0; padding-bottom: 0; }
+/* Only CollabVNC servers use the name (chat, notes, who's online): hidden
+   while none is connected. */
+body.no-collab .name-label, body.no-collab .toolbar .name-input { display: none; }
 
 .tile-size-ctl {
   display: flex;
@@ -1538,6 +1545,40 @@ body.is-fullscreen .sidebar { position: absolute; }
 @keyframes modal-in { from { opacity: 0; transform: translateY(6px); } }
 
 .modal-card h3 { font-size: 14px; font-weight: 650; margin-bottom: 10px; }
+
+/* ---------- Guided tour (see runTour) ---------- */
+
+/* Over everything, the title bar included, and takes every click, so the app
+   waits while the tour is up. */
+.tour { position: fixed; inset: 0; z-index: 2000; }
+/* The lit area. Its shadow is what dims the rest of the window. */
+.tour-hole {
+  position: absolute;
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 0 200vmax rgba(0, 0, 0, 0.6);
+  transition: left 0.25s ease, top 0.25s ease, width 0.25s ease, height 0.25s ease;
+  pointer-events: none;
+}
+.tour.centred .tour-hole { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.6); }
+.tour-card {
+  position: absolute;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  border-radius: var(--radius);
+  padding: 13px 14px 12px;
+  transition: left 0.25s ease, top 0.25s ease;
+  animation: modal-in 0.15s ease-out;
+}
+.tour.centred .tour-card { width: 340px; }
+.tour.no-anim .tour-hole, .tour.no-anim .tour-card { transition: none; }
+.tour-count { font-size: 11px; color: var(--text-faint); margin-bottom: 4px; }
+.tour-count:empty { display: none; }
+.tour-title { font-size: 14px; font-weight: 650; margin-bottom: 5px; }
+.tour.centred .tour-title { font-size: 16px; }
+.tour-body { font-size: 12.5px; line-height: 1.5; color: var(--text-dim); }
+.tour-actions { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+.tour-skip { color: var(--text-faint); padding-left: 0; }
+.tour-skip:hover { color: var(--text); }
 
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; }
 .field.grow { flex: 1; }

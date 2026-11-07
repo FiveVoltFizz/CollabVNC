@@ -289,6 +289,7 @@ async function loadWorkspaces() {
   }
   if (!workspaces.find((w) => w.id === activeWsId)) activeWsId = workspaces[0].id;
   renderAll();
+  setTimeout(maybeAppTour, 500); // once the window has laid out
   connectAll();
 }
 
@@ -931,6 +932,10 @@ function reorderConn(srcId, targetId, after) {
 
 /// Refresh status dots / placeholders / tab badges without rebuilding DOM.
 function updateStatusUI() {
+  // The collaboration name is only for CollabVNC servers' chat, notes and
+  // presence: show it while one is connected.
+  document.body.classList.toggle('no-collab',
+    ![...live.values()].some((s) => s.status === 'connected' && s.collab));
   const ws = activeWs();
   if (!ws) return;
   for (const conn of ws.connections) {
@@ -979,7 +984,9 @@ function openTileMenu(connId, x, y) {
   } else {
     mk('Connect', () => connectConn(connId));
   }
-  mk(isMuted(connId) ? 'Unmute chat notifications' : 'Mute chat notifications', () => toggleMute(connId));
+  if (connected && s.collab) {
+    mk(isMuted(connId) ? 'Unmute chat notifications' : 'Mute chat notifications', () => toggleMute(connId));
+  }
   mk('Edit connection…', () => openConnModal(connId));
   mk('Remove from workspace', () => removeConn(connId), true);
 
@@ -1018,6 +1025,10 @@ function openAppMenu() {
       } catch (e) { toast('Could not open the themes folder: ' + e, 'error'); }
     });
   }
+  mk('Take the tour', () => {
+    if (expandedConn) runTour(sessionTourSteps().filter((s) => !collabOff || !s.collab));
+    else runTour(appTourSteps());
+  });
   mk('Debug log', () => { $('debugDrawer').hidden = !$('debugDrawer').hidden; });
   mk((videoDisabled ? '☑' : '☐') + ' Disable H.264 video (fixes some crashes)', () => {
     videoDisabled = !videoDisabled;
@@ -1466,7 +1477,7 @@ async function pollAllChats() {
   chatNotifBusy = true;
   try {
     for (const [connId, s] of [...live.entries()]) {
-      if (!s || s.status !== 'connected' || !s.sid) continue;
+      if (!s || s.status !== 'connected' || !s.sid || !s.collab) continue; // no hub → no chat
       let msgs;
       try { msgs = await invoke('list_chat', { sid: s.sid }); } catch (_) { continue; }
       const isExpanded = expandedConn === connId;
@@ -1633,14 +1644,16 @@ function openExpand(connId) {
   renderNotesList();
   renderChat();
   refreshMonitors();
-  refreshPresence(); // detect collab hub → hide collab UI against plain servers
+  // A plain VNC server has no collab hub: show none of the collab UI, from the
+  // first frame (connect found out whether there is one).
+  setCollabAvailable(!!s.collab);
   annoStrokes = [];
   curStroke = null;
   setDrawMode(false);
   // Restore this connection's saved layout. New connections default to the
   // collaboration view, which docks (and auto-opens) the collab sidebar; fill
-  // view keeps the pane collapsed.
-  layoutScaled = (layoutByConn[connId] || 'scaled') === 'scaled';
+  // view keeps the pane collapsed. Without a hub there's nothing to dock.
+  layoutScaled = !collabOff && (layoutByConn[connId] || 'scaled') === 'scaled';
   applyLayout();
   document.body.classList.toggle('sidebar-closed', !layoutScaled);
   renderExpandDock();
@@ -1648,6 +1661,7 @@ function openExpand(connId) {
   // Re-fit once layout has settled (stage size can be 0 the instant the view
   // is unhidden), so the framebuffer fills the window on first open.
   setTimeout(() => { if (expandedConn) { resetZoom(); if (zcCollapsed) { zcClamp(); zcApply(); } } }, 60);
+  setTimeout(maybeSessionTour, 400);
   // Reset the file browser for the new session.
   ftPath = '';
   ftTransfers.clear();
@@ -1655,8 +1669,10 @@ function openExpand(connId) {
   $('ftList').innerHTML = '';
   renderTransfers();
   renderAnno();
-  refreshStrokes();
-  loadCollab();
+  if (!collabOff) {
+    refreshStrokes();
+    loadCollab();
+  }
   refreshPresence();
   startChatPolling();
 
@@ -2755,6 +2771,7 @@ function initTitlebar() {
         $('tbMaxBtn').innerHTML = max ? TB_RESTORE : TB_MAXIMIZE;
         $('tbMaxBtn').title = max ? 'Restore' : 'Maximize';
         body.classList.toggle('os-fullscreen', full);
+        body.classList.toggle('maximized', max);
       } catch (_) { /* the window API isn't up yet; the next resize retries */ }
     });
   };
@@ -2955,9 +2972,11 @@ let chatTimer = null;
 function startChatPolling() {
   stopChatPolling();
   chatTimer = setInterval(() => {
-    refreshChat();
-    refreshNotes();
-    refreshStrokes();
+    if (!collabOff) {
+      refreshChat();
+      refreshNotes();
+      refreshStrokes();
+    }
     refreshPresence();
     refreshMonitors();
     renderAnno(); // keep the overlay sized to the (possibly resized) canvas
@@ -3034,7 +3053,9 @@ async function refreshPresence() {
   if (!s) return;
   try {
     const st = await invoke('collab_status', { sid: s.sid });
-    // No collabvnc-server hub → remove all collab UI (chat/notes/draw/files).
+    // No collabvnc-server hub (any more) → remove all collab UI
+    // (chat/notes/draw/files).
+    if (s.collab !== !!st.remote) { s.collab = !!st.remote; updateStatusUI(); }
     setCollabAvailable(!!st.remote);
     const bar = $('presenceBar');
     if (st.remote) {
@@ -3052,14 +3073,18 @@ let collabOff = false;
 function setCollabAvailable(available) {
   const off = !available;
   document.body.classList.toggle('collab-off', off);
-  if (off && !collabOff) {
-    // Just went collab-less: leave any collab mode and close the panel.
-    if (noteMode) setNoteMode(false);
-    if (drawMode) setDrawMode(false);
-    if (layoutScaled) setLayoutScaled(false);
-    document.body.classList.add('sidebar-closed');
-  }
   collabOff = off;
+  if (!off) return;
+  // Leave any collab mode and close the panel. The collaboration view goes
+  // too, but stays the connection's saved layout for when it has a hub again.
+  if (noteMode) setNoteMode(false);
+  if (drawMode) setDrawMode(false);
+  document.body.classList.add('sidebar-closed');
+  if (layoutScaled) {
+    layoutScaled = false;
+    applyLayout();
+    if (expandedConn) resetZoom();
+  }
 }
 function stopChatPolling() {
   if (chatTimer) { clearInterval(chatTimer); chatTimer = null; }
@@ -4017,6 +4042,211 @@ function wireDeskmap() {
   }, true);
   window.addEventListener('blur', () => { if (!dmPinned) hideDeskmap(); });
 }
+
+// ============================================================
+// Guided tour (first launch, and the first session opened)
+// ============================================================
+// Each step lights up part of the window, dims the rest, and says what it's
+// for in a card beside it. A step's target is a selector; every visible match
+// is lit (so one step can cover a group of buttons), and a step whose target
+// isn't on screen (no connections yet, no collab hub) is left out. A step with
+// no target is a card in the middle of the window.
+
+const TOUR_SEEN = {
+  app: 'collabvnc.tour.app',         // the main window
+  session: 'collabvnc.tour.session', // a session's view
+  collab: 'collabvnc.tour.collab',   // a session's collaboration tools
+};
+
+function appTourSteps() {
+  return [
+    { title: 'Welcome to CollabVNC',
+      body: 'Watch and control many remote screens at once, and work on them together with other people. Here’s a one-minute look around.' },
+    { target: '#wsTabs', title: 'Workspaces',
+      body: 'Each tab is a workspace: a set of VNC connections that all run live, side by side. Opening a tab connects its screens. Double-click a tab to rename it.' },
+    { target: '#wsAddBtn', title: 'New workspace',
+      body: 'Add a workspace for another project, team or group of machines.' },
+    { target: '#emptyAddBtn, .tile-add', title: 'Add a server',
+      body: 'Add any VNC server by its address and port. A CollabVNC server also gives everyone connected to it chat, sticky notes, drawing and file transfer.' },
+    { target: '#grid > .tile:first-child', title: 'Your screens',
+      body: 'Every connection gets a live tile. Double-click one to open it full size and take control. Drag tiles to put them in order.' },
+    { target: '.tile-size-ctl', title: 'Tile size',
+      body: 'Make the tiles bigger or smaller.' },
+    { target: '#railToggleBtn', title: 'Connection list',
+      body: 'Show this workspace’s connections as a list down the side.' },
+    { target: '.name-label, #userNameInput', title: 'Your name',
+      body: 'Who you are to the others on a CollabVNC server: in chat, on your notes and in who’s online. It starts as this computer’s name.' },
+    { target: '#menuBtn', title: 'Menu',
+      body: 'Export and import workspaces, choose a theme, and take this tour again.' },
+  ];
+}
+
+// `collab` steps are about a CollabVNC server's tools.
+function sessionTourSteps() {
+  return [
+    { target: '#edgeGripBtn', title: 'Move the toolbar',
+      body: 'Drag it to any edge of the window, or click to send it to the next one.' },
+    { target: '#zoomControls', title: 'View controls',
+      body: 'Zoom, 1:1 pixels, pan, a map of the host’s displays, the on-screen keyboard and fullscreen (F).' },
+    { collab: true, target: '#noteModeBtn, #drawModeBtn, #sidebarBtn, #filesBtn', title: 'Work together',
+      body: 'This is a CollabVNC server: pin sticky notes (N), draw over the screen (D), chat, and move files to and from the host. Everyone connected sees the same notes, drawings and chat.' },
+    { collab: true, target: '#layoutScaleBtn', title: 'Collaboration view',
+      body: 'Makes room for chat, notes and files beside the screen. Fit to window gives the whole window back to the screen.' },
+    { target: '#expandCloseBtn', title: 'Back to the grid',
+      body: 'Return to all your screens (Esc). The session stays connected.' },
+  ];
+}
+
+let tour = null; // { steps, i, keys, el, hole, card }
+
+function tourSeen(key) { try { return localStorage.getItem(key) === '1'; } catch (_) { return true; } }
+
+// The lit area: every visible match of the step's target, as one rectangle.
+function tourRect(step) {
+  if (!step.target) return null;
+  let r = null;
+  for (const el of document.querySelectorAll(step.target)) {
+    const b = el.getBoundingClientRect();
+    if (!b.width || !b.height || el.closest('[hidden]')) continue;
+    r = r ? { left: Math.min(r.left, b.left), top: Math.min(r.top, b.top),
+              right: Math.max(r.right, b.right), bottom: Math.max(r.bottom, b.bottom) }
+          : { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+  }
+  return r;
+}
+
+// Whether a step has something to show right now. Asked as each step comes
+// up, since what's on screen changes while the tour runs (servers connect).
+function tourStepShown(step) { return !step.target || !!tourRect(step); }
+
+/// Runs a tour; marks `keys` seen once it's finished or skipped.
+function runTour(steps, keys = []) {
+  if (tour) endTour();
+  if (!steps.some(tourStepShown)) return;
+  closeTileMenu();
+
+  const el = document.createElement('div');
+  el.className = 'tour';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.innerHTML =
+    '<div class="tour-hole"></div>' +
+    '<div class="tour-card glass-strong" aria-live="polite">' +
+      '<div class="tour-count"></div><h3 class="tour-title"></h3><p class="tour-body"></p>' +
+      '<div class="tour-actions">' +
+        '<button class="btn tour-skip"></button><div class="toolbar-spacer"></div>' +
+        '<button class="btn btn-ghost tour-back">Back</button>' +
+        '<button class="btn btn-primary tour-next"></button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(el);
+  tour = { steps, i: 0, keys, el, hole: el.querySelector('.tour-hole'), card: el.querySelector('.tour-card') };
+  el.querySelector('.tour-skip').addEventListener('click', endTour);
+  el.querySelector('.tour-back').addEventListener('click', () => tourGo(-1));
+  el.querySelector('.tour-next').addEventListener('click', () => tourGo(1));
+  tour.i = -1;
+  tourGo(1, false);
+}
+
+// The next step in direction `dir` that has something to show; past the last
+// one, the tour ends.
+function tourGo(dir, animate = true) {
+  if (!tour) return;
+  let i = tour.i + dir;
+  while (i >= 0 && i < tour.steps.length && !tourStepShown(tour.steps[i])) i += dir;
+  if (i >= tour.steps.length) { endTour(); return; }
+  if (i >= 0) showTourStep(i, animate);
+}
+
+function showTourStep(i, animate = true) {
+  tour.i = i;
+  const shown = tour.steps.filter(tourStepShown);
+  const step = tour.steps[i], k = shown.indexOf(step), n = shown.length;
+  const first = k === 0, last = k === n - 1;
+  const q = (c) => tour.el.querySelector(c);
+  q('.tour-count').textContent = n > 1 ? (k + 1) + ' of ' + n : '';
+  q('.tour-title').textContent = step.title;
+  q('.tour-body').textContent = step.body;
+  q('.tour-back').hidden = first;
+  q('.tour-next').textContent = last ? 'Done' : first && !step.target ? 'Show me' : 'Next';
+  q('.tour-skip').textContent = first && !step.target ? 'Not now' : 'Skip tour';
+  q('.tour-skip').hidden = last;
+  tour.el.classList.toggle('no-anim', !animate);
+  placeTour();
+  if (!animate) requestAnimationFrame(() => tour && tour.el.classList.remove('no-anim'));
+  q('.tour-next').focus({ preventScroll: true });
+}
+
+// Puts the hole over the step's target and the card beside it: below if it
+// fits, else above, else to the side, else over it.
+function placeTour() {
+  if (!tour) return;
+  const step = tour.steps[tour.i];
+  const W = window.innerWidth, H = window.innerHeight, M = 12, PAD = 5;
+  const r = tourRect(step);
+  const hole = tour.hole.style, card = tour.card;
+  tour.el.classList.toggle('centred', !r);
+  const cw = card.offsetWidth, ch = card.offsetHeight;
+  if (!r) {
+    // Nothing lit: a hole of no size dims the whole window.
+    Object.assign(hole, { left: W / 2 + 'px', top: H / 2 + 'px', width: '0px', height: '0px' });
+    card.style.left = Math.round((W - cw) / 2) + 'px';
+    card.style.top = Math.round((H - ch) / 2) + 'px';
+    return;
+  }
+  const h = { left: Math.max(2, r.left - PAD), top: Math.max(2, r.top - PAD),
+              right: Math.min(W - 2, r.right + PAD), bottom: Math.min(H - 2, r.bottom + PAD) };
+  Object.assign(hole, { left: h.left + 'px', top: h.top + 'px',
+                        width: (h.right - h.left) + 'px', height: (h.bottom - h.top) + 'px' });
+  const clampX = (x) => Math.round(Math.min(Math.max(M, x), W - cw - M));
+  const clampY = (y) => Math.round(Math.min(Math.max(M, y), H - ch - M));
+  const midX = (h.left + h.right) / 2 - cw / 2, midY = (h.top + h.bottom) / 2 - ch / 2;
+  let x, y;
+  if (h.bottom + M + ch <= H - M) { x = clampX(midX); y = h.bottom + M; }
+  else if (h.top - M - ch >= M) { x = clampX(midX); y = h.top - M - ch; }
+  else if (h.right + M + cw <= W - M) { x = h.right + M; y = clampY(midY); }
+  else if (h.left - M - cw >= M) { x = h.left - M - cw; y = clampY(midY); }
+  else { x = clampX(midX); y = clampY(midY); }
+  card.style.left = x + 'px';
+  card.style.top = y + 'px';
+}
+
+function endTour() {
+  if (!tour) return;
+  for (const k of tour.keys) { try { localStorage.setItem(k, '1'); } catch (_) {} }
+  tour.el.remove();
+  tour = null;
+  if (expandedConn) $('canvasWrap').focus({ preventScroll: true });
+}
+
+// First launch: once the workspaces are on screen.
+function maybeAppTour() {
+  if (tourSeen(TOUR_SEEN.app) || tour || expandedConn || !$('connModal').hidden) return;
+  runTour(appTourSteps(), [TOUR_SEEN.app]);
+}
+
+// The first session opened; and the first with a collab hub, for its tools.
+function maybeSessionTour() {
+  if (tour || !expandedConn || !tourSeen(TOUR_SEEN.app)) return;
+  const collab = !collabOff;
+  if (!tourSeen(TOUR_SEEN.session)) {
+    runTour(sessionTourSteps().filter((s) => collab || !s.collab),
+      collab ? [TOUR_SEEN.session, TOUR_SEEN.collab] : [TOUR_SEEN.session]);
+  } else if (collab && !tourSeen(TOUR_SEEN.collab)) {
+    runTour(sessionTourSteps().filter((s) => s.collab), [TOUR_SEEN.collab]);
+  }
+}
+
+// The tour's own keys; none reach the app (or the remote host) meanwhile.
+window.addEventListener('keydown', (e) => {
+  if (!tour) return;
+  e.stopPropagation();
+  if (e.key === 'Escape') { e.preventDefault(); endTour(); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); tourGo(1); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); tourGo(-1); }
+}, true);
+window.addEventListener('keyup', (e) => { if (tour) e.stopPropagation(); }, true);
+window.addEventListener('resize', () => { if (tour) { tour.el.classList.add('no-anim'); placeTour(); requestAnimationFrame(() => tour && tour.el.classList.remove('no-anim')); } });
 
 document.addEventListener('DOMContentLoaded', () => {
   bigCanvas = $('bigCanvas');
