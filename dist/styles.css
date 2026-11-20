@@ -756,8 +756,9 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
 .expand-top .win-ctl { height: 26px; padding: 0 10px; font-size: 12px; }
 .expand-top .win-ctl svg { width: 14px; height: 14px; }
 
-/* ---------- Toolbar edge: bottom (default), top, left or right ----------
-   Set on .expand-view as data-edge from the grip at the toolbar's start. */
+/* ---------- Toolbar place: an edge (bottom by default), or floating ----------
+   Set on .expand-view as data-edge (top / right / bottom / left / float) from
+   the grip at the toolbar's start. */
 .edge-grip {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
   width: 20px; height: 26px; padding: 0;
@@ -780,38 +781,55 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
 }
 .expand-view[data-edge="left"] .expand-top { border-left: none; border-right: 1px solid var(--border); }
 .expand-view[data-edge="right"] .expand-top { border-right: none; border-left: 1px solid var(--border); }
-/* Down a side: icons only (the names stay in the tooltips). */
-.expand-view[data-edge="left"] .expand-top .btn,
-.expand-view[data-edge="right"] .expand-top .btn { font-size: 0; gap: 0; padding: 6px; }
-.expand-view[data-edge="left"] .expand-top .btn svg,
-.expand-view[data-edge="right"] .expand-top .btn svg { width: 15px; height: 15px; }
-.expand-view[data-edge="left"] .expand-title,
-.expand-view[data-edge="right"] .expand-title,
-.expand-view[data-edge="left"] .win-ctl span,
-.expand-view[data-edge="right"] .win-ctl span { display: none; }
-.expand-view[data-edge="left"] .fps-badge,
-.expand-view[data-edge="right"] .fps-badge { min-width: 0; padding: 2px 4px; font-size: 9px; }
+/* Down a side or floating: icons only (the names stay in the tooltips). */
+.expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-top .btn { font-size: 0; gap: 0; padding: 6px; }
+.expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-top .btn svg { width: 15px; height: 15px; }
+.expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) :is(.expand-title, .win-ctl span, .desk-switch-label) { display: none; }
+.expand-view:is([data-edge="left"], [data-edge="right"]) .fps-badge { min-width: 0; padding: 2px 4px; font-size: 9px; }
 /* The display picker becomes a button the size of the others: the icon, with
    the dropdown laid invisibly over it, so a click still opens the list. */
-.expand-view[data-edge="left"] .expand-monitor,
-.expand-view[data-edge="right"] .expand-monitor {
+.expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-monitor {
   position: relative; justify-content: center; flex-shrink: 0;
   width: 29px; height: 29px;
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
 }
-.expand-view[data-edge="left"] .expand-monitor:hover,
-.expand-view[data-edge="right"] .expand-monitor:hover { background: var(--glass-light); color: var(--text); }
-.expand-view[data-edge="left"] .expand-monitor svg,
-.expand-view[data-edge="right"] .expand-monitor svg { width: 15px; height: 15px; }
-.expand-view[data-edge="left"] .expand-monitor select,
-.expand-view[data-edge="right"] .expand-monitor select { position: absolute; inset: 0; width: 100%; opacity: 0; }
-.expand-view[data-edge="left"] .expand-top .win-controls,
-.expand-view[data-edge="right"] .expand-top .win-controls {
+.expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-monitor:hover { background: var(--glass-light); color: var(--text); }
+.expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-monitor svg { width: 15px; height: 15px; }
+.expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-monitor select { position: absolute; inset: 0; width: 100%; opacity: 0; }
+/* Down a side, the groups stack: separators lie flat, the Mac desktop
+   switcher's arrows stack, and Back to grid sits under a rule. */
+.expand-view:is([data-edge="left"], [data-edge="right"]) .expand-top .zoom-sep { width: 18px; height: 1px; margin: 2px 0; }
+.expand-view:is([data-edge="left"], [data-edge="right"]) .desk-switch { flex-direction: column; }
+.expand-view:is([data-edge="left"], [data-edge="right"]) .zoom-level { min-width: 0; font-size: 10px; }
+.expand-view:is([data-edge="left"], [data-edge="right"]) .expand-top .win-controls {
   flex-direction: column; margin: 2px 0 0; padding: 6px 0 0;
   border-left: none; border-top: 1px solid var(--border);
 }
-.expand-view[data-edge="left"] .expand-top .win-ctl,
-.expand-view[data-edge="right"] .expand-top .win-ctl { padding: 0 7px; }
+.expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-top .win-ctl { padding: 0 7px; }
+
+/* Floating: a box over the screen that the grip drags anywhere (JS sets its
+   left / top). Above the desktop map (58), a full overlay, so the map's own
+   button stays reachable while it's open. */
+.expand-view[data-edge="float"] .expand-top {
+  position: absolute; z-index: 60;
+  gap: 3px; padding: 3px 5px;
+  max-width: calc(100% - 16px); overflow-x: auto; scrollbar-width: none;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+}
+.expand-view[data-edge="float"] .expand-top .toolbar-spacer { display: none; }
+.expand-view[data-edge="float"] .expand-top .win-controls { margin-left: 0; padding-left: 3px; }
+/* Collapse is for a floating bar only… */
+#zoomCollapse { display: none; }
+.expand-view[data-edge="float"] #zoomCollapse { display: inline-flex; }
+/* …and collapsed, it's a bubble that drags anywhere; a tap opens it again. */
+.expand-view[data-edge="float"] .expand-top.collapsed {
+  gap: 0; padding: 0; width: 40px; height: 40px; overflow: hidden;
+  border-radius: 50%; justify-content: center; cursor: grab; touch-action: none;
+}
+.expand-view[data-edge="float"] .expand-top.collapsed:active { cursor: grabbing; }
+.expand-view[data-edge="float"] .expand-top.collapsed > :not(#zoomCollapse) { display: none; }
+.expand-view[data-edge="float"] .expand-top.collapsed #zoomCollapse { width: 100%; height: 100%; border-radius: 50%; }
 
 .edge-hint { position: absolute; inset: 0; z-index: 200; pointer-events: none; display: none; }
 .edge-hint.show { display: block; }
@@ -819,23 +837,18 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
   position: absolute; border-radius: 12px; transition: background 0.12s, border-color 0.12s;
   background: color-mix(in srgb, var(--accent) 8%, transparent); border: 2px dashed color-mix(in srgb, var(--accent) 40%, transparent);
 }
-.edge-hint > [data-edge="top"]    { left: 70px; right: 70px; top: 8px; height: 46px; }
-.edge-hint > [data-edge="bottom"] { left: 70px; right: 70px; bottom: 8px; height: 46px; }
-.edge-hint > [data-edge="left"]   { top: 70px; bottom: 70px; left: 8px; width: 46px; }
-.edge-hint > [data-edge="right"]  { top: 70px; bottom: 70px; right: 8px; width: 46px; }
+.edge-hint > [data-edge="top"]    { left: 70px; right: 70px; top: 4px; height: 30px; }
+.edge-hint > [data-edge="bottom"] { left: 70px; right: 70px; bottom: 4px; height: 30px; }
+.edge-hint > [data-edge="left"]   { top: 70px; bottom: 70px; left: 4px; width: 30px; }
+.edge-hint > [data-edge="right"]  { top: 70px; bottom: 70px; right: 4px; width: 30px; }
 .edge-hint > .on { background: color-mix(in srgb, var(--accent) 32%, transparent); border-style: solid; border-color: var(--accent); }
 
 /* No collabvnc-server hub → hide every collaboration control (chat, notes,
    draw, files, collaboration-view toggle, and the docked sidebar). */
-body.collab-off #noteModeBtn,
 body.collab-off #drawModeBtn,
-body.collab-off #sidebarBtn,
-body.collab-off #filesBtn,
+body.collab-off #collabBtn,
 body.collab-off #layoutScaleBtn,
-body.collab-off #sidebar,
-body.collab-off #fsNoteBtn,
-body.collab-off #fsDrawBtn,
-body.collab-off #fsChatBtn { display: none !important; }
+body.collab-off #sidebar { display: none !important; }
 
 /* Host display selector (only shown when the host has multiple displays) */
 .expand-monitor { display: inline-flex; align-items: center; gap: 5px; color: var(--text-dim); }
@@ -1100,22 +1113,8 @@ body.dock-open .zoom-scroll-h { right: 178px; }
 .draw-tools input[type="range"] { width: 80px; }
 .draw-tools button { padding: 3px 10px; font-size: 12px; }
 
-/* ---------- Zoom / pan controls ---------- */
+/* ---------- The toolbar's view controls (zoom, pan, fit, …) ---------- */
 
-.zoom-controls {
-  position: absolute;
-  /* Always top-center so it's easy to find (and clears the chat overlay). */
-  top: 14px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%);
-  /* Above the desktop map (58): the map is a full overlay, and burying these
-     under it leaves the map's own button — and zoom — unreachable while open. */
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  padding: 3px 5px;
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-md);
-}
 .zoom-btn {
   display: inline-flex;
   align-items: center;
@@ -1129,6 +1128,7 @@ body.dock-open .zoom-scroll-h { right: 178px; }
   transition: background 0.12s, color 0.12s;
 }
 .zoom-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.zoom-btn { flex-shrink: 0; }
 .zoom-btn.zoom-text { width: auto; padding: 0 8px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .zoom-btn:hover:not(:disabled) { background: var(--surface-hover, rgba(255,255,255,0.08)); color: var(--text); }
 .zoom-btn.active { background: var(--accent); color: var(--on-accent); }
@@ -1147,40 +1147,22 @@ body.dock-open .zoom-scroll-h { right: 178px; }
 .desk-switch[hidden] { display: none; }
 .desk-switch-label { font-size: 11px; color: var(--text-dim); user-select: none; padding: 0 1px; }
 
-/* Collapsed control cluster → a small draggable bubble (JS sets left/top). */
-.zoom-controls.collapsed { left: auto; right: auto; transform: none; gap: 0; padding: 0;
-  width: 40px; height: 40px; border-radius: 50%; justify-content: center;
-  cursor: grab; touch-action: none; }
-.zoom-controls.collapsed:active { cursor: grabbing; }
-.zoom-controls.collapsed > :not(#zoomCollapse) { display: none; }
-.zoom-controls.collapsed #zoomCollapse { width: 100%; height: 100%; border-radius: 50%; }
-
-/* Fullscreen toggle icon (enter/exit swap) + fullscreen-only buttons */
+/* Fullscreen toggle icon (enter/exit swap) */
 #fullscreenBtn .ic-exit { display: none; }
-.fs-only { display: none; }
 
 /* ---------- True fullscreen mode ---------- */
 
-body.is-fullscreen .expand-top { display: none; }
 /* Hide the workspace drawer in fullscreen — it eats space and can cover the
    floating controls (which hold the exit / back-to-grid button). */
 body.is-fullscreen .expand-dock { display: none !important; }
-/* Control bar pinned to the TOP-center in fullscreen */
-body.is-fullscreen .zoom-controls {
-  left: 50%; right: auto; transform: translateX(-50%);
-  top: 18px; bottom: auto;
-  transition: opacity 0.35s ease;
-}
-body.is-fullscreen .zoom-controls .fs-only { display: inline-flex; }
 body.is-fullscreen #fullscreenBtn .ic-enter { display: none; }
 body.is-fullscreen #fullscreenBtn .ic-exit { display: inline; }
 
-/* In fullscreen the topbar is hidden too (the floating bar replaces it); the
-   full-window canvas + overlay sidebar already come from the base rules. */
-
-/* Auto-hide the control bar (and cursor) after a moment of no movement */
+/* Fullscreen keeps the toolbar where it was put. A floating one fades out
+   (with the cursor) after a moment without the mouse moving. */
+body.is-fullscreen .expand-view[data-edge="float"] .expand-top { transition: opacity 0.35s ease; }
 body.is-fullscreen.controls-hidden { cursor: none; }
-body.is-fullscreen.controls-hidden .zoom-controls { opacity: 0; pointer-events: none; }
+body.is-fullscreen.controls-hidden .expand-view[data-edge="float"] .expand-top { opacity: 0; pointer-events: none; }
 body.is-fullscreen.controls-hidden .portal-badge { opacity: 0; }
 
 /* "Remote portal" frame — an overlay so it costs no native-resolution space */
@@ -1375,6 +1357,19 @@ body.is-fullscreen .portal-frame { display: block; }
   min-height: 0;
 }
 body.sidebar-closed .sidebar { display: none; }
+/* The panel's hide button, at the end of its tabs. */
+.sidebar-hide {
+  flex: none; align-self: center; margin: 0 0 3px 2px;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0;
+  border: none; border-radius: var(--radius-sm); background: transparent;
+  color: var(--text-dim); cursor: pointer;
+}
+.sidebar-hide:hover { background: var(--glass-light); color: var(--text); }
+.sidebar-hide svg {
+  width: 15px; height: 15px;
+  fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
 
 /* "Scaled" layout: the VNC view sits in a contained, scaled area — the chat
    docks beside it (takes its own space) and a gutter returns, instead of the
@@ -1519,6 +1514,8 @@ body.is-fullscreen .sidebar { position: absolute; }
 }
 
 .panel-footer-hint { padding: 10px 14px; border-top: 1px solid var(--border); color: var(--text-faint); font-size: 11.5px; }
+.notes-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.notes-footer .btn { flex-shrink: 0; }
 .panel-footer-hint kbd {
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--border-strong);

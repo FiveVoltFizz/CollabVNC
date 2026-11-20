@@ -570,7 +570,8 @@ function renameWorkspace(ws, tab, nameEl) {
 }
 
 function switchWorkspace(id) {
-  if (id === activeWsId) return;
+  // The open workspace's own tab takes a session view back to its grid.
+  if (id === activeWsId) { if (expandedConn) closeExpand(); return; }
   closeExpand();
   activeWsId = id;
   localStorage.setItem('collabvnc.activeWs', id);
@@ -1512,7 +1513,6 @@ function setDrawMode(on) {
   drawMode = on;
   const btn = $('drawModeBtn');
   if (btn) btn.classList.toggle('active', on);
-  const fb = $('fsDrawBtn'); if (fb) fb.classList.toggle('active', on);
   $('canvasWrap').classList.toggle('draw-mode', on);
   $('drawTools').hidden = !on;
   if (on) { setNoteMode(false); $('vncCursor').hidden = true; }
@@ -1650,17 +1650,18 @@ function openExpand(connId) {
   annoStrokes = [];
   curStroke = null;
   setDrawMode(false);
-  // Restore this connection's saved layout. New connections default to the
-  // collaboration view, which docks (and auto-opens) the collab sidebar; fill
-  // view keeps the pane collapsed. Without a hub there's nothing to dock.
+  // Restore this connection's saved layout (new connections default to the
+  // collaboration view; without a hub there's nothing to dock). Either way the
+  // chat / notes / files panel starts collapsed, so the screen gets the room;
+  // the toolbar's Collaborate button opens it.
   layoutScaled = !collabOff && (layoutByConn[connId] || 'scaled') === 'scaled';
   applyLayout();
-  document.body.classList.toggle('sidebar-closed', !layoutScaled);
+  setSidebarOpen(false, false);
   renderExpandDock();
   resetZoom();
   // Re-fit once layout has settled (stage size can be 0 the instant the view
   // is unhidden), so the framebuffer fills the window on first open.
-  setTimeout(() => { if (expandedConn) { resetZoom(); if (zcCollapsed) { zcClamp(); zcApply(); } } }, 60);
+  setTimeout(() => { if (expandedConn) { resetZoom(); placeFloatingBar(); } }, 60);
   setTimeout(maybeSessionTour, 400);
   // Reset the file browser for the new session.
   ftPath = '';
@@ -2246,8 +2247,8 @@ function applyTransform() {
   wrap.style.transform = `translate(${panX}px, ${panY}px) scale(${t})`;
   const lvl = $('zoomLevel');
   if (lvl) lvl.textContent = Math.round(zoom * 100) + '%';
-  // Lit while the view is fitted to the window; a manual zoom turns it off.
-  $('fitTopBtn').classList.toggle('active', fitView && !layoutScaled);
+  // Fit to window is lit while the view is fitted; a manual zoom turns it off.
+  updateViewButtons();
   // Pan only matters when the view is larger than the stage (transform > 1).
   const overflow = t > 1.0001;
   const panBtn = $('zoomPanBtn');
@@ -2259,17 +2260,16 @@ function applyTransform() {
   // off. Clamp per-axis, and only when that axis genuinely overflows (>1px).
   if (overflow && !fitView) {
     const stage = wrap.parentElement;
-    const sRect = stage.getBoundingClientRect();
-    const wRect = wrap.getBoundingClientRect();
-    const overX = wRect.width - stage.clientWidth;
-    const overY = wRect.height - stage.clientHeight;
+    const v = viewBox();
+    const overX = v.width - stage.clientWidth;
+    const overY = v.height - stage.clientHeight;
     let dpx = 0, dpy = 0;
     if (overX > 1) {
-      const scrollLeft = sRect.left - wRect.left;
+      const scrollLeft = -v.left;
       dpx = scrollLeft - Math.min(Math.max(0, scrollLeft), overX);
     }
     if (overY > 1) {
-      const scrollTop = sRect.top - wRect.top;
+      const scrollTop = -v.top;
       dpy = scrollTop - Math.min(Math.max(0, scrollTop), overY);
     }
     if (dpx || dpy) {
@@ -2281,31 +2281,41 @@ function applyTransform() {
   updateScrollbars();   // reflect the zoomed viewport in the themed scrollbars
 }
 
+// Where the view is on the stage (the stage's box, px) once the transform just
+// set has taken effect. Worked out from that transform, not measured: the wrap
+// animates its transform, so a measurement taken now sees the view part-way
+// there; after a fit shrinks (opening the session or the chat panel) that was
+// the old, larger view, and the scrollbars showed over a view that fits.
+function viewBox() {
+  const wrap = $('canvasWrap'), t = transformScale();
+  return { left: wrap.offsetLeft + panX, top: wrap.offsetTop + panY,
+           width: wrap.offsetWidth * t, height: wrap.offsetHeight * t };
+}
+
 // Reflect the current zoomed viewport on the themed scrollbars (thumb size +
-// position from the on-screen content vs. stage rectangles).
+// position from the view's box vs. the stage).
 function updateScrollbars() {
   const wrap = $('canvasWrap'); if (!wrap) return;
   const stage = wrap.parentElement;
   const hEl = $('zoomScrollH'), vEl = $('zoomScrollV');
   const hTh = $('zoomThumbH'), vTh = $('zoomThumbV');
   if (!stage || !hEl || !vEl) return;
-  const sRect = stage.getBoundingClientRect();
-  const wRect = wrap.getBoundingClientRect();
+  const v = viewBox();
   const viewW = stage.clientWidth, viewH = stage.clientHeight;
-  const overX = wRect.width - viewW, overY = wRect.height - viewH;
+  const overX = v.width - viewW, overY = v.height - viewH;
   if (overX > 1) {
     hEl.hidden = false; hEl.classList.add('show');
     const track = hEl.clientWidth || 1;
-    const thumb = Math.max(30, track * (viewW / wRect.width));
-    const scrollLeft = Math.min(Math.max(0, sRect.left - wRect.left), overX);
+    const thumb = Math.max(30, track * (viewW / v.width));
+    const scrollLeft = Math.min(Math.max(0, -v.left), overX);
     hTh.style.width = thumb + 'px';
     hTh.style.left = (scrollLeft / overX) * (track - thumb) + 'px';
   } else { hEl.classList.remove('show'); hEl.hidden = true; }
   if (overY > 1) {
     vEl.hidden = false; vEl.classList.add('show');
     const track = vEl.clientHeight || 1;
-    const thumb = Math.max(30, track * (viewH / wRect.height));
-    const scrollTop = Math.min(Math.max(0, sRect.top - wRect.top), overY);
+    const thumb = Math.max(30, track * (viewH / v.height));
+    const scrollTop = Math.min(Math.max(0, -v.top), overY);
     vTh.style.height = thumb + 'px';
     vTh.style.top = (scrollTop / overY) * (track - thumb) + 'px';
   } else { vEl.classList.remove('show'); vEl.hidden = true; }
@@ -2319,17 +2329,16 @@ function wireZoomScrollbar(thumbId, scrollId, horizontal) {
     e.preventDefault(); e.stopPropagation();
     const wrap = $('canvasWrap'); const stage = wrap.parentElement;
     try { thumb.setPointerCapture(e.pointerId); } catch (_) {}
-    // Kill the wrap's transform transition while dragging — otherwise the
-    // animated transform lags and the thumb (measured from the live rect)
-    // chases a moving target and jitters.
+    // Kill the wrap's transform transition while dragging, so the view
+    // tracks the thumb 1:1 instead of lagging behind it.
     wrap.classList.add('no-anim');
     let last = horizontal ? e.clientX : e.clientY;
     const move = (ev) => {
       const cur = horizontal ? ev.clientX : ev.clientY;
       const d = cur - last; last = cur;
-      const wRect = wrap.getBoundingClientRect();
+      const v = viewBox();
       const track = (horizontal ? $(scrollId).clientWidth : $(scrollId).clientHeight) || 1;
-      const over = (horizontal ? wRect.width - stage.clientWidth : wRect.height - stage.clientHeight);
+      const over = (horizontal ? v.width - stage.clientWidth : v.height - stage.clientHeight);
       const thumbLen = horizontal ? thumb.clientWidth : thumb.clientHeight;
       if (over <= 0 || track - thumbLen <= 0) return;
       const dScroll = d * over / (track - thumbLen);
@@ -2424,9 +2433,7 @@ function wireZoomControls() {
   if (nativeBtn) nativeBtn.addEventListener('click', zoomNative);
   wireZoomScrollbar('zoomThumbH', 'zoomScrollH', true);
   wireZoomScrollbar('zoomThumbV', 'zoomScrollV', false);
-  wireControlCollapse();
   if (resetBtn) resetBtn.addEventListener('click', fitToWindow);
-  $('fitTopBtn').addEventListener('click', fitToWindow);
   // Keep the transform correct as the window resizes. In fullscreen, re-fill
   // the display; windowed, just re-clamp the user's current zoom.
   window.addEventListener('resize', () => {
@@ -2440,21 +2447,41 @@ function wireZoomControls() {
   });
 }
 
-// ---------- Toolbar edge: dock the top bar to any side ----------
-// Drag the grip and drop near an edge; the nearest edge lights up while you
-// drag. A click without dragging steps to the next edge clockwise, and the
-// arrow keys dock straight to that side. The bar starts at the bottom; a side
-// the user picks is remembered. (The old 'collabvnc.toolbarEdge' key was saved
-// on every start, chosen or not, so it is not read.)
-const TOOLBAR_EDGES = ['top', 'right', 'bottom', 'left'];
+// ---------- The session toolbar: docked to an edge, or floating ----------
+// One toolbar holds every session control. It docks along an edge of the
+// window (taking that strip from the screen), or floats over the screen, where
+// its collapse button shrinks it to a bubble that drags anywhere and opens
+// again with a tap. Its grip moves it: drag the grip and the bar comes along,
+// floating; drop it on the band along an edge (which lights up) to dock it
+// there, or anywhere else to leave it floating. A click on the grip steps to
+// the next place (top, right, bottom, left, floating), and the arrow keys dock
+// it straight to that side. The bar starts at the bottom; a place the user
+// picks is remembered. (The old 'collabvnc.toolbarEdge' key was saved on every
+// start, chosen or not, so it is not read.)
+const TOOLBAR_PLACES = ['top', 'right', 'bottom', 'left', 'float'];
 const EDGE_KEYS = { ArrowUp: 'top', ArrowRight: 'right', ArrowDown: 'bottom', ArrowLeft: 'left' };
+// How near an edge (px) the pointer has to be for a drop to dock there.
+const TOOLBAR_SNAP = 34;
+const ZC_ICON_COLLAPSE = '<svg viewBox="0 0 24 24"><path d="M13 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>';
+const ZC_ICON_EXPAND = '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
 let toolbarEdge = localStorage.getItem('collabvnc.toolbarDock');
-if (!TOOLBAR_EDGES.includes(toolbarEdge)) toolbarEdge = 'bottom';
+if (!TOOLBAR_PLACES.includes(toolbarEdge)) toolbarEdge = 'bottom';
+// Floating: where its top-left corner was put, in the session view (null =
+// top centre); and whether it's collapsed to a bubble.
+let floatPos = null;
+try { floatPos = JSON.parse(localStorage.getItem('collabvnc.toolbarFloat')); } catch (_) {}
+let zcCollapsed = localStorage.getItem('collabvnc.zcCollapsed') === '1';
+
+function sessionBar() { return $('sessionBar'); }
 
 function setToolbarEdge(edge, save = true) {
   toolbarEdge = edge;
   $('expandView').dataset.edge = edge;
   if (save) localStorage.setItem('collabvnc.toolbarDock', edge);
+  const bar = sessionBar();
+  bar.classList.toggle('collapsed', edge === 'float' && zcCollapsed);
+  if (edge === 'float') placeFloatingBar();
+  else { bar.style.left = ''; bar.style.top = ''; }
   fitToolbar();
   // The stage just changed shape without a window resize: re-fit a fitted view
   // (once now, once after layout settles), or re-clamp a manual zoom's pan.
@@ -2463,34 +2490,88 @@ function setToolbarEdge(edge, save = true) {
   refit();
   requestAnimationFrame(refit);
 }
-// The edge closest to a point, relative to the window's size so a wide window
-// doesn't favour top and bottom.
-function nearestToolbarEdge(x, y) {
-  const w = window.innerWidth || 1, h = window.innerHeight || 1;
-  const d = { top: y / h, right: (w - x) / w, bottom: (h - y) / h, left: x / w };
-  return TOOLBAR_EDGES.reduce((a, b) => (d[b] < d[a] ? b : a));
+
+// Puts the floating bar at floatPos (or top centre), kept over the remote
+// screen's area (not the chat panel beside it). floatPos itself isn't clamped,
+// so a bar opened from a bubble near an edge goes back to the same spot when
+// collapsed again.
+function placeFloatingBar() {
+  const bar = sessionBar(), view = $('expandView'), stage = $('canvasWrap').parentElement;
+  if (toolbarEdge !== 'float' || !view.clientWidth) return;
+  const v = view.getBoundingClientRect(), st = stage.getBoundingClientRect();
+  const left = st.left - v.left, top = st.top - v.top;
+  const w = bar.offsetWidth, h = bar.offsetHeight;
+  const x = floatPos ? floatPos.x : left + (st.width - w) / 2;
+  const y = floatPos ? floatPos.y : top + 14;
+  bar.style.left = Math.round(Math.max(left + 4, Math.min(left + st.width - w - 4, x))) + 'px';
+  bar.style.top = Math.round(Math.max(top + 4, Math.min(top + st.height - h - 4, y))) + 'px';
+}
+function saveFloatPos() {
+  localStorage.setItem('collabvnc.toolbarFloat', JSON.stringify(floatPos));
+}
+
+function setZcCollapsed(c) {
+  const bar = sessionBar(), btn = $('zoomCollapse');
+  // Still at the default (centred) spot: pin it, so the bubble appears where
+  // the bar started rather than re-centring on its own, smaller width.
+  if (c !== zcCollapsed && toolbarEdge === 'float' && !floatPos && bar.offsetWidth) {
+    floatPos = { x: bar.offsetLeft, y: bar.offsetTop };
+    saveFloatPos();
+  }
+  zcCollapsed = c;
+  localStorage.setItem('collabvnc.zcCollapsed', c ? '1' : '0');
+  bar.classList.toggle('collapsed', c && toolbarEdge === 'float');
+  btn.innerHTML = c ? ZC_ICON_EXPAND : ZC_ICON_COLLAPSE;
+  btn.title = c ? 'Show the toolbar' : 'Collapse the toolbar';
+  btn.setAttribute('aria-label', btn.title);
+  placeFloatingBar();
+}
+
+// The edge whose band a point (client coordinates) is on, if any.
+function snapEdge(x, y) {
+  const r = $('expandView').getBoundingClientRect();
+  const d = { top: y - r.top, right: r.right - x, bottom: r.bottom - y, left: x - r.left };
+  const edge = TOOLBAR_PLACES.slice(0, 4).reduce((a, b) => (d[b] < d[a] ? b : a));
+  return d[edge] <= TOOLBAR_SNAP ? edge : null;
 }
 function nextToolbarEdge() {
-  return TOOLBAR_EDGES[(TOOLBAR_EDGES.indexOf(toolbarEdge) + 1) % TOOLBAR_EDGES.length];
+  return TOOLBAR_PLACES[(TOOLBAR_PLACES.indexOf(toolbarEdge) + 1) % TOOLBAR_PLACES.length];
 }
-function showEdgeHint(edge) {
+function showEdgeHint(show, edge) {
   const hint = $('edgeHint');
-  hint.classList.toggle('show', !!edge);
+  hint.classList.toggle('show', show);
   for (const el of hint.children) el.classList.toggle('on', el.dataset.edge === edge);
 }
 
 function wireToolbarEdge() {
-  const grip = $('edgeGripBtn');
-  let drag = null, suppressClick = false;
+  const bar = sessionBar(), grip = $('edgeGripBtn'), collapse = $('zoomCollapse');
+  const view = $('expandView');
+
+  // The grip: drag the bar (floating while it moves), drop to dock or float.
+  // A drag's pointerup is followed by a click on the same element (when the
+  // browser sends one): ignore clicks just after a gesture.
+  let drag = null, gestureEnd = 0;
   grip.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY, moved: false };
+    const g = grip.getBoundingClientRect();
+    // Where in the grip it was taken, so the bar stays under the pointer.
+    drag = { x: e.clientX, y: e.clientY, gx: e.clientX - g.left, gy: e.clientY - g.top, moved: false };
     try { grip.setPointerCapture(e.pointerId); } catch (_) {}
     e.preventDefault();
   });
   grip.addEventListener('pointermove', (e) => {
     if (!drag) return;
-    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) drag.moved = true;
-    if (drag.moved) showEdgeHint(nearestToolbarEdge(e.clientX, e.clientY));
+    if (!drag.moved) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= 6) return;
+      drag.moved = true;
+      if (toolbarEdge !== 'float') setToolbarEdge('float', false); // lift it off the edge
+    }
+    const v = view.getBoundingClientRect();
+    floatPos = {
+      x: e.clientX - v.left - grip.offsetLeft - drag.gx,
+      y: e.clientY - v.top - grip.offsetTop - drag.gy,
+    };
+    placeFloatingBar();
+    showEdgeHint(true, snapEdge(e.clientX, e.clientY));
     e.preventDefault();
   });
   const up = (e) => {
@@ -2498,16 +2579,18 @@ function wireToolbarEdge() {
     const moved = drag.moved;
     drag = null;
     try { grip.releasePointerCapture(e.pointerId); } catch (_) {}
-    showEdgeHint(null);
-    suppressClick = true; // the click that follows is this same gesture
-    if (e.type === 'pointercancel') return;
-    setToolbarEdge(moved ? nearestToolbarEdge(e.clientX, e.clientY) : nextToolbarEdge());
+    showEdgeHint(false);
+    gestureEnd = performance.now();
+    if (!moved) { setToolbarEdge(nextToolbarEdge()); return; }
+    const edge = e.type === 'pointercancel' ? null : snapEdge(e.clientX, e.clientY);
+    if (!edge) saveFloatPos();
+    setToolbarEdge(edge || 'float');
   };
   grip.addEventListener('pointerup', up);
   grip.addEventListener('pointercancel', up);
   // Enter / Space on the focused grip arrive as a click with no pointer.
   grip.addEventListener('click', () => {
-    if (suppressClick) { suppressClick = false; return; }
+    if (performance.now() - gestureEnd < 300) return; // this same gesture
     setToolbarEdge(nextToolbarEdge());
   });
   grip.addEventListener('keydown', (e) => {
@@ -2517,12 +2600,48 @@ function wireToolbarEdge() {
     e.preventDefault();
     e.stopPropagation(); // not a key for the remote
   });
-  setToolbarEdge(toolbarEdge, false); // the saved edge, or the default
+
+  // The bubble: drags anywhere; a tap (no drag) opens the bar again.
+  let bub = null, bubbleEnd = 0;
+  bar.addEventListener('pointerdown', (e) => {
+    if (!bar.classList.contains('collapsed')) return; // open: buttons behave normally
+    bub = { x: e.clientX, y: e.clientY, ox: bar.offsetLeft, oy: bar.offsetTop, moved: false };
+    try { bar.setPointerCapture(e.pointerId); } catch (_) {}
+    e.preventDefault();
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (!bub) return;
+    const dx = e.clientX - bub.x, dy = e.clientY - bub.y;
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) bub.moved = true;
+    floatPos = { x: bub.ox + dx, y: bub.oy + dy };
+    placeFloatingBar();
+    e.preventDefault();
+  });
+  const bubUp = (e) => {
+    if (!bub) return;
+    const moved = bub.moved;
+    bub = null;
+    try { bar.releasePointerCapture(e.pointerId); } catch (_) {}
+    bubbleEnd = performance.now();
+    if (moved) saveFloatPos();
+    else setZcCollapsed(false);
+    e.preventDefault();
+  };
+  bar.addEventListener('pointerup', bubUp);
+  bar.addEventListener('pointercancel', bubUp);
+  collapse.addEventListener('click', () => {
+    if (performance.now() - bubbleEnd < 300) return; // the bubble's own tap
+    if (!zcCollapsed) setZcCollapsed(true);
+  });
+
+  setZcCollapsed(zcCollapsed);        // the saved state and its icon
+  setToolbarEdge(toolbarEdge, false); // the saved place, or the default
 
   // Re-fit when the window resizes or a button appears, hides or relabels.
-  const bar = document.querySelector('#expandView .expand-top');
-  const ro = new ResizeObserver(() => fitToolbar());
+  const ro = new ResizeObserver(() => { fitToolbar(); placeFloatingBar(); });
   ro.observe(bar);
+  ro.observe(view);
+  ro.observe($('canvasWrap').parentElement); // the chat panel opening or closing
   for (const el of bar.children) ro.observe(el);
 }
 
@@ -2531,73 +2650,13 @@ function wireToolbarEdge() {
 // shortens first, down to a readable length.
 const TOOLBAR_TITLE_MIN = 150;
 function fitToolbar() {
-  const bar = document.querySelector('#expandView .expand-top');
+  const bar = sessionBar();
   if (!bar) return;
   bar.classList.remove('compact');
-  if (toolbarEdge === 'left' || toolbarEdge === 'right' || !bar.clientWidth) return;
+  if (toolbarEdge !== 'top' && toolbarEdge !== 'bottom' || !bar.clientWidth) return;
   const title = $('expandTitle');
   const cramped = title && title.clientWidth < Math.min(title.scrollWidth, TOOLBAR_TITLE_MIN);
   if (cramped || bar.scrollWidth > bar.clientWidth + 1) bar.classList.add('compact');
-}
-
-// ---------- Collapsible / draggable control cluster ----------
-const ZC_ICON_COLLAPSE = '<svg viewBox="0 0 24 24"><path d="M13 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>';
-const ZC_ICON_EXPAND = '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
-const ZC_SZ = 40;
-let zcCollapsed = localStorage.getItem('collabvnc.zcCollapsed') === '1';
-let zcX = parseFloat(localStorage.getItem('collabvnc.zcX'));
-let zcY = parseFloat(localStorage.getItem('collabvnc.zcY'));
-function zcStage() { const w = $('canvasWrap'); return w ? w.parentElement : null; }
-function zcClamp() {
-  const st = zcStage();
-  const vw = (st && st.clientWidth) || window.innerWidth;
-  const vh = (st && st.clientHeight) || window.innerHeight;
-  if (!isFinite(zcX)) zcX = 14;   // collapse to the LEFT edge by default
-  if (!isFinite(zcY)) zcY = 14;
-  zcX = Math.max(4, Math.min(vw - ZC_SZ, zcX));
-  zcY = Math.max(4, Math.min(vh - ZC_SZ, zcY));
-}
-function zcApply() { const el = $('zoomControls'); if (el) { el.style.left = zcX + 'px'; el.style.top = zcY + 'px'; } }
-function setZcCollapsed(c) {
-  zcCollapsed = c;
-  localStorage.setItem('collabvnc.zcCollapsed', c ? '1' : '0');
-  const el = $('zoomControls'), btn = $('zoomCollapse');
-  if (!el) return;
-  el.classList.toggle('collapsed', c);
-  if (btn) { btn.innerHTML = c ? ZC_ICON_EXPAND : ZC_ICON_COLLAPSE; btn.title = c ? 'Show controls' : 'Collapse controls'; }
-  if (c) { zcClamp(); zcApply(); } else { el.style.left = ''; el.style.top = ''; }
-}
-function wireControlCollapse() {
-  const el = $('zoomControls'), btn = $('zoomCollapse');
-  if (!el || !btn) return;
-  let drag = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0, suppress = false;
-  el.addEventListener('pointerdown', (e) => {
-    if (!zcCollapsed) return;   // expanded: buttons behave normally
-    drag = true; moved = false; sx = e.clientX; sy = e.clientY; ox = zcX; oy = zcY;
-    try { el.setPointerCapture(e.pointerId); } catch (_) {}
-    e.preventDefault();
-  });
-  el.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const dx = e.clientX - sx, dy = e.clientY - sy;
-    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
-    zcX = ox + dx; zcY = oy + dy; zcClamp(); zcApply(); e.preventDefault();
-  });
-  const up = (e) => {
-    if (!drag) return; drag = false;
-    try { el.releasePointerCapture(e.pointerId); } catch (_) {}
-    suppress = true;
-    if (moved) { localStorage.setItem('collabvnc.zcX', String(Math.round(zcX))); localStorage.setItem('collabvnc.zcY', String(Math.round(zcY))); }
-    else setZcCollapsed(false); // tap bubble → expand
-    e.preventDefault();
-  };
-  el.addEventListener('pointerup', up);
-  el.addEventListener('pointercancel', up);
-  btn.addEventListener('click', (e) => {
-    if (suppress) { suppress = false; return; }
-    if (!zcCollapsed) setZcCollapsed(true); // expanded → collapse to a bubble
-  });
-  setZcCollapsed(zcCollapsed); // apply persisted state + icon
 }
 
 // ---------- Layout: fill the window vs. a contained "scaled area" ----------
@@ -2612,16 +2671,28 @@ function applyLayout() {
 function updateViewButtons() {
   const fs = isFullscreen();
   const fitBtn = $('zoomResetBtn'), collabBtn = $('layoutScaleBtn'), fsBtn = $('fullscreenBtn');
-  if (fitBtn) fitBtn.classList.toggle('active', !fs && !layoutScaled);
+  // Fit is lit while the view is fitted: a manual zoom turns it off.
+  if (fitBtn) fitBtn.classList.toggle('active', !fs && !layoutScaled && fitView);
   if (collabBtn) collabBtn.classList.toggle('active', !fs && layoutScaled);
   if (fsBtn) fsBtn.classList.toggle('active', fs);
 }
+
+// The chat / notes / files panel. Opened and closed by the toolbar's
+// Collaborate button and its own hide button. In the collaboration view it takes room from the screen,
+// so `refit` re-fits a fitted view to the space it leaves (callers that
+// re-fit anyway pass false).
+function setSidebarOpen(open, refit = true) {
+  document.body.classList.toggle('sidebar-closed', !open);
+  $('collabBtn').classList.toggle('active', open);
+  if (refit && expandedConn && fitView) resetZoom(); // measures the new layout
+}
+function sidebarOpen() { return !document.body.classList.contains('sidebar-closed'); }
 
 function setLayoutScaled(on) {
   layoutScaled = on;
   applyLayout();
   // Collaboration view auto-opens the collab sidebar; fill view collapses it.
-  document.body.classList.toggle('sidebar-closed', !on);
+  setSidebarOpen(on, false);
   renderExpandDock();
   // Remember this connection's choice for next time.
   if (expandedConn) {
@@ -2844,9 +2915,6 @@ function applyFullscreenUI(on) {
   document.body.classList.toggle('is-fullscreen', on);
   updateViewButtons();
   if (on) {
-    // In fullscreen the only controls are the floating cluster — make sure it's
-    // expanded so the exit / back-to-grid buttons are reachable.
-    if (zcCollapsed) setZcCollapsed(false);
     showFsControls();
   } else {
     if (controlsIdleTimer) { clearTimeout(controlsIdleTimer); controlsIdleTimer = null; }
@@ -3079,7 +3147,7 @@ function setCollabAvailable(available) {
   // too, but stays the connection's saved layout for when it has a hub again.
   if (noteMode) setNoteMode(false);
   if (drawMode) setDrawMode(false);
-  document.body.classList.add('sidebar-closed');
+  setSidebarOpen(false, false);
   if (layoutScaled) {
     layoutScaled = false;
     applyLayout();
@@ -3307,8 +3375,7 @@ async function ftPoll() {
 function setNoteMode(on) {
   if (on && collabOff) return; // no collab hub → notes are disabled
   noteMode = on;
-  $('noteModeBtn').classList.toggle('active', on);
-  const fb = $('fsNoteBtn'); if (fb) fb.classList.toggle('active', on);
+  $('addNoteBtn').classList.toggle('active', on);
   $('canvasWrap').classList.toggle('note-mode', on);
   $('noteModeHint').hidden = !on;
   if (on) $('vncCursor').hidden = true;
@@ -3646,9 +3713,10 @@ function drawDeskmap() {
   dmBounds = b;
   // Fit the desktop's aspect into the available space; never so small that the
   // labels stop being readable.
-  // Keep the card below the zoom controls, which draw above this overlay so they
-  // stay usable while it's open — measured, since they can be collapsed or moved.
-  const overlay = $('deskmap'), zc = $('zoomControls');
+  // Keep the card below a floating toolbar, which draws above this overlay so
+  // it stays usable while it's open — measured, since it can be collapsed or
+  // moved. A docked one is beside the overlay, not over it.
+  const overlay = $('deskmap'), zc = toolbarEdge === 'float' ? sessionBar() : null;
   let topPad = 20;
   if (overlay && zc && zc.offsetParent) {
     const below = zc.getBoundingClientRect().bottom - overlay.getBoundingClientRect().top;
@@ -4085,15 +4153,15 @@ function appTourSteps() {
 function sessionTourSteps() {
   return [
     { target: '#edgeGripBtn', title: 'Move the toolbar',
-      body: 'Drag it to any edge of the window, or click to send it to the next one.' },
-    { target: '#zoomControls', title: 'View controls',
-      body: 'Zoom, 1:1 pixels, pan, a map of the host’s displays, the on-screen keyboard and fullscreen (F).' },
-    { collab: true, target: '#noteModeBtn, #drawModeBtn, #sidebarBtn, #filesBtn', title: 'Work together',
-      body: 'This is a CollabVNC server: pin sticky notes (N), draw over the screen (D), chat, and move files to and from the host. Everyone connected sees the same notes, drawings and chat.' },
+      body: 'Drag it to an edge of the window to dock it there, or drop it anywhere else to float it over the screen; a floating toolbar collapses to a small bubble. A click moves it to the next place.' },
+    { target: '#zoomOutBtn, #oskBtn', title: 'View controls',
+      body: 'Zoom, 1:1 pixels, pan, fit to window, collaboration view, fullscreen (F), a map of the host’s displays and the on-screen keyboard.' },
+    { collab: true, target: '#collabBtn, #drawModeBtn', title: 'Work together',
+      body: 'This is a CollabVNC server. Collaborate opens chat, sticky notes and file transfer with the host in a panel beside the screen (» in its header hides it again). Draw (D) marks up the screen. Everyone connected sees the same chat, notes and drawings.' },
     { collab: true, target: '#layoutScaleBtn', title: 'Collaboration view',
       body: 'Makes room for chat, notes and files beside the screen. Fit to window gives the whole window back to the screen.' },
     { target: '#expandCloseBtn', title: 'Back to the grid',
-      body: 'Return to all your screens (Esc). The session stays connected.' },
+      body: 'Return to all your screens (Esc), or click the workspace’s tab at the top. The session stays connected.' },
   ];
 }
 
@@ -4301,19 +4369,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Expanded view
   $('expandCloseBtn').addEventListener('click', closeExpand);
-  $('noteModeBtn').addEventListener('click', () => setNoteMode(!noteMode));
+  $('addNoteBtn').addEventListener('click', () => setNoteMode(!noteMode));
   $('drawModeBtn').addEventListener('click', () => setDrawMode(!drawMode));
-  $('sidebarBtn').addEventListener('click', () => document.body.classList.toggle('sidebar-closed'));
-  $('filesBtn').addEventListener('click', () => {
-    const open = !document.body.classList.contains('sidebar-closed');
-    const onFiles = !$('panelFiles').hidden;
-    if (open && onFiles) {
-      document.body.classList.add('sidebar-closed'); // already showing Files → close
-    } else {
-      document.body.classList.remove('sidebar-closed');
-      activateSidebarTab('files');
-    }
-  });
+  $('collabBtn').addEventListener('click', () => setSidebarOpen(!sidebarOpen()));
+  $('sidebarHideBtn').addEventListener('click', () => setSidebarOpen(false));
   $('cadBtn').addEventListener('click', sendCtrlAltDel);
   $('deskPrevBtn').addEventListener('click', () => switchDesktop(-1));
   $('deskNextBtn').addEventListener('click', () => switchDesktop(1));
@@ -4326,10 +4385,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Fullscreen ("remote portal") controls
   $('fullscreenBtn').addEventListener('click', toggleFullscreen);
-  $('fsNoteBtn').addEventListener('click', () => setNoteMode(!noteMode));
-  $('fsDrawBtn').addEventListener('click', () => setDrawMode(!drawMode));
-  $('fsChatBtn').addEventListener('click', () => document.body.classList.toggle('sidebar-closed'));
-  $('fsGridBtn').addEventListener('click', closeExpand);
   document.addEventListener('fullscreenchange', onFullscreenChange);
   document.addEventListener('mousemove', () => { if (isFullscreen()) showFsControls(); }, { passive: true });
 

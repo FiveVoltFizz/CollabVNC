@@ -84,37 +84,78 @@
     <div data-edge="top"></div><div data-edge="right"></div>
     <div data-edge="bottom"></div><div data-edge="left"></div>
   </div>
-  <div class="expand-top glass">
-    <button class="edge-grip" id="edgeGripBtn" title="Move the toolbar: drag it to any edge, click for the next edge, or use the arrow keys" aria-label="Move the toolbar to another edge">
+  <!-- The session toolbar: docked along an edge of the window, or floating
+       over the screen, where it collapses to a bubble. Its grip moves it
+       (see wireToolbarEdge). -->
+  <div class="expand-top glass" id="sessionBar">
+    <button class="edge-grip" id="edgeGripBtn" title="Move the toolbar: drag it to an edge to dock it there, or anywhere else to float it over the screen. Click for the next place; arrow keys dock it." aria-label="Move the toolbar">
       <svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>
+    </button>
+    <button class="zoom-btn" id="zoomCollapse" title="Collapse the toolbar" aria-label="Collapse the toolbar">
+      <svg viewBox="0 0 24 24"><path d="M13 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>
     </button>
     <span class="status-dot" id="expandDot"></span>
     <span class="expand-title" id="expandTitle">session</span>
     <span class="fps-badge" id="fpsBadge">0 fps</span>
     <div class="toolbar-spacer"></div>
-    <button class="btn btn-ghost" id="fitTopBtn" title="Fit the remote screen to the window (keeps fitting as the window resizes)">
-      <svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="M7 9l3 3-3 3M17 9l-3 3 3 3"/></svg>
-      Fit to window
+
+    <!-- The view: zoom, then fit / collaboration / fullscreen -->
+    <button class="zoom-btn" id="zoomOutBtn" title="Zoom out (Ctrl + scroll)" aria-label="Zoom out">
+      <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
     </button>
+    <span class="zoom-level" id="zoomLevel" title="Current zoom">100%</span>
+    <button class="zoom-btn" id="zoomInBtn" title="Zoom in (Ctrl + scroll)" aria-label="Zoom in">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button class="zoom-btn zoom-text" id="zoomNativeBtn" title="Native 100% (1:1 server pixels)" aria-label="Native 100%">1:1</button>
+    <button class="zoom-btn" id="zoomPanBtn" title="Pan mode — drag to move the view" aria-label="Pan" disabled>
+      <svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"/></svg>
+    </button>
+    <button class="zoom-btn" id="zoomResetBtn" title="Fit to window" aria-label="Fit to window">
+      <svg viewBox="0 0 24 24"><path d="M3 7V3h4M21 7V3h-4M3 17v4h4M21 17v4h-4"/></svg>
+    </button>
+    <button class="zoom-btn" id="layoutScaleBtn" title="Collaboration view — screen scaled with chat/notes/files docked beside it (toggle to fill the window)" aria-label="Toggle collaboration view">
+      <!-- scaled screen + docked collab panel (chat lines) -->
+      <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="12.5" height="14" rx="1.5"/><rect x="17" y="5" width="4.5" height="14" rx="1.2"/><path d="M18.4 9h1.7M18.4 12h1.7M18.4 15h1.7"/></svg>
+    </button>
+    <button class="zoom-btn" id="fullscreenBtn" title="Fill the whole display (F)" aria-label="Toggle fullscreen">
+      <!-- Enter: a full display/monitor -->
+      <svg class="ic-enter" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9 20.5h6"/></svg>
+      <!-- Exit: back to a window (monitor with an inset window) -->
+      <svg class="ic-exit" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9 20.5h6"/><rect x="7.5" y="8" width="9" height="6" rx="1"/></svg>
+    </button>
+    <span class="zoom-sep"></span>
+    <button class="zoom-btn" id="deskmapBtn" title="Desktop map — where your view sits on the host's screens (hold Ctrl+Alt+Shift)" aria-label="Desktop map">
+      <svg viewBox="0 0 24 24"><rect x="2" y="5" width="12" height="9" rx="1.5"/><rect x="16" y="7" width="6" height="7" rx="1.5"/><path d="M6 18h5M18 17v1"/></svg>
+    </button>
+    <!-- Mac hosts only: step between the host's desktops (Spaces) -->
+    <span class="desk-switch" id="deskSwitch" hidden>
+      <button class="zoom-btn" id="deskPrevBtn" title="Previous desktop on the Mac (sends ⌃←)" aria-label="Previous desktop">
+        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <span class="desk-switch-label">Desktop</span>
+      <button class="zoom-btn" id="deskNextBtn" title="Next desktop on the Mac (sends ⌃→)" aria-label="Next desktop">
+        <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+    </span>
+    <button class="zoom-btn" id="oskBtn" title="On-screen keyboard" aria-label="On-screen keyboard">
+      <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 9.5h0M9 9.5h0M12 9.5h0M15 9.5h0M18 9.5h0M8 14h8"/></svg>
+    </button>
+    <span class="zoom-sep"></span>
+
+    <!-- The session -->
     <button class="btn btn-ghost" id="connDrawerBtn" title="Other connections in this workspace" hidden>
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/></svg>
       Workspace
     </button>
-    <button class="btn btn-ghost" id="noteModeBtn" title="Add a sticky note (N)">
-      <svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9l7-7V5a2 2 0 0 0-2-2zm-5 16v-5a1 1 0 0 1 1-1h5"/></svg>
-      Note
+    <!-- Opens / closes the chat, notes & files panel -->
+    <button class="btn btn-ghost" id="collabBtn" title="Collaborate — chat, sticky notes and files">
+      <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M15.5 4.9a3.2 3.2 0 0 1 0 6.2M17.5 14.3c2 .7 3.5 2.6 3.5 5.2"/></svg>
+      Collaborate
     </button>
     <button class="btn btn-ghost" id="drawModeBtn" title="Draw on screen (D)">
       <svg viewBox="0 0 24 24"><path d="M15.2 5.2l3.6 3.6M16.7 3.7a2.5 2.5 0 0 1 3.6 3.6L7 21H3.5V17.5z"/></svg>
       Draw
-    </button>
-    <button class="btn btn-ghost" id="sidebarBtn" title="Toggle panel">
-      <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-      Chat
-    </button>
-    <button class="btn btn-ghost" id="filesBtn" title="Files — browse &amp; transfer host files">
-      <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-      Files
     </button>
     <button class="btn btn-ghost" id="cadBtn" title="Send Ctrl+Alt+Del to the host">
       <svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.4-3 8.3-7 9-4-.7-7-4.6-7-9V6z"/><path d="M9.5 11.5l1.8 1.8 3.2-3.6"/></svg>
@@ -164,71 +205,6 @@
         <div class="note-mode-hint" id="noteModeHint" hidden>Click anywhere to place a note · Esc to cancel</div>
       </div>
 
-      <!-- Floating zoom / pan controls (outside canvas-wrap so they aren't transformed) -->
-      <div class="zoom-controls glass" id="zoomControls">
-        <button class="zoom-btn" id="zoomCollapse" title="Collapse controls" aria-label="Collapse controls">
-          <svg viewBox="0 0 24 24"><path d="M13 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>
-        </button>
-        <button class="zoom-btn" id="zoomOutBtn" title="Zoom out (Ctrl + scroll)" aria-label="Zoom out">
-          <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
-        </button>
-        <span class="zoom-level" id="zoomLevel" title="Current zoom">100%</span>
-        <button class="zoom-btn" id="zoomInBtn" title="Zoom in (Ctrl + scroll)" aria-label="Zoom in">
-          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-        </button>
-        <button class="zoom-btn zoom-text" id="zoomNativeBtn" title="Native 100% (1:1 server pixels)" aria-label="Native 100%">1:1</button>
-        <span class="zoom-sep"></span>
-        <button class="zoom-btn" id="zoomPanBtn" title="Pan mode — drag to move the view" aria-label="Pan" disabled>
-          <svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"/></svg>
-        </button>
-        <button class="zoom-btn" id="zoomResetBtn" title="Fit to window" aria-label="Fit to window">
-          <svg viewBox="0 0 24 24"><path d="M3 7V3h4M21 7V3h-4M3 17v4h4M21 17v4h-4"/></svg>
-        </button>
-        <button class="zoom-btn" id="deskmapBtn" title="Desktop map — where your view sits on the host's screens (hold Ctrl+Alt+Shift)" aria-label="Desktop map">
-          <svg viewBox="0 0 24 24"><rect x="2" y="5" width="12" height="9" rx="1.5"/><rect x="16" y="7" width="6" height="7" rx="1.5"/><path d="M6 18h5M18 17v1"/></svg>
-        </button>
-        <button class="zoom-btn" id="layoutScaleBtn" title="Collaboration view — screen scaled with chat/notes/files docked beside it (toggle to fill the window)" aria-label="Toggle collaboration view">
-          <!-- scaled screen + docked collab panel (chat lines) -->
-          <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="12.5" height="14" rx="1.5"/><rect x="17" y="5" width="4.5" height="14" rx="1.2"/><path d="M18.4 9h1.7M18.4 12h1.7M18.4 15h1.7"/></svg>
-        </button>
-        <!-- Mac hosts only: step between the host's desktops (Spaces) -->
-        <span class="desk-switch" id="deskSwitch" hidden>
-          <span class="zoom-sep"></span>
-          <button class="zoom-btn" id="deskPrevBtn" title="Previous desktop on the Mac (sends ⌃←)" aria-label="Previous desktop">
-            <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
-          </button>
-          <span class="desk-switch-label">Desktop</span>
-          <button class="zoom-btn" id="deskNextBtn" title="Next desktop on the Mac (sends ⌃→)" aria-label="Next desktop">
-            <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
-          </button>
-          <span class="zoom-sep"></span>
-        </span>
-        <button class="zoom-btn" id="oskBtn" title="On-screen keyboard" aria-label="On-screen keyboard">
-          <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 9.5h0M9 9.5h0M12 9.5h0M15 9.5h0M18 9.5h0M8 14h8"/></svg>
-        </button>
-        <button class="zoom-btn" id="fullscreenBtn" title="Fill the whole display (F)" aria-label="Toggle fullscreen">
-          <!-- Enter: a full display/monitor -->
-          <svg class="ic-enter" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9 20.5h6"/></svg>
-          <!-- Exit: back to a window (monitor with an inset window) -->
-          <svg class="ic-exit" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9 20.5h6"/><rect x="7.5" y="8" width="9" height="6" rx="1"/></svg>
-        </button>
-
-        <!-- Shown only in true fullscreen, where the top toolbar is hidden -->
-        <span class="zoom-sep fs-only"></span>
-        <button class="zoom-btn fs-only" id="fsNoteBtn" title="Add a sticky note (N)" aria-label="Note">
-          <svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9l7-7V5a2 2 0 0 0-2-2zm-5 16v-5a1 1 0 0 1 1-1h5"/></svg>
-        </button>
-        <button class="zoom-btn fs-only" id="fsDrawBtn" title="Draw on screen (D)" aria-label="Draw">
-          <svg viewBox="0 0 24 24"><path d="M15.2 5.2l3.6 3.6M16.7 3.7a2.5 2.5 0 0 1 3.6 3.6L7 21H3.5V17.5z"/></svg>
-        </button>
-        <button class="zoom-btn fs-only" id="fsChatBtn" title="Toggle panel" aria-label="Chat">
-          <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        </button>
-        <button class="zoom-btn fs-only" id="fsGridBtn" title="Back to grid (Esc)" aria-label="Back to grid">
-          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-        </button>
-      </div>
-
       <!-- Themed scrollbars, shown when the zoomed view overflows the stage -->
       <div class="zoom-scroll zoom-scroll-h" id="zoomScrollH" hidden><div class="zoom-thumb" id="zoomThumbH"></div></div>
       <div class="zoom-scroll zoom-scroll-v" id="zoomScrollV" hidden><div class="zoom-thumb" id="zoomThumbV"></div></div>
@@ -239,6 +215,9 @@
         <button class="tab active" data-tab="chat">Chat</button>
         <button class="tab" data-tab="notes">Notes <span class="count-badge" id="noteCount" hidden>0</span></button>
         <button class="tab" data-tab="files">Files</button>
+        <button class="sidebar-hide" id="sidebarHideBtn" title="Hide the panel" aria-label="Hide the panel">
+          <svg viewBox="0 0 24 24"><path d="M6 6l6 6-6 6M12 6l6 6-6 6"/></svg>
+        </button>
       </nav>
       <div class="tab-panel" id="panelChat">
         <div class="presence" id="presenceBar"></div>
@@ -252,7 +231,13 @@
       </div>
       <div class="tab-panel" id="panelNotes" hidden>
         <div class="notes-list" id="notesList"></div>
-        <div class="panel-footer-hint">Tip: press <kbd>N</kbd> then click the screen to pin a note.</div>
+        <div class="panel-footer-hint notes-footer">
+          <button class="btn btn-ghost" id="addNoteBtn" title="Add a sticky note (N)">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            Add a note
+          </button>
+          <span>then click the screen to pin it (or press <kbd>N</kbd>)</span>
+        </div>
       </div>
       <div class="tab-panel" id="panelFiles" hidden>
         <div class="files-unavailable" id="filesUnavailable" hidden>
