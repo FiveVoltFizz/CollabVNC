@@ -168,13 +168,17 @@ async function showVersion() {
 function initNameInput() {
   const input = $('userNameInput');
   input.value = userName;
-  input.addEventListener('change', () => {
-    const typed = input.value.trim();
-    if (typed && typed !== hostName) localStorage.setItem('collabvnc.name', typed);
-    else localStorage.removeItem('collabvnc.name');
-    userName = typed || hostName;
-    input.value = userName;
-  });
+  input.addEventListener('change', () => setUserName(input.value));
+}
+
+// Takes a name typed here or in the tour. Empty, or the computer's name, means
+// "use the computer's name" (and follow it if it's renamed).
+function setUserName(typed) {
+  typed = typed.trim().slice(0, 24);
+  if (typed && typed !== hostName) localStorage.setItem('collabvnc.name', typed);
+  else localStorage.removeItem('collabvnc.name');
+  userName = typed || hostName;
+  $('userNameInput').value = userName;
 }
 
 async function loadHostName() {
@@ -4115,7 +4119,8 @@ function wireDeskmap() {
 // Guided tour (first launch, and the first session opened)
 // ============================================================
 // Each step lights up part of the window, dims the rest, and says what it's
-// for in a card beside it. A step's target is a selector; every visible match
+// for in a card beside it. A step can also ask for something: its `field`
+// puts a text box in the card, saved when the tour moves on from it. A step's target is a selector; every visible match
 // is lit (so one step can cover a group of buttons), and a step whose target
 // isn't on screen (no connections yet, no collab hub) is left out. A step with
 // no target is a card in the middle of the window.
@@ -4130,6 +4135,9 @@ function appTourSteps() {
   return [
     { title: 'Welcome to CollabVNC',
       body: 'Watch and control many remote screens at once, and work on them together with other people. Here’s a one-minute look around.' },
+    { title: 'Your CollabNAME',
+      body: 'What should others call you? On CollabVNC servers it’s shown in chat, on your notes and in who’s online. Keep this computer’s name or type your own; you can change it later in the bottom bar.',
+      field: { placeholder: 'Your name', value: () => userName || hostName, save: setUserName } },
     { target: '#wsTabs', title: 'Workspaces',
       body: 'Each tab is a workspace: a set of VNC connections that all run live, side by side. Opening a tab connects its screens. Double-click a tab to rename it.' },
     { target: '#wsAddBtn', title: 'New workspace',
@@ -4142,8 +4150,6 @@ function appTourSteps() {
       body: 'Make the tiles bigger or smaller.' },
     { target: '#railToggleBtn', title: 'Connection list',
       body: 'Show this workspace’s connections as a list down the side.' },
-    { target: '.name-label, #userNameInput', title: 'Your name',
-      body: 'Who you are to the others on a CollabVNC server: in chat, on your notes and in who’s online. It starts as this computer’s name.' },
     { target: '#menuBtn', title: 'Menu',
       body: 'Export and import workspaces, choose a theme, and take this tour again.' },
   ];
@@ -4201,6 +4207,7 @@ function runTour(steps, keys = []) {
     '<div class="tour-hole"></div>' +
     '<div class="tour-card glass-strong" aria-live="polite">' +
       '<div class="tour-count"></div><h3 class="tour-title"></h3><p class="tour-body"></p>' +
+      '<input type="text" class="tour-field" maxlength="24" spellcheck="false" hidden>' +
       '<div class="tour-actions">' +
         '<button class="btn tour-skip"></button><div class="toolbar-spacer"></div>' +
         '<button class="btn btn-ghost tour-back">Back</button>' +
@@ -4220,6 +4227,7 @@ function runTour(steps, keys = []) {
 // one, the tour ends.
 function tourGo(dir, animate = true) {
   if (!tour) return;
+  saveTourField();
   let i = tour.i + dir;
   while (i >= 0 && i < tour.steps.length && !tourStepShown(tour.steps[i])) i += dir;
   if (i >= tour.steps.length) { endTour(); return; }
@@ -4239,10 +4247,25 @@ function showTourStep(i, animate = true) {
   q('.tour-next').textContent = last ? 'Done' : first && !step.target ? 'Show me' : 'Next';
   q('.tour-skip').textContent = first && !step.target ? 'Not now' : 'Skip tour';
   q('.tour-skip').hidden = last;
+  const field = q('.tour-field');
+  field.hidden = !step.field;
+  if (step.field) {
+    field.value = step.field.value();
+    field.placeholder = step.field.placeholder || '';
+    field.setAttribute('aria-label', step.title);
+  }
   tour.el.classList.toggle('no-anim', !animate);
   placeTour();
   if (!animate) requestAnimationFrame(() => tour && tour.el.classList.remove('no-anim'));
-  q('.tour-next').focus({ preventScroll: true });
+  if (step.field) { field.focus({ preventScroll: true }); field.select(); }
+  else q('.tour-next').focus({ preventScroll: true });
+}
+
+// Keeps what was typed in the current step's field, whichever way the tour
+// leaves it (Next, Back, Skip or Esc).
+function saveTourField() {
+  const step = tour.steps[tour.i];
+  if (step && step.field) step.field.save(tour.el.querySelector('.tour-field').value);
 }
 
 // Puts the hole over the step's target and the card beside it: below if it
@@ -4281,6 +4304,7 @@ function placeTour() {
 
 function endTour() {
   if (!tour) return;
+  saveTourField();
   for (const k of tour.keys) { try { localStorage.setItem(k, '1'); } catch (_) {} }
   tour.el.remove();
   tour = null;
@@ -4309,7 +4333,9 @@ function maybeSessionTour() {
 window.addEventListener('keydown', (e) => {
   if (!tour) return;
   e.stopPropagation();
+  const inField = e.target && e.target.classList && e.target.classList.contains('tour-field');
   if (e.key === 'Escape') { e.preventDefault(); endTour(); }
+  else if (inField) { if (e.key === 'Enter') { e.preventDefault(); tourGo(1); } } // arrows move the caret
   else if (e.key === 'ArrowRight') { e.preventDefault(); tourGo(1); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); tourGo(-1); }
 }, true);

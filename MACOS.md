@@ -42,11 +42,12 @@ There's no need to pass a `target-cpu` flag: rustc's default for
 
 ### Without a Mac
 
-`.github/workflows/build-macos.yml` builds the universal `.app` and `.dmg` on a
-GitHub-hosted Apple silicon runner, checks that the executable really contains
-both `arm64` and `x86_64`, and uploads the result as a build artifact. Trigger
-it from **Actions → Build macOS client → Run workflow**, or by pushing a `v*`
-tag. This needs the project in a GitHub repository.
+`.github/workflows/release.yml` builds the macOS installer (a universal `.pkg`
+with the client, the server or both; see `installer/README.md`) on a
+GitHub-hosted Apple silicon runner, checks that both programs really contain
+`arm64` and `x86_64`, and uploads it as a build artifact. Trigger it from
+**Actions → Release installers → Run workflow**, or push a `v*` tag to also
+get a draft pre-release with the Windows and macOS installers attached.
 
 ### Signing and notarization
 

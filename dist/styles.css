@@ -554,11 +554,16 @@ body.rail-closed .connrail { display: none; }
   overflow: hidden;
   background: var(--panel);
   border: 1px solid var(--border);
-  transition: border-color 0.15s;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.tile:hover { border-color: var(--border-strong); }
+/* Hovered, the border grows to 2px: a 1px ring of the same colour just
+   outside it, which takes no layout space, so nothing in the grid moves. */
+.tile:hover { border-color: var(--border-strong); box-shadow: 0 0 0 1px var(--border-strong); }
 .tile.live { border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-.tile.live:hover { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.tile.live:hover {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+}
 .tile.flash { animation: tile-flash 1s ease-out; }
 @keyframes tile-flash {
   0%, 40% { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
@@ -776,8 +781,12 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
 .expand-view[data-edge="right"] .expand-body { min-width: 0; }
 .expand-view[data-edge="left"] .expand-top,
 .expand-view[data-edge="right"] .expand-top {
-  flex-direction: column; padding: 8px 5px; overflow-y: auto;
+  flex-direction: column; padding: 8px 5px; overflow-x: hidden; overflow-y: auto;
   border-top: none; border-bottom: none;
+  /* A fixed width: the buttons' 29px plus padding and the rule. Sized to its
+     content, the bar widened and narrowed (and the screen beside it jumped)
+     as the FPS count and the zoom level changed. */
+  width: 40px; flex-shrink: 0;
 }
 .expand-view[data-edge="left"] .expand-top { border-left: none; border-right: 1px solid var(--border); }
 .expand-view[data-edge="right"] .expand-top { border-right: none; border-left: 1px solid var(--border); }
@@ -785,7 +794,13 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
 .expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-top .btn { font-size: 0; gap: 0; padding: 6px; }
 .expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-top .btn svg { width: 15px; height: 15px; }
 .expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) :is(.expand-title, .win-ctl span, .desk-switch-label) { display: none; }
-.expand-view:is([data-edge="left"], [data-edge="right"]) .fps-badge { min-width: 0; padding: 2px 4px; font-size: 9px; }
+.expand-view:is([data-edge="left"], [data-edge="right"]) .fps-badge {
+  /* The count over "fps", in the bar's width. The wide space always breaks
+     the line, so a one-digit count isn't one line where two digits are two
+     (which moved the buttons below it). */
+  width: 30px; min-width: 0; padding: 2px 0; font-size: 9px;
+  white-space: normal; word-spacing: 30px; line-height: 1.15; border-radius: 6px;
+}
 /* The display picker becomes a button the size of the others: the icon, with
    the dropdown laid invisibly over it, so a click still opens the list. */
 .expand-view:is([data-edge="left"], [data-edge="right"], [data-edge="float"]) .expand-monitor {
@@ -800,7 +815,7 @@ body.grid-dragging .tile:hover:not(.drag-ghost) { transform: none; animation: no
    switcher's arrows stack, and Back to grid sits under a rule. */
 .expand-view:is([data-edge="left"], [data-edge="right"]) .expand-top .zoom-sep { width: 18px; height: 1px; margin: 2px 0; }
 .expand-view:is([data-edge="left"], [data-edge="right"]) .desk-switch { flex-direction: column; }
-.expand-view:is([data-edge="left"], [data-edge="right"]) .zoom-level { min-width: 0; font-size: 10px; }
+.expand-view:is([data-edge="left"], [data-edge="right"]) .zoom-level { width: 30px; min-width: 0; font-size: 10px; }
 .expand-view:is([data-edge="left"], [data-edge="right"]) .expand-top .win-controls {
   flex-direction: column; margin: 2px 0 0; padding: 6px 0 0;
   border-left: none; border-top: 1px solid var(--border);
@@ -904,7 +919,8 @@ body.collab-off #sidebar { display: none !important; }
   border: 1px solid var(--border);
   padding: 2px 7px;
   border-radius: 999px;
-  min-width: 44px;
+  /* Room for "999 fps", so the count changing never moves what's beside it. */
+  width: calc(7ch + 16px);
   text-align: center;
 }
 
@@ -1134,7 +1150,7 @@ body.dock-open .zoom-scroll-h { right: 178px; }
 .zoom-btn.active { background: var(--accent); color: var(--on-accent); }
 .zoom-btn:disabled { opacity: 0.35; cursor: default; }
 .zoom-level {
-  min-width: 42px;
+  width: 42px; /* "800%"; fixed so zooming doesn't move the buttons beside it */
   text-align: center;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -1573,6 +1589,16 @@ body.is-fullscreen .sidebar { position: absolute; }
 .tour-title { font-size: 14px; font-weight: 650; margin-bottom: 5px; }
 .tour.centred .tour-title { font-size: 16px; }
 .tour-body { font-size: 12.5px; line-height: 1.5; color: var(--text-dim); }
+/* A step's text box (the CollabNAME), styled like the dialogs' fields. */
+.tour-field {
+  display: block; width: 100%; margin-top: 10px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  color: var(--text); padding: 6px 9px;
+  font: inherit; font-size: 13px; outline: none;
+  transition: border-color 0.15s;
+}
+.tour-field:focus { border-color: var(--accent); }
 .tour-actions { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
 .tour-skip { color: var(--text-faint); padding-left: 0; }
 .tour-skip:hover { color: var(--text); }

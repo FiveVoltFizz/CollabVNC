@@ -1,0 +1,101 @@
+# CollabVNC installers (test builds)
+
+One installer per platform. Each asks whether to install the **client** (the
+desktop app, for viewing and controlling other computers), the **server**
+(shares this computer's screen), or **both**.
+
+These builds are for testers: nothing is code-signed and there's no automatic
+updating yet. To update, run a newer installer over the old one. It starts with
+the parts you already have ticked and keeps your settings.
+
+## Installing
+
+### Windows: `CollabVNC-Setup-<version>-x64.exe`
+
+1. Run it. SmartScreen says **"Windows protected your PC"** because the file
+   isn't signed. Click **More info → Run anyway**.
+2. Choose the client, the server or both. No administrator rights are needed:
+   it installs to `%LOCALAPPDATA%\Programs\CollabVNC`.
+3. The client needs Microsoft's WebView2 runtime. Windows 11 and up-to-date
+   Windows 10 already have it; if not, the installer fetches it from Microsoft.
+
+The server runs in its own window from **Start → CollabVNC Server**; close the
+window to stop sharing. The first time it runs, Windows Firewall asks to allow
+it. There's also an option to start it, minimised, when you sign in. Its data
+(chat, notes) is kept in `%LOCALAPPDATA%\CollabVNC\Server`.
+
+To remove it, use **Settings → Apps → Installed apps → CollabVNC**, or
+**Start → Uninstall CollabVNC**. It asks whether to delete your settings too.
+
+### macOS: `CollabVNC-<version>-macos-universal.pkg`
+
+One package for Apple silicon and Intel Macs.
+
+1. Open it. macOS says it can't check the developer, because the package isn't
+   signed. Open **System Settings → Privacy & Security** and click
+   **Open Anyway** next to the message about the package. On macOS 14 and
+   earlier you can instead Control-click the package and choose **Open**.
+2. Choose the client, the server or both on the **Installation Type** step. The
+   server needs macOS 12.3 or later.
+3. If `CollabVNC.app` is then blocked too, allow it the same way, or run:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/CollabVNC.app
+   ```
+
+The server is in **Applications → CollabVNC Server**. Open **Start CollabVNC
+Server** to share; it runs in a Terminal window, and closing that window or
+pressing Ctrl+C stops it. The first time, macOS asks for **Screen Recording**
+and **Accessibility** permission for Terminal. Allow both, then start the
+server again (see [MACOS.md](../MACOS.md#permissions)).
+
+To remove it, drag `CollabVNC.app` and the `CollabVNC Server` folder from
+Applications to the Bin.
+
+## Building
+
+### Windows
+
+Needs Rust with the MSVC toolchain and [NSIS 3](https://nsis.sourceforge.io)
+(`winget install NSIS.NSIS`). From the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1
+```
+
+That builds both programs in release mode and writes
+`target\installer\CollabVNC-Setup-<version>-alpha-x64.exe`. Options:
+
+- `-SkipBuild` packs the exes already in `target\release`.
+- `-Channel ""` leaves the `-alpha` suffix off.
+- `-Makensis <path>` uses a `makensis.exe` that isn't on PATH or in Program Files.
+
+The installer itself is [`windows/collabvnc.nsi`](windows/collabvnc.nsi).
+
+### macOS
+
+On a Mac with Xcode's command-line tools, both Rust Apple targets and the
+Tauri 1.x CLI (see [MACOS.md](../MACOS.md#build)):
+
+```bash
+sh installer/macos/build-pkg.sh
+```
+
+That writes `target/installer/CollabVNC-<version>-alpha-macos-universal.pkg`.
+The Client / Server choice is defined in
+[`macos/distribution.xml`](macos/distribution.xml).
+
+### Releases
+
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) builds both
+installers on GitHub's Windows and macOS runners:
+
+- **Push a version tag** (`v0.0.5-alpha`) to get a **draft pre-release** with
+  both installers attached. Check it, then publish it.
+- **Run it by hand** (Actions → Release installers → Run workflow) to build the
+  installers as workflow artifacts only.
+
+The repository is private, so only people with access to it can download the
+release files.
+
+The version comes from `Cargo.toml` (`[workspace.package]`); bump it there and
+in `collabvnc-tauri/tauri.conf.json` before tagging.

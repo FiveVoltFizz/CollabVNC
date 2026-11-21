@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The CollabVNC macOS installer: one .pkg for the client, the server, or both.
+     build-pkg.sh fills in @VERSION@ and builds it with productbuild.
+     customize="always" opens Installer's Installation Type step with the
+     checkboxes below instead of skipping straight past it. -->
+<installer-gui-script minSpecVersion="2">
+    <title>CollabVNC @DISPLAY_VERSION@</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_localSystem="true"/>
+    <os-version min="10.15"/>
+
+    <choices-outline>
+        <line choice="client"/>
+        <line choice="server"/>
+    </choices-outline>
+
+    <choice id="client" title="CollabVNC client"
+            description="The desktop app for viewing and controlling other computers, alone or together. Installs CollabVNC.app in Applications.">
+        <pkg-ref id="com.collabvnc.pkg.client"/>
+    </choice>
+
+    <!-- ScreenCaptureKit needs macOS 12.3: on older systems the box is off and greyed out. -->
+    <choice id="server" title="CollabVNC server"
+            description="Shares this Mac's screen, with chat, notes and drawing for everyone connected. Installs the CollabVNC Server folder in Applications; open Start CollabVNC Server in it to share. Needs macOS 12.3 or later."
+            selected="serverSupported()" enabled="serverSupported()">
+        <pkg-ref id="com.collabvnc.pkg.server"/>
+    </choice>
+
+    <script><![CDATA[
+function serverSupported() {
+    return system.compareVersions(system.version.ProductVersion, '12.3') >= 0;
+}
+]]></script>
+
+    <pkg-ref id="com.collabvnc.pkg.client" version="@VERSION@" onConclusion="none">client.pkg</pkg-ref>
+    <pkg-ref id="com.collabvnc.pkg.server" version="@VERSION@" onConclusion="none">server.pkg</pkg-ref>
+</installer-gui-script>

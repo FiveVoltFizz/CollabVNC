@@ -1,0 +1,380 @@
+; CollabVNC for Windows: one installer for the desktop client, the server, or both.
+;
+; Built by installer\windows\build.ps1, which compiles both programs and passes
+; their paths and the version in as defines:
+;   makensis /DVERSION=0.0.4 /DVIVERSION=0.0.4.0 /DCHANNEL=alpha
+;            /DCLIENT_EXE=... /DSERVER_EXE=... /DWEBVIEW2_SETUP=...
+;            /DOUTFILE=... collabvnc.nsi
+;
+; The installer is unsigned, per-user and needs no administrator rights: it
+; installs to %LOCALAPPDATA%\Programs\CollabVNC with Start menu shortcuts and an
+; entry in Settings > Apps. Running it again over an existing install starts
+; with that install's parts ticked; unticking one removes it.
+
+Unicode true
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+RequestExecutionLevel user
+
+!include MUI2.nsh
+!include LogicLib.nsh
+!include FileFunc.nsh
+!include Sections.nsh
+
+!ifndef VERSION | CLIENT_EXE | SERVER_EXE | WEBVIEW2_SETUP | OUTFILE
+  !error "Build this with installer\windows\build.ps1 (VERSION, CLIENT_EXE, SERVER_EXE, WEBVIEW2_SETUP and OUTFILE must be defined)"
+!endif
+!ifndef VIVERSION
+  !define VIVERSION "${VERSION}.0"
+!endif
+!ifdef CHANNEL
+  !define DISPLAY_VERSION "${VERSION}-${CHANNEL}"
+!else
+  !define DISPLAY_VERSION "${VERSION}"
+!endif
+
+!define APP_NAME     "CollabVNC"
+!define CLIENT_FILE  "CollabVNC.exe"
+!define SERVER_FILE  "collabvnc-server.exe"
+!define REG_APP      "Software\CollabVNC"
+!define REG_UNINST   "Software\Microsoft\Windows\CurrentVersion\Uninstall\CollabVNC"
+!define SM_DIR       "$SMPROGRAMS\CollabVNC"
+; The server's working folder: its chat / notes store and logs live here.
+!define SERVER_DATA  "$LOCALAPPDATA\CollabVNC\Server"
+; Where the client keeps its data: Tauri's app data folder (workspaces) and
+; WebView2's profile (settings, the tour, your CollabNAME). Both are named after
+; the bundle identifier in collabvnc-tauri\tauri.conf.json.
+!define CLIENT_DATA_ROAMING "$APPDATA\com.collabvnc.app"
+!define CLIENT_DATA_LOCAL   "$LOCALAPPDATA\com.collabvnc.app"
+; The WebView2 runtime's EdgeUpdate client id (the same for every install).
+!define WEBVIEW2_GUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+Name "${APP_NAME}"
+Caption "${APP_NAME} ${DISPLAY_VERSION} Setup"
+BrandingText "${APP_NAME} ${DISPLAY_VERSION} - test build, unsigned"
+OutFile "${OUTFILE}"
+InstallDir "$LOCALAPPDATA\Programs\CollabVNC"
+InstallDirRegKey HKCU "${REG_APP}" "InstallDir"
+
+VIProductVersion "${VIVERSION}"
+VIAddVersionKey "ProductName" "${APP_NAME}"
+VIAddVersionKey "ProductVersion" "${DISPLAY_VERSION}"
+VIAddVersionKey "FileVersion" "${DISPLAY_VERSION}"
+VIAddVersionKey "FileDescription" "${APP_NAME} Setup"
+VIAddVersionKey "LegalCopyright" ""
+
+; ---------- Pages ----------
+!define MUI_ICON   "..\..\collabvnc-tauri\icons\icon.ico"
+!define MUI_UNICON "..\..\collabvnc-tauri\icons\icon.ico"
+!define MUI_ABORTWARNING
+!define MUI_COMPONENTSPAGE_SMALLDESC
+
+!define MUI_WELCOMEPAGE_TITLE "Install ${APP_NAME} ${DISPLAY_VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "This is a test build of CollabVNC for finding bugs and giving feedback. It isn't signed, which is why Windows warned you before it opened.$\r$\n$\r$\nOn the next page, choose what to install:$\r$\n$\r$\n  - the client, to view and control other computers$\r$\n  - the server, to share this computer's screen$\r$\n  - or both.$\r$\n$\r$\nNo administrator rights are needed."
+!insertmacro MUI_PAGE_WELCOME
+
+!define MUI_PAGE_HEADER_TEXT "Choose what to install"
+!define MUI_PAGE_HEADER_SUBTEXT "The client, the server, or both."
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Tick the parts you want. If CollabVNC is already installed, its parts start ticked; untick one to remove it."
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ComponentsLeave
+!insertmacro MUI_PAGE_COMPONENTS
+
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Start CollabVNC now"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchInstalled
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
+!insertmacro MUI_PAGE_FINISH
+
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+
+!insertmacro MUI_LANGUAGE "English"
+
+; ---------- Install types (the drop-down above the checkboxes) ----------
+InstType "Client and server"   ; 1
+InstType "Client only"         ; 2
+InstType "Server only"         ; 3
+
+; ---------- Helpers ----------
+
+; Waits until $R0 (a program in $INSTDIR) isn't running, so it can be replaced
+; or removed. A running exe can't be opened for writing; that's the test.
+; $R1 is the name shown to the user.
+!macro WAIT_CLOSED UN
+Function ${UN}WaitClosed
+  ${IfNot} ${FileExists} "$INSTDIR\$R0"
+    Return
+  ${EndIf}
+  ${Do}
+    ClearErrors
+    FileOpen $0 "$INSTDIR\$R0" a
+    ${IfNot} ${Errors}
+      FileClose $0
+      Return
+    ${EndIf}
+    ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$R1 is running.$\r$\n$\r$\nClose it (for the server, close its window), then click Retry." /SD IDCANCEL IDCANCEL`
+      Abort
+    ${EndIf}
+  ${Loop}
+FunctionEnd
+!macroend
+!insertmacro WAIT_CLOSED ""
+!insertmacro WAIT_CLOSED "un."
+
+!macro REMOVE_CLIENT
+  Delete "$INSTDIR\${CLIENT_FILE}"
+  Delete "${SM_DIR}\CollabVNC.lnk"
+  Delete "$DESKTOP\CollabVNC.lnk"
+!macroend
+!macro REMOVE_SERVER
+  Delete "$INSTDIR\${SERVER_FILE}"
+  Delete "${SM_DIR}\CollabVNC Server.lnk"
+  Delete "$SMSTARTUP\CollabVNC Server.lnk"
+!macroend
+
+; ---------- Sections ----------
+
+; Runs first: nothing about to be replaced or removed may still be running.
+Section "-Prepare"
+  SetShellVarContext current
+  StrCpy $R0 "${CLIENT_FILE}"
+  StrCpy $R1 "CollabVNC"
+  Call WaitClosed
+  StrCpy $R0 "${SERVER_FILE}"
+  StrCpy $R1 "CollabVNC Server"
+  Call WaitClosed
+  CreateDirectory "${SM_DIR}"
+SectionEnd
+
+SectionGroup /e "CollabVNC client" SecClientGroup
+  Section "Client app" SecClient
+    SectionIn 1 2
+    SetOutPath "$INSTDIR"
+    File "/oname=${CLIENT_FILE}" "${CLIENT_EXE}"
+    CreateShortcut "${SM_DIR}\CollabVNC.lnk" "$INSTDIR\${CLIENT_FILE}"
+    Call EnsureWebView2
+  SectionEnd
+
+  Section "Desktop shortcut" SecDesktop
+    SectionIn 1 2
+    CreateShortcut "$DESKTOP\CollabVNC.lnk" "$INSTDIR\${CLIENT_FILE}"
+  SectionEnd
+SectionGroupEnd
+
+SectionGroup /e "CollabVNC server" SecServerGroup
+  Section "Server" SecServer
+    SectionIn 1 3
+    SetOutPath "$INSTDIR"
+    File "/oname=${SERVER_FILE}" "${SERVER_EXE}"
+    ; The shortcut starts in the data folder (CreateShortcut takes the current
+    ; SetOutPath as the working directory), and names it too, so the store and
+    ; any logs stay out of the program folder.
+    CreateDirectory "${SERVER_DATA}"
+    SetOutPath "${SERVER_DATA}"
+    CreateShortcut "${SM_DIR}\CollabVNC Server.lnk" "$INSTDIR\${SERVER_FILE}" '--data-dir "${SERVER_DATA}"' "$INSTDIR\${SERVER_FILE}" 0 SW_SHOWNORMAL "" "Share this computer's screen with CollabVNC"
+    SetOutPath "$INSTDIR"
+  SectionEnd
+
+  Section /o "Start the server when I sign in" SecStartup
+    SetOutPath "${SERVER_DATA}"
+    CreateShortcut "$SMSTARTUP\CollabVNC Server.lnk" "$INSTDIR\${SERVER_FILE}" '--data-dir "${SERVER_DATA}"' "$INSTDIR\${SERVER_FILE}" 0 SW_SHOWMINIMIZED
+    SetOutPath "$INSTDIR"
+  SectionEnd
+SectionGroupEnd
+
+; Runs last: removes parts that were unticked, then registers the install.
+Section "-Finish"
+  ${IfNot} ${SectionIsSelected} ${SecClient}
+    !insertmacro REMOVE_CLIENT
+  ${EndIf}
+  ${IfNot} ${SectionIsSelected} ${SecDesktop}
+    Delete "$DESKTOP\CollabVNC.lnk"
+  ${EndIf}
+  ${IfNot} ${SectionIsSelected} ${SecServer}
+    !insertmacro REMOVE_SERVER
+  ${EndIf}
+  ${IfNot} ${SectionIsSelected} ${SecStartup}
+    Delete "$SMSTARTUP\CollabVNC Server.lnk"
+  ${EndIf}
+
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  CreateShortcut "${SM_DIR}\Uninstall CollabVNC.lnk" "$INSTDIR\uninstall.exe"
+  WriteRegStr HKCU "${REG_APP}" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "${REG_APP}" "Version" "${DISPLAY_VERSION}"
+
+  ; Settings > Apps > Installed apps
+  WriteRegStr   HKCU "${REG_UNINST}" "DisplayName" "${APP_NAME}"
+  WriteRegStr   HKCU "${REG_UNINST}" "DisplayVersion" "${DISPLAY_VERSION}"
+  WriteRegStr   HKCU "${REG_UNINST}" "Publisher" "CollabVNC"
+  WriteRegStr   HKCU "${REG_UNINST}" "URLInfoAbout" "https://github.com/FiveVoltFizz/CollabVNC"
+  WriteRegStr   HKCU "${REG_UNINST}" "InstallLocation" "$INSTDIR"
+  WriteRegStr   HKCU "${REG_UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr   HKCU "${REG_UNINST}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  ${If} ${FileExists} "$INSTDIR\${CLIENT_FILE}"
+    WriteRegStr HKCU "${REG_UNINST}" "DisplayIcon" "$INSTDIR\${CLIENT_FILE}"
+  ${Else}
+    WriteRegStr HKCU "${REG_UNINST}" "DisplayIcon" "$INSTDIR\${SERVER_FILE}"
+  ${EndIf}
+  WriteRegDWORD HKCU "${REG_UNINST}" "NoModify" 1
+  WriteRegDWORD HKCU "${REG_UNINST}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  IntFmt $0 "0x%08X" $0
+  WriteRegDWORD HKCU "${REG_UNINST}" "EstimatedSize" "$0"
+SectionEnd
+
+; ---------- Descriptions (shown under the checkboxes) ----------
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecClientGroup} "The desktop app for viewing and controlling other computers."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecClient} "The desktop app for viewing and controlling other computers, alone or together. Installs Microsoft's WebView2 runtime too if this PC doesn't have it."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "A CollabVNC shortcut on the desktop."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecServerGroup} "Shares this computer's screen, with chat, notes and drawing for everyone connected."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "Shares this computer's screen (ports 5900-5902, browser client on 8080). Runs in its own window; close it to stop sharing. Windows Firewall asks to allow it the first time."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup} "Starts the server, minimised, every time you sign in to Windows."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+; ---------- Callbacks ----------
+
+; Each part's last ticked state (see .onSelChange).
+Var ClientWas
+Var ServerWas
+!macro TIE_EXTRA PART EXTRA WAS
+  ${If} ${SectionIsSelected} ${EXTRA}
+  ${AndIfNot} ${SectionIsSelected} ${PART}
+    ${If} ${WAS} == 1
+      !insertmacro UnselectSection ${EXTRA}   ; the part was just unticked
+    ${Else}
+      !insertmacro SelectSection ${PART}      ; the extra was just ticked
+    ${EndIf}
+  ${EndIf}
+!macroend
+!macro REMEMBER_PARTS
+  StrCpy $ClientWas 0
+  StrCpy $ServerWas 0
+  ${If} ${SectionIsSelected} ${SecClient}
+    StrCpy $ClientWas 1
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecServer}
+    StrCpy $ServerWas 1
+  ${EndIf}
+!macroend
+
+Function .onInit
+  SetShellVarContext current
+  ; An existing install: start with its parts ticked and nothing else.
+  ReadRegStr $0 HKCU "${REG_APP}" "InstallDir"
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$0\uninstall.exe"
+    ${IfNot} ${FileExists} "$0\${CLIENT_FILE}"
+      !insertmacro UnselectSection ${SecClient}
+      !insertmacro UnselectSection ${SecDesktop}
+    ${EndIf}
+    ${IfNot} ${FileExists} "$DESKTOP\CollabVNC.lnk"
+      !insertmacro UnselectSection ${SecDesktop}
+    ${EndIf}
+    ${IfNot} ${FileExists} "$0\${SERVER_FILE}"
+      !insertmacro UnselectSection ${SecServer}
+    ${EndIf}
+    ${If} ${FileExists} "$SMSTARTUP\CollabVNC Server.lnk"
+      !insertmacro SelectSection ${SecStartup}
+    ${EndIf}
+  ${EndIf}
+  !insertmacro REMEMBER_PARTS
+FunctionEnd
+
+; Extras only make sense with the part they belong to: ticking one ticks its
+; part, unticking a part unticks its extras. NSIS doesn't say which box
+; changed, so each part's last state is kept to tell the two apart.
+Function .onSelChange
+  !insertmacro TIE_EXTRA ${SecClient} ${SecDesktop} $ClientWas
+  !insertmacro TIE_EXTRA ${SecServer} ${SecStartup} $ServerWas
+  !insertmacro REMEMBER_PARTS
+FunctionEnd
+
+Function ComponentsLeave
+  ${IfNot} ${SectionIsSelected} ${SecClient}
+  ${AndIfNot} ${SectionIsSelected} ${SecServer}
+    ${If} ${FileExists} "$INSTDIR\uninstall.exe"
+      MessageBox MB_ICONINFORMATION "Tick the client, the server or both.$\r$\n$\r$\nTo remove CollabVNC completely, use Settings > Apps, or Uninstall CollabVNC in the Start menu."
+    ${Else}
+      MessageBox MB_ICONINFORMATION "Tick the client, the server or both."
+    ${EndIf}
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; The client needs Microsoft's WebView2 runtime. Windows 11 and up-to-date
+; Windows 10 already have it; otherwise the bundled bootstrapper (a 2 MB stub,
+; signed by Microsoft) downloads and installs it.
+Function EnsureWebView2
+  ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2_GUID}" "pv"
+  ${If} $0 == ""
+  ${OrIf} $0 == "0.0.0.0"
+    ReadRegStr $0 HKCU "Software\Microsoft\EdgeUpdate\Clients\${WEBVIEW2_GUID}" "pv"
+  ${EndIf}
+  ${If} $0 != ""
+  ${AndIf} $0 != "0.0.0.0"
+    DetailPrint "WebView2 runtime $0 is installed."
+    Return
+  ${EndIf}
+  DetailPrint "Installing the Microsoft WebView2 runtime..."
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2_SETUP}"
+  ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install' $1
+  ${If} $1 != 0
+    MessageBox MB_ICONEXCLAMATION "The WebView2 runtime didn't install (error $1). CollabVNC needs it to run.$\r$\n$\r$\nInstall it from https://developer.microsoft.com/microsoft-edge/webview2/ and then start CollabVNC." /SD IDOK
+  ${EndIf}
+FunctionEnd
+
+; The finish page offers to start the client, or the server if that's all that
+; was installed.
+Function FinishShow
+  ${IfNot} ${SectionIsSelected} ${SecClient}
+    SendMessage $mui.FinishPage.Run ${WM_SETTEXT} 0 "STR:Start the CollabVNC server now"
+  ${EndIf}
+FunctionEnd
+
+Function LaunchInstalled
+  ${If} ${SectionIsSelected} ${SecClient}
+    Exec '"$INSTDIR\${CLIENT_FILE}"'
+  ${Else}
+    ; Through the shortcut, for its working folder and --data-dir.
+    ExecShell "" "${SM_DIR}\CollabVNC Server.lnk"
+  ${EndIf}
+FunctionEnd
+
+; ---------- Uninstaller ----------
+
+Function un.onInit
+  SetShellVarContext current
+FunctionEnd
+
+Section "Uninstall"
+  StrCpy $R0 "${CLIENT_FILE}"
+  StrCpy $R1 "CollabVNC"
+  Call un.WaitClosed
+  StrCpy $R0 "${SERVER_FILE}"
+  StrCpy $R1 "CollabVNC Server"
+  Call un.WaitClosed
+
+  !insertmacro REMOVE_CLIENT
+  !insertmacro REMOVE_SERVER
+  Delete "${SM_DIR}\Uninstall CollabVNC.lnk"
+  RMDir "${SM_DIR}"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  DeleteRegKey HKCU "${REG_UNINST}"
+  DeleteRegKey HKCU "${REG_APP}"
+
+  ; Settings and data stay unless the user asks (a silent uninstall keeps them).
+  ${IfNot} ${Silent}
+    ${If} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete your CollabVNC settings and data?$\r$\n$\r$\nThat's your workspaces and saved connections, and the server's chat and notes. Choose No to keep them for a later install." IDYES`
+      RMDir /r "${CLIENT_DATA_ROAMING}"
+      RMDir /r "${CLIENT_DATA_LOCAL}"
+      RMDir /r "${SERVER_DATA}"
+      RMDir "$LOCALAPPDATA\CollabVNC"
+    ${EndIf}
+  ${EndIf}
+SectionEnd

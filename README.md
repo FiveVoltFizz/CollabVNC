@@ -2,7 +2,7 @@
 
 A modern, sleek web-based remote desktop application with real-time collaboration features.
 
-![CollabVNC](https://img.shields.io/badge/CollabVNC-alpha%200.0.4-333333)
+![CollabVNC](https://img.shields.io/badge/CollabVNC-alpha%200.0.5-333333)
 ![Rust](https://img.shields.io/badge/Rust-1.75+-orange)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-1.5+-red)
@@ -61,6 +61,13 @@ A modern, sleek web-based remote desktop application with real-time collaboratio
 - **Event-driven**: Reactive UI updates
 
 ## 🚀 Quick Start
+
+### Test installers
+
+Windows and macOS installers for the client, the server or both are attached
+to the [pre-releases](https://github.com/FiveVoltFizz/CollabVNC/releases). They
+aren't code-signed yet: see [installer/README.md](installer/README.md) for what
+to click past, and for how to build them yourself.
 
 ### Prerequisites
 
@@ -239,7 +246,7 @@ The frontend emits these events:
 
 ## 🏷️ Versioning
 
-The current release is **Alpha 0.0.4** (git tag `v0.0.4-alpha`). The desktop
+The current release is **Alpha 0.0.5** (git tag `v0.0.5-alpha`). The desktop
 client shows its version beside the wordmark; the browser client shows the
 host's in the collab panel; `collabvnc-server --version` prints it, and the
 server logs it at startup.
@@ -248,8 +255,10 @@ The number lives in the root `Cargo.toml` (`[workspace.package] version`,
 inherited by every crate) and in `collabvnc-tauri/tauri.conf.json`; the release
 channel ("alpha") lives in `collabvnc-core/src/version.rs`. To release, bump
 the number in both files, change the channel if moving to beta, and tag the
-commit `v<version>-<channel>`. The number stays plain `MAJOR.MINOR.PATCH`
-because the Windows MSI bundler rejects pre-release tags like `-alpha`.
+commit `v<version>-<channel>`; pushing the tag builds the Windows and macOS
+installers and a draft pre-release (see [installer/README.md](installer/README.md)).
+The number stays plain `MAJOR.MINOR.PATCH` because Windows version resources
+only take numbers.
 
 ## 🛠️ Development
 
