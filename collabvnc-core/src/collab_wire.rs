@@ -8,6 +8,12 @@
 //! accept. Clients use that as the protocol signature — if the first line
 //! isn't a valid Sync, the endpoint is not a collab hub (it might be
 //! another VNC display) and the client falls back to local storage.
+//!
+//! The channel can be encrypted: a client that opens with a TLS ClientHello
+//! gets TLS (see `collab_conn`), and one that waits gets plain text, as older
+//! clients do. A server with a password sends `AuthRequired` first instead of
+//! Sync, and Sync follows a correct `Auth`. Older clients read AuthRequired as
+//! "not a collab hub" and carry on without collaboration.
 
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +123,70 @@ pub enum ClientMsg {
     FileSendEnd { transfer_id: String },
     /// Abort an in-progress transfer in either direction.
     FileCancel { transfer_id: String },
+
+    // ---- Login (only when the server has a password) ----
+    /// The answer to `AuthRequired`: hex `auth::proof(key, challenge)`.
+    Auth { proof: String },
+    /// From the server's own browser bridge, before `Auth`: the address of
+    /// the browser it carries, so wrong guesses count against that browser
+    /// and not against the bridge. Ignored unless it comes from the server's
+    /// own computer.
+    Via { peer: String },
+
+    // ---- Commands on the host (only when the server allows them) ----
+    /// Run one command on the host and stream its output back: ExecOutput*,
+    /// then ExecExit. `shell` is "powershell" (the Windows default), "cmd",
+    /// "sh" (the default elsewhere), "bash" or "zsh". Standard input is closed.
+    ExecStart {
+        req_id: String,
+        command: String,
+        #[serde(default)]
+        shell: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        /// Kill it after this long. None: no limit.
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+    },
+    /// Stop a running command.
+    ExecCancel { req_id: String },
+    /// Open an interactive terminal on the host (a real pseudo-terminal).
+    TermOpen {
+        term_id: String,
+        cols: u16,
+        rows: u16,
+        #[serde(default)]
+        shell: Option<String>,
+    },
+    /// Keystrokes for a terminal, as the terminal emulator produced them.
+    TermInput { term_id: String, data: String },
+    TermResize { term_id: String, cols: u16, rows: u16 },
+    TermClose { term_id: String },
+
+    // ---- Who's using the computer ----
+    /// This client's person is using the shared screen's mouse or keyboard.
+    /// Sent at most every few seconds while they are.
+    Activity,
+    /// Ask who has used the computer recently: the server replies `InUse`
+    /// to this client.
+    WhoIsUsing,
+}
+
+/// Someone who has used the shared computer's mouse or keyboard recently.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InUser {
+    /// Their name in the session; for `local`, the computer's account name.
+    pub name: String,
+    /// "viewer" (a CollabVNC client), "agent" (an AI agent over MCP), "local"
+    /// (someone at the computer itself) or "vnc" (a viewer that doesn't say
+    /// who it is).
+    pub kind: String,
+    /// The collaboration connection it came from (kind "viewer"), so a client
+    /// can leave itself out: compare with `Features::client_id`.
+    #[serde(default)]
+    pub client_id: Option<u64>,
+    /// Seconds since they last used it.
+    pub idle_secs: u64,
 }
 
 /// Server → client messages (broadcast to every connected client).
@@ -190,4 +260,70 @@ pub enum ServerMsg {
         #[serde(default)]
         error: Option<String>,
     },
+
+    // ---- Login ----
+    /// The server has a password: answer with `ClientMsg::Auth`. Hex fields.
+    AuthRequired {
+        salt: String,
+        iterations: u32,
+        challenge: String,
+    },
+    /// Logged in. `ticket` admits this client to the video stream, which
+    /// has no challenge of its own.
+    AuthOk {
+        #[serde(default)]
+        ticket: String,
+    },
+    /// Not logged in; the server closes the connection after this.
+    AuthFailed { reason: String },
+
+    /// What this server offers. Sent after Sync; older clients ignore it.
+    Features {
+        login: bool,
+        tls: bool,
+        commands: bool,
+        file_transfer: bool,
+        /// This connection's id, as `InUser::client_id` gives it.
+        #[serde(default)]
+        client_id: Option<u64>,
+        /// How recent use counts as "in use", in seconds; 0: the server
+        /// doesn't track it.
+        #[serde(default)]
+        in_use_secs: u64,
+    },
+
+    // ---- Commands (to the requesting client only) ----
+    /// Output from a running command. `stream` is "stdout" or "stderr"; the
+    /// bytes are decoded as UTF-8, invalid sequences replaced.
+    ExecOutput {
+        req_id: String,
+        stream: String,
+        data: String,
+    },
+    /// A command finished. `code` is its exit code (None if it was killed);
+    /// `error` says why it didn't run or was stopped.
+    ExecExit {
+        req_id: String,
+        #[serde(default)]
+        code: Option<i32>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Terminal output, base64: a chunk may end mid-character.
+    TermOutput { term_id: String, data: String },
+    TermExit {
+        term_id: String,
+        #[serde(default)]
+        code: Option<i32>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Broadcast to everyone: someone ran a command or opened a terminal on
+    /// the host, so the people watching know.
+    CommandNotice { user: String, what: String },
+
+    /// Who has used the computer's mouse or keyboard within the last
+    /// `window_secs`, most recent first. Broadcast whenever that changes,
+    /// and sent to one client in answer to `WhoIsUsing`.
+    InUse { users: Vec<InUser>, window_secs: u64 },
 }

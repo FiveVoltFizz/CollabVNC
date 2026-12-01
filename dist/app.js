@@ -102,7 +102,7 @@ function onThemeChanged() {
 // video pipeline and stays on the frame:// transport. Toggle from the ⋯ menu.
 let videoDisabled = localStorage.getItem('collabvnc.noVideo') === '1';
 
-function toast(msg, kind) {
+function toast(msg, kind, ms) {
   const t = document.createElement('div');
   t.className = 'toast' + (kind ? ' ' + kind : '');
   t.textContent = msg;
@@ -111,7 +111,23 @@ function toast(msg, kind) {
     t.style.transition = 'opacity 0.3s';
     t.style.opacity = '0';
     setTimeout(() => t.remove(), 350);
-  }, 2800);
+  }, ms || 2800);
+}
+
+/// A toast with a button, for something the person can fix right there. Stays
+/// up longer than a plain one.
+function toastAction(msg, label, onClick, kind) {
+  const t = document.createElement('div');
+  t.className = 'toast has-action' + (kind ? ' ' + kind : '');
+  const span = document.createElement('span');
+  span.textContent = msg;
+  const b = document.createElement('button');
+  b.className = 'toast-action';
+  b.textContent = label;
+  b.addEventListener('click', () => { t.remove(); onClick(); });
+  t.append(span, b);
+  $('toastRegion').appendChild(t);
+  setTimeout(() => t.remove(), 12000);
 }
 
 function escapeHtml(s) {
@@ -1093,12 +1109,25 @@ async function connectConn(connId) {
     const s = live.get(connId);
     if (!s) { invoke('disconnect_vnc', { sid: res.sid }).catch(() => {}); return; }
     s.sid = res.sid;
+    s.inUse = undefined; // who's using the host: not heard yet
     s.status = 'connected';
     s.fbW = res.width;
     s.fbH = res.height;
     s.collab = !!res.collab;
     s.browserDecode = !!res.browser_decode; // backend forwards compressed tiles
     s.lastFrame = 0;
+    // The server's password, when it has one, admits the video socket too.
+    s.ticket = res.ticket || '';
+    s.commands = !!res.commands;
+    s.encrypted = !!res.encrypted;
+    if (res.collab_error) collabProblem(connId, conn, res);
+    // Server pushes (terminal output, command notices, who's using the host).
+    termListen();
+    if (s.collab) {
+      invoke('who_is_using', { sid: res.sid })
+        .then((info) => { if (info && s.inUse === undefined) inUseUpdate(connId, info); })
+        .catch(() => {});
+    }
     if (s.browserDecode) log('browser-side tile decode active (sid ' + res.sid + ')');
     const ref = els.get(connId);
     if (ref && ref.tile) {
@@ -1116,16 +1145,43 @@ async function connectConn(connId) {
     toast((conn.label || conn.host) + ' connected', 'success');
   } catch (err) {
     live.delete(connId);
-    toast('Connect failed: ' + (err.message || err), 'error');
+    const msg = String(err.message || err);
+    if (/needs a password|wrong password/.test(msg)) {
+      const why = /wrong/.test(msg) ? 'The password is wrong' : 'This server needs a password';
+      toastAction(why + ' for ' + (conn.label || conn.host) + '.', 'Enter it', () => openConnModal(connId), 'error');
+    } else {
+      toast('Connect failed: ' + msg, 'error');
+    }
     log('connect error (' + conn.host + '): ' + (err.message || err));
   }
   updateStatusUI();
   renderTabs();
 }
 
+/// The session connected, but its collaboration channel refused it: say why,
+/// and offer the fix when there is one.
+function collabProblem(connId, conn, res) {
+  const name = conn.label || conn.host;
+  log('collab hub (' + conn.host + '): ' + res.collab_error);
+  if (res.collab_error_kind === 'identity') {
+    toastAction(name + ': the server\'s identity changed since last time. If it was reinstalled, trust it; ' +
+      'otherwise someone may be intercepting the connection.', 'Trust the new identity', async () => {
+      await invoke('forget_server_identity', { host: conn.host, port: res.hub_port }).catch(() => {});
+      await disconnectConn(connId, true);
+      connectConn(connId);
+    }, 'error');
+  } else if (res.collab_error_kind === 'password' || res.collab_error_kind === 'login') {
+    toastAction(name + ': chat, notes and files need the server\'s password (' + res.collab_error + ').',
+      'Enter it', () => openConnModal(connId), 'error');
+  } else {
+    toast(name + ': no collaboration (' + res.collab_error + ')', 'error');
+  }
+}
+
 async function disconnectConn(connId, silent) {
   const s = live.get(connId);
   if (!s) return;
+  termDispose(connId);
   // Close the expanded view BEFORE dropping the session: closeExpand releases
   // any modifier the on-screen keyboard is holding down, and that needs a
   // session it can still send to.
@@ -1626,6 +1682,7 @@ function openExpand(connId) {
   const s = live.get(connId);
   if (!conn || !s || s.status !== 'connected') return;
 
+  releaseHostInput(); // nothing held carries over from another session
   expandedConn = connId;
   $('expandTitle').textContent = (conn.label || conn.host) + '  ·  ' + conn.host + ':' + conn.port;
   $('expandDot').className = 'status-dot connected';
@@ -1651,6 +1708,10 @@ function openExpand(connId) {
   // A plain VNC server has no collab hub: show none of the collab UI, from the
   // first frame (connect found out whether there is one).
   setCollabAvailable(!!s.collab);
+  // The Terminal tab, for servers that allow commands.
+  $('termTab').hidden = !s.commands;
+  const activeTab = document.querySelector('.sidebar-tabs .tab.active');
+  if (activeTab && activeTab.dataset.tab === 'term') activateSidebarTab(s.commands ? 'term' : 'chat');
   annoStrokes = [];
   curStroke = null;
   setDrawMode(false);
@@ -1698,6 +1759,7 @@ function closeExpand() {
   // Release held modifiers while the session is still addressable — clearing
   // expandedConn first would leave a locked Ctrl stuck down on the host.
   oskReleaseMods();
+  releaseHostInput();
   expandedConn = null;
   if (isFullscreen()) { setOsFullscreen(false).catch(() => {}); applyFullscreenUI(false); }
   stopVideo();
@@ -1749,6 +1811,8 @@ function startVideo(conn, s) {
     return;
   }
   ws.binaryType = 'arraybuffer';
+  // A server with a password wants the ticket the login gave us, first.
+  ws.onopen = () => { if (s.ticket) ws.send(JSON.stringify({ type: 'auth', ticket: s.ticket })); };
   videoWS = ws;
   videoStarted = false;
   videoTs = 0;
@@ -1839,6 +1903,10 @@ function stopVideo() {
 
 let mouseButtons = 0;
 let lastMoveSent = 0;
+// The session the held buttons went down on, and the last place sent, so a
+// release that can't come from a mouseup still reaches the host.
+let mouseSid = null;
+let lastPtr = { x: 0, y: 0 };
 
 function fbCoords(e) {
   const rect = bigCanvas.getBoundingClientRect();
@@ -1851,7 +1919,20 @@ function fbCoords(e) {
 function sendPointer(buttons, x, y) {
   const s = expandedSession();
   if (!s) return;
+  lastPtr = { x, y };
+  if (buttons) mouseSid = s.sid;
   invoke('send_input', { sid: s.sid, buttonMask: buttons, x, y }).catch(() => {});
+}
+
+// Let go of any button still held on the host, for when its mouseup can't
+// arrive (the window lost focus mid-drag, the session closed).
+function releaseMouseButtons() {
+  if (!mouseButtons) return;
+  mouseButtons = 0;
+  if (mouseSid !== null) {
+    invoke('send_input', { sid: mouseSid, buttonMask: 0, x: lastPtr.x, y: lastPtr.y }).catch(() => {});
+  }
+  mouseSid = null;
 }
 
 const KEYSYMS = {
@@ -2131,23 +2212,40 @@ function setOsk(on) {
   else { oskReleaseMods(); oskLayer = 'abc'; }
 }
 
-function sendHostKey(down, keysym) {
-  const s = expandedSession();
-  if (s) invoke('send_key', { sid: s.sid, down, keysym }).catch(() => {});
-}
-
-// Every key the host has been told is down and not yet released.
-const hostDown = new Set();
+// Every key the host has been told is down and not yet released, by physical
+// key (e.code): the keysym sent and the session it went to. A key-up sends the
+// same keysym to the same session. Deciding afresh at key-up went wrong: Shift+A
+// goes down as "A" but, with Shift let go first, comes up as "a", and the host
+// kept "A" held.
+const hostDown = new Map();
 // macOS: keys pressed while ⌘ is held. WebKit never delivers the keyup of a key
 // released under ⌘, so without this ⌘C leaves "c" down on the host — repeating
 // until something else happens to release it.
 const underCmd = new Set();
 
-function releaseHostKeys(keys) {
-  for (const k of keys) { sendHostKey(false, k); hostDown.delete(k); }
+function keyId(e, sym) { return e.code || 'sym:' + sym; }
+
+function releaseHostKeys(ids) {
+  for (const id of ids) {
+    const k = hostDown.get(id);
+    if (!k) continue;
+    hostDown.delete(id);
+    invoke('send_key', { sid: k.sid, down: false, keysym: k.sym }).catch(() => {});
+  }
 }
 
-function handleKey(e, down) {
+// Let go of every key and button held on the host, newest first. For whenever
+// their releases can't reach the canvas: the window or the canvas losing focus
+// mid-chord (⌘Tab, Alt+Tab, a click on the toolbar), the session closing, the
+// tour starting. A Ctrl left held on the host turns every click and keystroke
+// after it into a shortcut, so input there seems to stop working.
+function releaseHostInput() {
+  releaseHostKeys([...hostDown.keys()].reverse());
+  underCmd.clear();
+  releaseMouseButtons();
+}
+
+function handleKey(e) {
   if (!expandedConn || noteMode || drawMode || panMode) return;
   const t = e.target;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
@@ -2155,30 +2253,44 @@ function handleKey(e, down) {
   const sym = keysymFor(e);
   if (sym === null) return;
   e.preventDefault();
-  // Releasing a modifier on the physical keyboard releases it on the host too,
-  // even if the on-screen keyboard was the one holding it down.
-  if (!down) oskForgetMod(sym);
-  if (IS_MAC) {
-    if (e.key === 'Meta') {
-      // Release what WebKit will never send a keyup for BEFORE ⌘ (→ Ctrl) comes
-      // up, so the host sees c-up then Ctrl-up: a clean chord.
-      if (!down) { releaseHostKeys([...underCmd].reverse()); underCmd.clear(); }
-    } else if (e.metaKey) {
-      if (down) underCmd.add(sym); else underCmd.delete(sym);
-    }
-  }
-  if (down) hostDown.add(sym); else hostDown.delete(sym);
-  sendHostKey(down, sym);
+  const s = expandedSession();
+  if (!s) return;
+  const id = keyId(e, sym);
+  // An auto-repeat after a modifier changed (Shift let go while A repeats)
+  // sends a different keysym; let go of the old one first.
+  const was = hostDown.get(id);
+  if (was && (was.sym !== sym || was.sid !== s.sid)) releaseHostKeys([id]);
+  if (IS_MAC && e.key !== 'Meta' && e.metaKey) underCmd.add(id);
+  hostDown.set(id, { sym, sid: s.sid });
+  invoke('send_key', { sid: s.sid, down: true, keysym: sym }).catch(() => {});
 }
 
-// Leaving the window mid-chord — ⌘Tab on a Mac, Alt+Tab on Windows — sends the
-// keyups to whatever app took focus, never to us. Release everything we still
-// hold on the host, newest first, or it stays held there.
-window.addEventListener('blur', () => {
-  if (!hostDown.size) return;
-  releaseHostKeys([...hostDown].reverse());
-  underCmd.clear();
-});
+// Key-ups are taken on the window, before anything else: a key pressed on the
+// canvas must come up on the host wherever focus went in between, and whatever
+// mode the view is in by then.
+function handleKeyUp(e) {
+  const sym = keysymFor(e);
+  const id = sym === null ? e.code : keyId(e, sym);
+  if (!id || !hostDown.has(id)) return;
+  e.preventDefault();
+  // Releasing a modifier on the physical keyboard releases it on the host too,
+  // even if the on-screen keyboard was the one holding it down.
+  oskForgetMod(hostDown.get(id).sym);
+  if (IS_MAC && e.key === 'Meta') {
+    // Release what WebKit will never send a keyup for BEFORE ⌘ (→ Ctrl) comes
+    // up, so the host sees c-up then Ctrl-up: a clean chord.
+    releaseHostKeys([...underCmd].reverse());
+    underCmd.clear();
+  } else {
+    underCmd.delete(id);
+  }
+  releaseHostKeys([id]);
+}
+window.addEventListener('keyup', handleKeyUp, true);
+
+// Leaving the window mid-chord sends the key-ups to whatever app took focus,
+// never to us.
+window.addEventListener('blur', releaseHostInput);
 
 // ---------- Wheel & trackpad ----------
 
@@ -2459,8 +2571,8 @@ function wireZoomControls() {
 // floating; drop it on the band along an edge (which lights up) to dock it
 // there, or anywhere else to leave it floating. A click on the grip steps to
 // the next place (top, right, bottom, left, floating), and the arrow keys dock
-// it straight to that side. The bar starts at the bottom; a place the user
-// picks is remembered. (The old 'collabvnc.toolbarEdge' key was saved on every
+// it straight to that side. The bar starts down the left side, where it costs
+// the screen the least height; a place the user picks is remembered. (The old 'collabvnc.toolbarEdge' key was saved on every
 // start, chosen or not, so it is not read.)
 const TOOLBAR_PLACES = ['top', 'right', 'bottom', 'left', 'float'];
 const EDGE_KEYS = { ArrowUp: 'top', ArrowRight: 'right', ArrowDown: 'bottom', ArrowLeft: 'left' };
@@ -2469,7 +2581,7 @@ const TOOLBAR_SNAP = 34;
 const ZC_ICON_COLLAPSE = '<svg viewBox="0 0 24 24"><path d="M13 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>';
 const ZC_ICON_EXPAND = '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
 let toolbarEdge = localStorage.getItem('collabvnc.toolbarDock');
-if (!TOOLBAR_PLACES.includes(toolbarEdge)) toolbarEdge = 'bottom';
+if (!TOOLBAR_PLACES.includes(toolbarEdge)) toolbarEdge = 'left';
 // Floating: where its top-left corner was put, in the session view (null =
 // top centre); and whether it's collapsed to a bubble.
 let floatPos = null;
@@ -2514,16 +2626,17 @@ function saveFloatPos() {
   localStorage.setItem('collabvnc.toolbarFloat', JSON.stringify(floatPos));
 }
 
-function setZcCollapsed(c) {
+// `save` false (the tour's demonstration) leaves the stored state alone.
+function setZcCollapsed(c, save = true) {
   const bar = sessionBar(), btn = $('zoomCollapse');
   // Still at the default (centred) spot: pin it, so the bubble appears where
   // the bar started rather than re-centring on its own, smaller width.
   if (c !== zcCollapsed && toolbarEdge === 'float' && !floatPos && bar.offsetWidth) {
     floatPos = { x: bar.offsetLeft, y: bar.offsetTop };
-    saveFloatPos();
+    if (save) saveFloatPos();
   }
   zcCollapsed = c;
-  localStorage.setItem('collabvnc.zcCollapsed', c ? '1' : '0');
+  if (save) localStorage.setItem('collabvnc.zcCollapsed', c ? '1' : '0');
   bar.classList.toggle('collapsed', c && toolbarEdge === 'float');
   btn.innerHTML = c ? ZC_ICON_EXPAND : ZC_ICON_COLLAPSE;
   btn.title = c ? 'Show the toolbar' : 'Collapse the toolbar';
@@ -2959,6 +3072,9 @@ function wireExpandedInput() {
       return;
     }
     if (noteMode) { placeNoteAt(e); return; }
+    // Left, middle and right only: RFB's next bits are the wheel, so the back
+    // and forward buttons would otherwise read as a held scroll.
+    if (e.button > 2) return;
     mouseButtons |= (1 << e.button);
     const p = fbCoords(e);
     sendPointer(mouseButtons, p.x, p.y);
@@ -2969,7 +3085,7 @@ function wireExpandedInput() {
   // reach the host, or it stays held down there and the next click is lost.
   window.addEventListener('mouseup', (e) => {
     if (panning) { panning = null; return; }
-    if (noteMode || !(mouseButtons & (1 << e.button))) return;
+    if (e.button > 2 || !(mouseButtons & (1 << e.button))) return;
     mouseButtons &= ~(1 << e.button);
     const p = fbCoords(e);
     sendPointer(mouseButtons, p.x, p.y);
@@ -3031,8 +3147,10 @@ function wireExpandedInput() {
 
   bigCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-  wrap.addEventListener('keydown', (e) => handleKey(e, true));
-  wrap.addEventListener('keyup', (e) => handleKey(e, false));
+  wrap.addEventListener('keydown', handleKey);
+  // Focus leaving the view (a click on the toolbar or chat mid-chord) takes
+  // the key-ups with it.
+  wrap.addEventListener('focusout', (e) => { if (!wrap.contains(e.relatedTarget)) releaseHostInput(); });
 }
 
 // ============================================================
@@ -3131,8 +3249,10 @@ async function refreshPresence() {
     setCollabAvailable(!!st.remote);
     const bar = $('presenceBar');
     if (st.remote) {
+      const inUse = s.inUse || [];
       bar.textContent = '● shared session · ' +
-        (st.users.length ? st.users.length + ' online: ' + st.users.join(', ') : 'online');
+        (st.users.length ? st.users.length + ' online: ' + st.users.join(', ') : 'online') +
+        (inUse.length ? ' · in use by ' + inUse.map(inUseWho).join(', ') : '');
       bar.classList.add('live');
     }
   } catch (_) {}
@@ -3523,7 +3643,171 @@ function activateSidebarTab(name) {
   $('panelChat').hidden = name !== 'chat';
   $('panelNotes').hidden = name !== 'notes';
   $('panelFiles').hidden = name !== 'files';
+  $('panelTerm').hidden = name !== 'term';
+  $('sidebar').classList.toggle('wide', name === 'term');
+  document.body.classList.toggle('sidebar-wide', name === 'term');
   if (name === 'files') ftOpenPanel();
+  if (name === 'term') termOpenPanel();
+}
+
+// ============================================================
+// Terminal on the host (servers that allow commands)
+// ============================================================
+// One terminal per session, kept while the session lasts; the Terminal tab
+// shows the expanded session's. Its output arrives as Tauri events.
+
+const terms = new Map(); // connId -> { term, fit, el, sid, id, alive }
+let termEventsOn = false;
+
+function b64Bytes(b64) {
+  const s = atob(b64);
+  const u = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  return u;
+}
+
+function connIdForSid(sid) {
+  for (const [cid, s] of live) if (s.sid === sid) return cid;
+  return null;
+}
+
+function termListen() {
+  if (termEventsOn) return;
+  const ev = window.__TAURI__ && window.__TAURI__.event;
+  if (!ev) return;
+  termEventsOn = true;
+  ev.listen('term-output', (e) => {
+    const p = e.payload;
+    const t = terms.get(connIdForSid(p.sid));
+    if (t && t.id === p.term_id) t.term.write(b64Bytes(p.data));
+  });
+  ev.listen('term-exit', (e) => {
+    const p = e.payload;
+    const t = terms.get(connIdForSid(p.sid));
+    if (!t || t.id !== p.term_id) return;
+    t.alive = false;
+    invoke('term_close', { sid: t.sid, termId: t.id }).catch(() => {});
+    t.term.write('\r\n\x1b[2m[' + (p.error ? 'the terminal closed: ' + p.error : 'the shell ended') +
+      '. Press Enter for a new one.]\x1b[0m\r\n');
+  });
+  // Someone ran a command or opened a terminal on a host: everyone hears.
+  ev.listen('command-notice', (e) => {
+    const p = e.payload;
+    const conn = findConn(connIdForSid(p.sid));
+    toast((conn ? (conn.label || conn.host) + ': ' : '') + p.user + ' ' + p.what);
+  });
+  // Who's using a host changed (or the server told us as we joined).
+  ev.listen('in-use', (e) => {
+    const connId = connIdForSid(e.payload.sid);
+    if (connId != null) inUseUpdate(connId, e.payload);
+  });
+}
+
+// ---- Who's using a host ----
+// The server says who has used the host's mouse or keyboard in the last few
+// minutes (this app left out). Joining a host in use, or someone else starting
+// to use it, shows who.
+
+function inUseWho(u) {
+  if (u.kind === 'local') return u.name + ' (at the computer)';
+  if (u.kind === 'vnc') return 'someone in a VNC viewer';
+  return u.name; // agents' names already end in "(AI)"
+}
+
+function inUseAgo(secs) {
+  if (secs < 5) return 'just now';
+  if (secs < 60) return secs + ' s ago';
+  return Math.round(secs / 60) + ' min ago';
+}
+
+function inUseKey(u) { return u.kind + '|' + u.name + '|' + (u.client_id == null ? '' : u.client_id); }
+
+function isLoopback(host) {
+  return /^(localhost|127\.|::1$|\[::1\])/i.test(String(host || ''));
+}
+
+function inUseUpdate(connId, info) {
+  const s = live.get(connId);
+  if (!s || !info) return;
+  const conn = findConn(connId);
+  // Viewing this computer itself: whoever is at it is you.
+  const users = (info.users || []).filter((u) => !(u.kind === 'local' && conn && isLoopback(conn.host)));
+  const before = s.inUse; // undefined: first word since connecting
+  s.inUse = users;
+  if (expandedConn === connId) refreshPresence();
+  const fresh = before === undefined
+    ? users
+    : users.filter((u) => !before.some((b) => inUseKey(b) === inUseKey(u)));
+  if (!fresh.length) return;
+  const where = conn ? (conn.label || conn.host) : 'The host';
+  if (before === undefined) {
+    toast(where + ' is in use: ' + fresh.map((u) => inUseWho(u) + ', ' + inUseAgo(u.idle_secs)).join('; '), 'in-use', 9000);
+  } else {
+    toast(where + ': ' + fresh.map(inUseWho).join(', ') + ' started using it', 'in-use', 7000);
+  }
+}
+
+function termOpenPanel() {
+  const s = expandedSession();
+  if (!s || !s.commands) return;
+  termListen();
+  let t = terms.get(expandedConn);
+  if (t && t.sid !== s.sid) { termDispose(expandedConn); t = null; }
+  if (!t) t = termCreate(expandedConn, s);
+  for (const [cid, x] of terms) x.el.hidden = cid !== expandedConn;
+  if (!t) return;
+  requestAnimationFrame(() => { try { t.fit.fit(); } catch (_) {} t.term.focus(); });
+}
+
+function termCreate(connId, s) {
+  if (typeof Terminal === 'undefined' || typeof FitAddon === 'undefined') {
+    toast('The terminal could not load', 'error');
+    return null;
+  }
+  const el = document.createElement('div');
+  el.className = 'term-host';
+  $('termBox').appendChild(el);
+  const term = new Terminal({
+    fontFamily: '"Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace',
+    fontSize: 13,
+    cursorBlink: true,
+    scrollback: 5000,
+    theme: { background: '#0b0d10', foreground: '#e6e6e6', cursor: '#e6e6e6' },
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(el);
+  try { fit.fit(); } catch (_) {}
+  const t = { term, fit, el, sid: s.sid, id: '', alive: false };
+  term.onData((d) => {
+    if (!t.alive) { if (d === '\r') termStart(t); return; }
+    invoke('term_input', { sid: t.sid, termId: t.id, data: d }).catch(() => {});
+  });
+  term.onResize(({ cols, rows }) => {
+    if (t.alive) invoke('term_resize', { sid: t.sid, termId: t.id, cols, rows }).catch(() => {});
+  });
+  terms.set(connId, t);
+  termStart(t);
+  return t;
+}
+
+function termStart(t) {
+  t.id = 'term-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  t.alive = true;
+  t.term.reset();
+  invoke('term_open', { sid: t.sid, termId: t.id, cols: t.term.cols, rows: t.term.rows }).catch((err) => {
+    t.alive = false;
+    t.term.write('\x1b[31m' + (err.message || err) + '\x1b[0m\r\n');
+  });
+}
+
+function termDispose(connId) {
+  const t = terms.get(connId);
+  if (!t) return;
+  if (t.alive) invoke('term_close', { sid: t.sid, termId: t.id }).catch(() => {});
+  try { t.term.dispose(); } catch (_) {}
+  t.el.remove();
+  terms.delete(connId);
 }
 
 function wireNoteResize(el, grip, note) {
@@ -4158,8 +4442,8 @@ function appTourSteps() {
 // `collab` steps are about a CollabVNC server's tools.
 function sessionTourSteps() {
   return [
-    { target: '#edgeGripBtn', title: 'Move the toolbar',
-      body: 'Drag it to an edge of the window to dock it there, or drop it anywhere else to float it over the screen; a floating toolbar collapses to a small bubble. A click moves it to the next place.' },
+    { target: '#sessionBar', title: 'Move the toolbar', demo: toolbarTourDemo,
+      body: 'The toolbar docks to any edge of the window, or floats over the screen and collapses to a small bubble. To move it, drag the grip at its start (⠿) to an edge, or drop it anywhere else to float it. A click on the grip steps to the next place.' },
     { target: '#zoomOutBtn, #oskBtn', title: 'View controls',
       body: 'Zoom, 1:1 pixels, pan, fit to window, collaboration view, fullscreen (F), a map of the host’s displays and the on-screen keyboard.' },
     { collab: true, target: '#collabBtn, #drawModeBtn', title: 'Work together',
@@ -4171,7 +4455,42 @@ function sessionTourSteps() {
   ];
 }
 
-let tour = null; // { steps, i, keys, el, hole, card }
+let tour = null; // { steps, i, keys, el, hole, card, stopDemo }
+
+// The toolbar step shows rather than tells: the bar steps through every place
+// it can go, docked to each edge, floating, then collapsed to a bubble, while
+// the step is up. Nothing is saved; leaving the step puts it back as it was.
+const TOOLBAR_DEMO = [
+  ['left', false, 'Docked on the left'],
+  ['top', false, 'Docked along the top'],
+  ['right', false, 'Docked on the right'],
+  ['bottom', false, 'Docked along the bottom'],
+  ['float', false, 'Floating over the screen'],
+  ['float', true, 'Floating, collapsed to a bubble'],
+];
+function toolbarTourDemo(setCaption) {
+  const was = { edge: toolbarEdge, collapsed: zcCollapsed, floatPos };
+  let k = Math.max(0, TOOLBAR_DEMO.findIndex(([e, c]) => e === toolbarEdge && c === (e === 'float' && zcCollapsed)));
+  const show = () => {
+    const [edge, collapsed, caption] = TOOLBAR_DEMO[k];
+    if (collapsed !== zcCollapsed) setZcCollapsed(collapsed, false);
+    setToolbarEdge(edge, false);
+    setCaption(caption);
+    placeTour();
+    requestAnimationFrame(placeTour); // once the stage has re-laid out
+  };
+  show();
+  const timer = setInterval(() => { k = (k + 1) % TOOLBAR_DEMO.length; show(); }, 1800);
+  return () => {
+    clearInterval(timer);
+    // The place first, then the collapse (which pins a floating bar's spot),
+    // then the spot itself, so nothing the demo pinned is left behind.
+    setToolbarEdge(was.edge, false);
+    if (was.collapsed !== zcCollapsed) setZcCollapsed(was.collapsed, false);
+    floatPos = was.floatPos;
+    placeFloatingBar();
+  };
+}
 
 function tourSeen(key) { try { return localStorage.getItem(key) === '1'; } catch (_) { return true; } }
 
@@ -4197,6 +4516,7 @@ function tourStepShown(step) { return !step.target || !!tourRect(step); }
 function runTour(steps, keys = []) {
   if (tour) endTour();
   if (!steps.some(tourStepShown)) return;
+  releaseHostInput(); // the tour swallows keys, and its card takes the clicks
   closeTileMenu();
 
   const el = document.createElement('div');
@@ -4207,6 +4527,7 @@ function runTour(steps, keys = []) {
     '<div class="tour-hole"></div>' +
     '<div class="tour-card glass-strong" aria-live="polite">' +
       '<div class="tour-count"></div><h3 class="tour-title"></h3><p class="tour-body"></p>' +
+      '<div class="tour-demo" hidden></div>' +
       '<input type="text" class="tour-field" maxlength="24" spellcheck="false" hidden>' +
       '<div class="tour-actions">' +
         '<button class="btn tour-skip"></button><div class="toolbar-spacer"></div>' +
@@ -4235,6 +4556,7 @@ function tourGo(dir, animate = true) {
 }
 
 function showTourStep(i, animate = true) {
+  stopTourDemo();
   tour.i = i;
   const shown = tour.steps.filter(tourStepShown);
   const step = tour.steps[i], k = shown.indexOf(step), n = shown.length;
@@ -4254,11 +4576,18 @@ function showTourStep(i, animate = true) {
     field.placeholder = step.field.placeholder || '';
     field.setAttribute('aria-label', step.title);
   }
+  const demo = q('.tour-demo');
+  demo.hidden = !step.demo;
   tour.el.classList.toggle('no-anim', !animate);
   placeTour();
+  if (step.demo) tour.stopDemo = step.demo((text) => { demo.textContent = text; });
   if (!animate) requestAnimationFrame(() => tour && tour.el.classList.remove('no-anim'));
   if (step.field) { field.focus({ preventScroll: true }); field.select(); }
   else q('.tour-next').focus({ preventScroll: true });
+}
+
+function stopTourDemo() {
+  if (tour && tour.stopDemo) { tour.stopDemo(); tour.stopDemo = null; }
 }
 
 // Keeps what was typed in the current step's field, whichever way the tour
@@ -4278,6 +4607,12 @@ function placeTour() {
   const hole = tour.hole.style, card = tour.card;
   tour.el.classList.toggle('centred', !r);
   const cw = card.offsetWidth, ch = card.offsetHeight;
+  // A demonstration moves its target around: the card stays put in the middle
+  // of the window instead of chasing it.
+  if (r && step.demo) {
+    card.style.left = Math.round((W - cw) / 2) + 'px';
+    card.style.top = Math.round((H - ch) / 2) + 'px';
+  }
   if (!r) {
     // Nothing lit: a hole of no size dims the whole window.
     Object.assign(hole, { left: W / 2 + 'px', top: H / 2 + 'px', width: '0px', height: '0px' });
@@ -4289,6 +4624,7 @@ function placeTour() {
               right: Math.min(W - 2, r.right + PAD), bottom: Math.min(H - 2, r.bottom + PAD) };
   Object.assign(hole, { left: h.left + 'px', top: h.top + 'px',
                         width: (h.right - h.left) + 'px', height: (h.bottom - h.top) + 'px' });
+  if (step.demo) return;
   const clampX = (x) => Math.round(Math.min(Math.max(M, x), W - cw - M));
   const clampY = (y) => Math.round(Math.min(Math.max(M, y), H - ch - M));
   const midX = (h.left + h.right) / 2 - cw / 2, midY = (h.top + h.bottom) / 2 - ch / 2;
@@ -4304,6 +4640,7 @@ function placeTour() {
 
 function endTour() {
   if (!tour) return;
+  stopTourDemo();
   saveTourField();
   for (const k of tour.keys) { try { localStorage.setItem(k, '1'); } catch (_) {} }
   tour.el.remove();
@@ -4434,6 +4771,20 @@ document.addEventListener('DOMContentLoaded', () => {
   $('drawWidth').addEventListener('input', (e) => { drawWidthPx = parseInt(e.target.value, 10) || 4; });
   $('drawClearBtn').addEventListener('click', clearStrokes);
 
+  $('termRestartBtn').addEventListener('click', () => {
+    const t = terms.get(expandedConn);
+    if (!t) { termOpenPanel(); return; }
+    if (t.alive) invoke('term_close', { sid: t.sid, termId: t.id }).catch(() => {});
+    termStart(t);
+    t.term.focus();
+  });
+  // Keep the terminal sized to its box as the window or panel changes.
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => {
+      const t = terms.get(expandedConn);
+      if (t && !$('panelTerm').hidden) { try { t.fit.fit(); } catch (_) {} }
+    }).observe($('termBox'));
+  }
   for (const tab of document.querySelectorAll('.sidebar-tabs .tab')) {
     tab.addEventListener('click', () => activateSidebarTab(tab.dataset.tab));
   }
@@ -4458,6 +4809,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Global shortcuts
   document.addEventListener('keydown', (e) => {
+    // Every key typed in the terminal is the host shell's, Escape included.
+    if (e.target && e.target.closest && e.target.closest('#panelTerm')) return;
     const inField = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
     if (e.key === 'Escape') {
       if (dmOpen) { hideDeskmap(); return; }

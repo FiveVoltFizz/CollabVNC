@@ -19,7 +19,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 
 use crate::clipboard::ClipboardBridge;
+use crate::security::Security;
 use crate::MonitorPos;
+use collabvnc_core::auth;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -34,6 +36,10 @@ const WEB_JS: &str = include_str!("../web/web.js");
 const FAVICON_ICO: &[u8] = include_bytes!("../web/favicon.ico");
 const ICON_PNG: &[u8] = include_bytes!("../web/icon.png");
 const LOGO_PNG: &[u8] = include_bytes!("../web/logo.png");
+// The terminal panel: xterm.js (MIT, see web/vendor/LICENSE-xterm.txt).
+const XTERM_JS: &str = include_str!("../web/vendor/xterm.js");
+const XTERM_CSS: &str = include_str!("../web/vendor/xterm.css");
+const XTERM_FIT_JS: &str = include_str!("../web/vendor/addon-fit.js");
 
 /// The themes the page offers: the built-in ones plus `<data-dir>/themes`,
 /// loaded once at startup.
@@ -88,6 +94,10 @@ pub async fn start_web(
     // Where the framebuffer sits on the virtual desktop (for the desktop map).
     mon_pos: Arc<MonitorPos>,
     themes: Arc<WebThemes>,
+    // The login: asked once, when the browser connects.
+    security: Arc<Security>,
+    // The MCP endpoint for AI agents at /mcp, when it's on.
+    mcp: Option<Arc<crate::mcp::Mcp>>,
 ) -> Result<()> {
     let http = TcpListener::bind(http_addr)
         .await
@@ -96,7 +106,7 @@ pub async fn start_web(
         loop {
             match http.accept().await {
                 Ok((stream, _)) => {
-                    tokio::spawn(serve_http(stream, ws_port, themes.clone()));
+                    tokio::spawn(serve_http(stream, ws_port, themes.clone(), mcp.clone()));
                 }
                 Err(e) => {
                     warn!("web http accept error: {}", e);
@@ -121,11 +131,12 @@ pub async fn start_web(
                     let collab_connect = collab_connect.clone();
                     let monitor = monitor.clone();
                     let mon_pos = mon_pos.clone();
+                    let security = security.clone();
                     tokio::spawn(async move {
                         info!("web viewer connected: {}", peer);
                         if let Err(e) = handle_ws(
                             stream, surface, frame_rx, input, clip, clip_rx, opts, collab_connect,
-                            monitor, monitor_count, mon_pos,
+                            monitor, monitor_count, mon_pos, security,
                         )
                         .await
                         {
@@ -144,7 +155,7 @@ pub async fn start_web(
     Ok(())
 }
 
-async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>) {
+async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>, mcp: Option<Arc<crate::mcp::Mcp>>) {
     let mut buf = [0u8; 2048];
     let n = match stream.read(&mut buf).await {
         Ok(n) if n > 0 => n,
@@ -156,6 +167,27 @@ async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>)
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/");
+
+    // AI agents: the MCP endpoint reads whole requests itself.
+    if path == "/mcp" || path.starts_with("/mcp?") {
+        match mcp {
+            Some(m) => m.serve(stream, buf[..n].to_vec()).await,
+            None => {
+                let body = "MCP is off on this server (start it with --mcp)";
+                let _ = stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        }
+        return;
+    }
 
     let (content_type, body): (&str, Vec<u8>) = match path {
         "/" | "/index.html" => (
@@ -170,6 +202,9 @@ async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>)
         "/favicon.ico" => ("image/x-icon", FAVICON_ICO.to_vec()),
         "/icon.png" => ("image/png", ICON_PNG.to_vec()),
         "/logo.png" => ("image/png", LOGO_PNG.to_vec()),
+        "/vendor/xterm.js" => ("application/javascript", XTERM_JS.as_bytes().to_vec()),
+        "/vendor/xterm.css" => ("text/css", XTERM_CSS.as_bytes().to_vec()),
+        "/vendor/addon-fit.js" => ("application/javascript", XTERM_FIT_JS.as_bytes().to_vec()),
         _ => {
             let _ = stream
                 .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -249,8 +284,11 @@ async fn handle_ws(
     monitor: Arc<AtomicUsize>,
     monitor_count: usize,
     mon_pos: Arc<MonitorPos>,
+    security: Arc<Security>,
 ) -> Result<()> {
     stream.set_nodelay(true).ok();
+    collabvnc_vnc::keep_alive(&stream);
+    let peer = stream.peer_addr()?;
 
     // Capture the requested path during the handshake so we can route the
     // pixel/input socket ("/") apart from the collaboration socket ("/collab").
@@ -264,11 +302,15 @@ async fn handle_ws(
     let path = path.lock().unwrap().clone();
 
     if path.starts_with("/collab") {
-        return collab_bridge(ws, &collab_connect).await;
+        return collab_bridge(ws, &collab_connect, peer).await;
     }
 
-    let _viewer = collabvnc_vnc::SurfaceViewer::new(&surface);
     let (mut tx, mut rx) = ws.split();
+    if !web_login(&mut tx, &mut rx, &security, peer).await? {
+        return Ok(());
+    }
+    // Counted as watching only once in: a refused login never starts capture.
+    let _viewer = collabvnc_vnc::SurfaceViewer::new(&surface);
 
     // Hello: the server's version, dimensions so the client can size its
     // canvas, and the host's desktop geometry so it can draw the desktop map.
@@ -379,6 +421,51 @@ async fn handle_ws(
     Ok(())
 }
 
+/// The browser's login, when the server has a password: a challenge, which
+/// the page answers with a proof made from the password the person types
+/// (see `collabvnc_core::auth`). Then a ticket for the video stream. Once per
+/// connection; the frames after it aren't touched. Ok(true): let in.
+async fn web_login<S, R>(tx: &mut S, rx: &mut R, security: &Security, peer: std::net::SocketAddr) -> Result<bool>
+where
+    S: futures_util::Sink<Message> + Unpin,
+    R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    let gate = &security.gate;
+    let Some(login) = &gate.login else { return Ok(true) };
+    let fail = |reason: &str| Message::Text(serde_json::json!({ "t": "auth_fail", "reason": reason }).to_string());
+    if gate.locked_out(peer.ip()) {
+        let _ = tx.send(fail("too many wrong passwords; try again in a minute")).await;
+        return Ok(false);
+    }
+    let challenge = auth::random_bytes(16);
+    let ask = serde_json::json!({
+        "t": "auth",
+        "salt": login.salt,
+        "iter": login.iterations,
+        "challenge": auth::hex(&challenge),
+    });
+    if tx.send(Message::Text(ask.to_string())).await.is_err() {
+        return Ok(false);
+    }
+    // Two minutes: the page asks its person for the password first.
+    let answer = match tokio::time::timeout(std::time::Duration::from_secs(120), rx.next()).await {
+        Ok(Some(Ok(Message::Text(t)))) => serde_json::from_str::<serde_json::Value>(&t)
+            .ok()
+            .and_then(|v| v.get("proof").and_then(|p| p.as_str()).and_then(auth::unhex)),
+        _ => None,
+    };
+    let Some(answer) = answer else { return Ok(false) };
+    if !gate.check(&challenge, &answer) {
+        gate.record_failure(peer.ip());
+        warn!("web login from {} failed: wrong password", peer);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let _ = tx.send(fail("wrong password")).await;
+        return Ok(false);
+    }
+    let ok = serde_json::json!({ "t": "auth_ok", "ticket": security.ticket });
+    Ok(tx.send(Message::Text(ok.to_string())).await.is_ok())
+}
+
 /// Cheap change detector for the desktop map: the capture target plus the
 /// rectangle it covers, all from atomics. Enumerating displays is the expensive
 /// part, so it only happens once this changes.
@@ -422,12 +509,16 @@ fn monitors_fields(
 async fn collab_bridge(
     ws: tokio_tungstenite::WebSocketStream<TcpStream>,
     collab_connect: &str,
+    peer: std::net::SocketAddr,
 ) -> Result<()> {
     let tcp = TcpStream::connect(collab_connect)
         .await
         .with_context(|| format!("collab bridge: cannot reach hub at {}", collab_connect))?;
     tcp.set_nodelay(true).ok();
     let (tcp_read, mut tcp_write) = tcp.into_split();
+    // Which browser this is, so the hub counts its wrong passwords against it.
+    let via = format!("{}\n", serde_json::json!({ "type": "via", "peer": peer.to_string() }));
+    tcp_write.write_all(via.as_bytes()).await?;
     let mut hub_lines = BufReader::new(tcp_read).lines();
     let (mut ws_tx, mut ws_rx) = ws.split();
 

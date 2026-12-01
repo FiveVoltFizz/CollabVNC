@@ -466,18 +466,48 @@ impl VncProtocol {
         let mut sec_types = vec![0u8; sec_count[0] as usize];
         reader.read_exact(&mut sec_types).await?;
 
-        let chosen_type = if sec_types.contains(&1) {
+        let password = self.config.password.clone().filter(|p| !p.is_empty());
+        let ours = collabvnc_core::auth::RFB_SECURITY_TYPE;
+        let chosen_type = if password.is_some() && sec_types.contains(&ours) {
+            ours
+        } else if sec_types.contains(&1) {
             1u8
-        } else if sec_types.contains(&2) {
-            2u8
-        } else {
+        } else if !sec_types.contains(&ours) && !sec_types.contains(&2) {
             bail!("No supported security type (types available: {:?})", sec_types);
+        } else if password.is_none() {
+            bail!("this server needs a password");
+        } else {
+            2u8
         };
 
         writer.write_all(&[chosen_type]).await?;
         writer.flush().await?;
 
-        if chosen_type == 2 {
+        if chosen_type == ours {
+            // CollabVNC's login: [u8 salt length][salt][u32 rounds][16-byte
+            // challenge], answered with a 32-byte proof.
+            let mut n = [0u8; 1];
+            reader.read_exact(&mut n).await?;
+            let mut salt = vec![0u8; n[0] as usize];
+            reader.read_exact(&mut salt).await?;
+            let mut rounds = [0u8; 4];
+            reader.read_exact(&mut rounds).await?;
+            let rounds = u32::from_be_bytes(rounds);
+            if rounds == 0 || rounds > collabvnc_core::auth::MAX_ITERATIONS {
+                bail!("server asked for {} key rounds", rounds);
+            }
+            let mut challenge = [0u8; 16];
+            reader.read_exact(&mut challenge).await?;
+            let pw = password.clone().unwrap_or_default();
+            let key = tokio::task::spawn_blocking(move || {
+                collabvnc_core::auth::derive_key(&pw, &salt, rounds)
+            })
+            .await?;
+            writer
+                .write_all(&collabvnc_core::auth::proof(&key, &challenge))
+                .await?;
+            writer.flush().await?;
+        } else if chosen_type == 2 {
             // VNC authentication: DES challenge/response
             let mut challenge = [0u8; 16];
             reader.read_exact(&mut challenge).await?;
@@ -492,7 +522,21 @@ impl VncProtocol {
         reader.read_exact(&mut sec_result).await?;
         let result = u32::from_be_bytes(sec_result);
         if result != 0 {
-            bail!("VNC authentication failed");
+            // RFB 3.8 follows a failure with the reason.
+            let mut len_buf = [0u8; 4];
+            let reason = match reader.read_exact(&mut len_buf).await {
+                Ok(_) => {
+                    let len = u32::from_be_bytes(len_buf) as usize;
+                    let mut reason = vec![0u8; len.min(1024)];
+                    let _ = reader.read_exact(&mut reason).await;
+                    String::from_utf8_lossy(&reason).to_string()
+                }
+                Err(_) => String::new(),
+            };
+            if reason.is_empty() {
+                bail!("VNC authentication failed");
+            }
+            bail!("{}", reason);
         }
 
         // --- Client init (shared = 1) ---
@@ -1361,8 +1405,18 @@ async fn decode_tight(
 /// VNC DES challenge response (security type 2). VNC uses DES with the
 /// password as key, each key byte bit-reversed.
 fn vnc_des_response(password: &str, challenge: &[u8; 16]) -> [u8; 16] {
-    let mut key = [0u8; 8];
+    let mut pw = [0u8; 8];
     for (i, b) in password.bytes().take(8).enumerate() {
+        pw[i] = b;
+    }
+    vnc_des_with_key(&pw, challenge)
+}
+
+/// The same, from the password's first 8 bytes (zero-padded). The server side
+/// uses this to check a standard viewer's answer.
+pub(crate) fn vnc_des_with_key(pw: &[u8; 8], challenge: &[u8; 16]) -> [u8; 16] {
+    let mut key = [0u8; 8];
+    for (i, b) in pw.iter().enumerate() {
         key[i] = b.reverse_bits();
     }
     let mut response = [0u8; 16];

@@ -21,6 +21,7 @@
 //!   This is byte-for-byte what `vnc_protocol.rs` already decodes.
 
 use anyhow::{bail, Result};
+use collabvnc_core::auth::{self, Gate};
 use collabvnc_core::{CursorPosition, VncFrame};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -148,11 +149,14 @@ pub trait InputSink: Send + Sync + 'static {
     /// client's mask is its own: one viewer moving with no buttons down must
     /// not release a button another is holding.
     fn pointer(&self, client: u64, buttons: u8, x: u16, y: u16);
-    /// Key event. `keysym` is an X11 keysym.
-    fn key(&self, down: bool, keysym: u32);
+    /// Key event from one client. `keysym` is an X11 keysym. Like buttons,
+    /// held keys are per client, so a viewer that leaves can have the keys it
+    /// still held let go of.
+    fn key(&self, client: u64, down: bool, keysym: u32);
     /// Clipboard text from a client (ClientCutText) → set the host clipboard.
     fn clipboard(&self, _text: String) {}
-    /// The client has gone: release whatever it still held down.
+    /// The client has gone: release whatever buttons and keys it still held
+    /// down.
     fn client_gone(&self, _client: u64) {}
 }
 
@@ -160,13 +164,13 @@ pub trait InputSink: Send + Sync + 'static {
 pub struct NullInput;
 impl InputSink for NullInput {
     fn pointer(&self, _client: u64, _buttons: u8, _x: u16, _y: u16) {}
-    fn key(&self, _down: bool, _keysym: u32) {}
+    fn key(&self, _client: u64, _down: bool, _keysym: u32) {}
 }
 
-/// One connection's way into an [`InputSink`]: tags its pointer events with
-/// the connection's own id, and on drop (the connection's reader ending or
-/// being aborted) tells the sink it's gone, so a button held at disconnect
-/// isn't left down on the host.
+/// One connection's way into an [`InputSink`]: tags its pointer and key
+/// events with the connection's own id, and on drop (the connection's reader
+/// ending or being aborted) tells the sink it's gone, so a button or key held
+/// at disconnect isn't left down on the host.
 pub struct InputClient {
     sink: Arc<dyn InputSink>,
     id: u64,
@@ -182,7 +186,7 @@ impl InputClient {
         self.sink.pointer(self.id, buttons, x, y);
     }
     pub fn key(&self, down: bool, keysym: u32) {
-        self.sink.key(down, keysym);
+        self.sink.key(self.id, down, keysym);
     }
     pub fn clipboard(&self, text: String) {
         self.sink.clipboard(text);
@@ -265,6 +269,30 @@ impl Surface {
     }
     pub fn size_gen(&self) -> u64 {
         self.size_gen
+    }
+
+    /// The tiles that changed after `since` (a [`Surface::seq`]) inside
+    /// `within` (x, y, w, h; everywhere when `None`): how many, and the
+    /// rectangle around them. Reads only the tile stamps, never the pixels.
+    pub fn changes_since(&self, since: u64, within: Option<(u32, u32, u32, u32)>) -> (usize, Option<(u32, u32, u32, u32)>) {
+        let (wx, wy, ww, wh) = within.unwrap_or((0, 0, self.width as u32, self.height as u32));
+        let t = TILE as u32;
+        let (c0, r0) = ((wx / t) as usize, (wy / t) as usize);
+        let c1 = (((wx + ww + t - 1) / t) as usize).min(self.cols);
+        let r1 = (((wy + wh + t - 1) / t) as usize).min(self.rows);
+        let (mut n, mut bx0, mut by0, mut bx1, mut by1) = (0usize, u32::MAX, u32::MAX, 0u32, 0u32);
+        for r in r0..r1 {
+            for c in c0..c1 {
+                if self.tile_seq[r * self.cols + c] > since {
+                    n += 1;
+                    bx0 = bx0.min(c as u32 * t);
+                    by0 = by0.min(r as u32 * t);
+                    bx1 = bx1.max(((c as u32 + 1) * t).min(self.width as u32));
+                    by1 = by1.max(((r as u32 + 1) * t).min(self.height as u32));
+                }
+            }
+        }
+        (n, (n > 0).then(|| (bx0, by0, bx1 - bx0, by1 - by0)))
     }
 
     fn resize(&mut self, width: u16, height: u16) {
@@ -393,6 +421,7 @@ pub async fn serve(
     clip_rx: watch::Receiver<String>,
     desktop_name: String,
     opts: ServeOpts,
+    gate: Arc<Gate>,
 ) -> Result<()> {
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -408,13 +437,117 @@ pub async fn serve(
         let input = input.clone();
         let clip_rx = clip_rx.clone();
         let name = desktop_name.clone();
+        let gate = gate.clone();
         tokio::spawn(async move {
             info!("vnc client connected: {}", peer);
-            match handle_client(stream, surface, frame_rx, input, clip_rx, name, opts).await {
+            match handle_client(stream, surface, frame_rx, input, clip_rx, name, opts, gate).await {
                 Ok(()) => info!("vnc client disconnected: {}", peer),
                 Err(e) => warn!("vnc client {} ended: {}", peer, e),
             }
         });
+    }
+}
+
+/// The RFB security handshake. Without a password: type 1 (None), as before.
+/// With one: CollabVNC's own login (type 99: the full password, PBKDF2 and a
+/// fresh challenge, as on the collaboration channel), plus standard VNC
+/// authentication (type 2: DES, first 8 characters) for standard viewers when
+/// the server allows them. Errors when the viewer isn't let in.
+async fn rfb_security(
+    reader: &mut BufReader<OwnedReadHalf>,
+    wh: &mut OwnedWriteHalf,
+    gate: &Gate,
+    peer_ip: Option<std::net::IpAddr>,
+) -> Result<()> {
+    let Some(login) = &gate.login else {
+        wh.write_all(&[1u8, 1u8]).await?; // count = 1, then type 1 (None)
+        wh.flush().await?;
+        let mut chosen = [0u8; 1];
+        reader.read_exact(&mut chosen).await?;
+        // SecurityResult: OK (RFB 3.8 sends it even for None).
+        wh.write_all(&[0u8; 4]).await?;
+        wh.flush().await?;
+        return Ok(());
+    };
+    if let Some(ip) = peer_ip {
+        if gate.locked_out(ip) {
+            // No security types: the reason follows.
+            let why = b"too many wrong passwords; try again in a minute";
+            wh.write_all(&[0u8]).await?;
+            wh.write_all(&(why.len() as u32).to_be_bytes()).await?;
+            wh.write_all(why).await?;
+            wh.flush().await?;
+            bail!("refused {}: too many wrong passwords", ip);
+        }
+    }
+    let vnc = login.vnc_bytes();
+    let mut types = vec![auth::RFB_SECURITY_TYPE];
+    if vnc.is_some() {
+        types.push(2);
+    }
+    wh.write_all(&[types.len() as u8]).await?;
+    wh.write_all(&types).await?;
+    wh.flush().await?;
+    let mut chosen = [0u8; 1];
+    reader.read_exact(&mut chosen).await?;
+
+    let ok = match chosen[0] {
+        auth::RFB_SECURITY_TYPE => {
+            // [u8 salt length][salt][u32 rounds][16-byte challenge] -> 32-byte proof.
+            let salt = login.salt_bytes();
+            let challenge = auth::random_bytes(16);
+            wh.write_all(&[salt.len() as u8]).await?;
+            wh.write_all(&salt).await?;
+            wh.write_all(&login.iterations.to_be_bytes()).await?;
+            wh.write_all(&challenge).await?;
+            wh.flush().await?;
+            let mut answer = [0u8; 32];
+            reader.read_exact(&mut answer).await?;
+            gate.check(&challenge, &answer)
+        }
+        2 if vnc.is_some() => {
+            let challenge: [u8; 16] = auth::random_bytes(16).try_into().unwrap();
+            wh.write_all(&challenge).await?;
+            wh.flush().await?;
+            let mut answer = [0u8; 16];
+            reader.read_exact(&mut answer).await?;
+            let want = crate::vnc_protocol::vnc_des_with_key(&vnc.unwrap(), &challenge);
+            // Constant time: fold every byte in.
+            want.iter().zip(answer.iter()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+        }
+        _ => false,
+    };
+    if ok {
+        wh.write_all(&[0u8; 4]).await?;
+        wh.flush().await?;
+        return Ok(());
+    }
+    if let Some(ip) = peer_ip {
+        gate.record_failure(ip);
+    }
+    // Slow guessing down, then SecurityResult failed + reason (RFB 3.8).
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let why = b"wrong password";
+    wh.write_all(&1u32.to_be_bytes()).await?;
+    wh.write_all(&(why.len() as u32).to_be_bytes()).await?;
+    wh.write_all(why).await?;
+    wh.flush().await?;
+    bail!("wrong password");
+}
+
+/// Notice a viewer that vanished without closing its connection (its Wi-Fi
+/// dropped, its laptop slept): TCP probes it after 15 s of silence and gives
+/// up about 15 s later. Without this, a dead viewer's reader waits forever,
+/// so a button or key it held when it vanished stays down on the host,
+/// swallowing every other viewer's clicks.
+pub fn keep_alive(stream: &TcpStream) {
+    let ka = socket2::TcpKeepalive::new()
+        .with_time(std::time::Duration::from_secs(15))
+        .with_interval(std::time::Duration::from_secs(3));
+    #[cfg(not(windows))]
+    let ka = ka.with_retries(5);
+    if let Err(e) = socket2::SockRef::from(stream).set_tcp_keepalive(&ka) {
+        warn!("couldn't turn on TCP keepalive: {}", e);
     }
 }
 
@@ -436,6 +569,7 @@ fn server_pixel_format() -> [u8; 16] {
     b
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_client(
     stream: TcpStream,
     surface: Arc<Mutex<Surface>>,
@@ -444,9 +578,11 @@ async fn handle_client(
     mut clip_rx: watch::Receiver<String>,
     name: String,
     opts: ServeOpts,
+    gate: Arc<Gate>,
 ) -> Result<()> {
     stream.set_nodelay(true).ok();
-    let _viewer = SurfaceViewer::new(&surface);
+    keep_alive(&stream);
+    let peer_ip = stream.peer_addr().map(|a| a.ip()).ok();
     let (read_half, mut wh) = stream.into_split();
     let mut reader = BufReader::with_capacity(64 * 1024, read_half);
 
@@ -456,14 +592,10 @@ async fn handle_client(
     let mut ver = [0u8; 12];
     reader.read_exact(&mut ver).await?;
 
-    // --- Security: offer "None" (type 1) only ---
-    wh.write_all(&[1u8, 1u8]).await?; // count = 1, then type 1 (None)
-    wh.flush().await?;
-    let mut chosen = [0u8; 1];
-    reader.read_exact(&mut chosen).await?;
-    // SecurityResult: OK (RFB 3.8 sends it even for None).
-    wh.write_all(&[0u8; 4]).await?;
-    wh.flush().await?;
+    // --- Security: "None" (type 1), or a login when the server has a password ---
+    rfb_security(&mut reader, &mut wh, &gate, peer_ip).await?;
+    // Counted as watching only once in: a refused login never starts capture.
+    let _viewer = SurfaceViewer::new(&surface);
 
     // --- ClientInit (shared-desktop flag) ---
     let mut shared = [0u8; 1];
@@ -936,4 +1068,21 @@ fn encode_tile(out: &mut Vec<u8>, t: &DirtyTile, opts: ServeOpts) {
     let z = enc.finish().expect("zlib finish to Vec is infallible");
     push_compact_len(out, z.len());
     out.extend_from_slice(&z);
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+
+    #[test]
+    fn changes_since_counts_the_tiles_that_changed() {
+        let mut s = Surface::new(256, 128); // 4 x 2 tiles
+        let before = s.seq();
+        let mut px = vec![0u8; 256 * 128 * 4];
+        px[(70 * 256 + 130) * 4] = 255; // one pixel, in tile (2, 1)
+        assert!(s.update_bgra(&px, 256 * 4, 256, 128));
+        assert_eq!(s.changes_since(before, None), (1, Some((128, 64, 64, 64))));
+        assert_eq!(s.changes_since(before, Some((0, 0, 64, 64))).0, 0);
+        assert_eq!(s.changes_since(s.seq(), None).0, 0);
+    }
 }

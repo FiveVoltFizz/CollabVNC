@@ -178,6 +178,7 @@ fn main() {
             collab_status,
             send_input,
             send_key,
+            who_is_using,
             set_tiles_paused,
             ping,
             list_workspaces,
@@ -197,6 +198,11 @@ fn main() {
             ft_upload,
             ft_status,
             ft_cancel,
+            forget_server_identity,
+            term_open,
+            term_input,
+            term_resize,
+            term_close,
         ])
         .run(context)
         .expect("error while running tauri application");

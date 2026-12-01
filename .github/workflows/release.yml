@@ -84,6 +84,7 @@ jobs:
           BIN=$(ls target/universal-apple-darwin/release/bundle/macos/*.app/Contents/MacOS/* | head -1)
           lipo -archs "$BIN" | tee /dev/stderr | grep -q "x86_64 arm64"
           lipo -archs target/universal-apple-darwin/release/collabvnc-server | tee /dev/stderr | grep -q "x86_64 arm64"
+          lipo -archs target/universal-apple-darwin/release/collabvnc | tee /dev/stderr | grep -q "x86_64 arm64"
       - uses: actions/upload-artifact@v4
         with:
           name: CollabVNC-macos

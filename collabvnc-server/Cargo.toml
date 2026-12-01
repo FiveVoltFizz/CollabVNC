@@ -27,6 +27,17 @@ base64 = { workspace = true }
 enigo = "0.2"
 arboard = "3"
 
+# The optional login and the encrypted collaboration channel (security.rs):
+# a self-signed TLS certificate, made on first start. ring, not aws-lc-rs, so
+# no CMake or NASM is needed to build.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
+# Typing the password for --set-password without it showing.
+rpassword = "7"
+# Terminals on the host (exec.rs): ConPTY on Windows, a pty elsewhere.
+portable-pty = "0.9"
+
 # Browser web client: HTTP page + WebSocket transport (always available).
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
@@ -102,6 +113,8 @@ features = [
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_Variant",
+    # What AI agents read of a window's controls (desktop.rs).
+    "Win32_UI_Accessibility",
 ]
 
 # Query per-display rotation (DEVMODE.dmDisplayOrientation) so rotated monitors
@@ -109,7 +122,12 @@ features = [
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

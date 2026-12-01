@@ -5,11 +5,12 @@ members = [
     "collabvnc-relay",
     "collabvnc-tauri",
     "collabvnc-server",
+    "collabvnc-cli",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.0.5"
+version = "0.0.6"
 edition = "2021"
 authors = ["CollabVNC Team"]
 license = "MIT OR Apache-2.0"

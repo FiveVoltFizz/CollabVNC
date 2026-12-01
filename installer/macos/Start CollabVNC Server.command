@@ -5,7 +5,32 @@
 # macOS gives Screen Recording and Accessibility permission to the app that
 # starts the server, here Terminal: allow both for Terminal in System Settings ->
 # Privacy & Security the first time, then run this again.
+#
+# The installer's server options leave marker files next to this script:
+#   .require-password  ask for a password the first time (then it's kept)
+#   .mcp               let AI agents connect (MCP)
+#   .allow-commands    allow commands and terminals
 DATA="$HOME/Library/Application Support/CollabVNC/Server"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SERVER="$HERE/collabvnc-server"
 mkdir -p "$DATA"
 cd "$DATA" || exit 1
-exec "$(dirname "$0")/collabvnc-server" --data-dir "$DATA" "$@"
+
+if [ -f "$HERE/.require-password" ] && [ ! -f "$DATA/login.json" ]; then
+    echo "This server is set up to require a password. Choose it now:"
+    echo "everyone connecting is asked for it, once per connection."
+    "$SERVER" --data-dir "$DATA" --set-password || exit 1
+    echo
+fi
+
+set -- --data-dir "$DATA" "$@"
+if [ -f "$HERE/.mcp" ]; then
+    set -- "$@" --mcp
+    echo "AI agents (MCP): http://$(hostname):8080/mcp"
+    echo "  with the header  Authorization: Bearer $("$SERVER" --data-dir "$DATA" --mcp-token)"
+    echo
+fi
+if [ -f "$HERE/.allow-commands" ]; then
+    set -- "$@" --allow-commands
+fi
+exec "$SERVER" "$@"

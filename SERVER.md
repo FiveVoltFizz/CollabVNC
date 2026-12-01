@@ -20,6 +20,139 @@ The client connects on port 5900 unchanged. It auto-discovers the collab hub at
 VNC port + 1 (`5901`). If you serve VNC on a non-default port, set the
 connection's **Collab port** field to that port + 1.
 
+## Password, AI agents and commands
+
+All three are **off** unless you turn them on. The installers offer them as
+options. None of them touches the pixel or video streams: a password is
+checked once when a viewer connects, and nothing is encrypted or checked per
+frame, so streaming is exactly as fast with them on.
+
+### Password
+
+```powershell
+collabvnc-server --set-password          # type it twice (or set COLLABVNC_PASSWORD)
+collabvnc-server --password-status
+collabvnc-server --clear-password
+```
+
+Add `--data-dir` as when you run the server; the installed server uses
+`%LOCALAPPDATA%\CollabVNC\Server` on Windows and
+`~/Library/Application Support/CollabVNC/Server` on macOS. With a password set,
+every port asks for it once per connection:
+
+- **Desktop client:** put it in the connection's **Password** field.
+- **Browser client:** a password box appears.
+- **Standard VNC viewers:** use standard VNC authentication, which checks only
+  the first 8 characters. Turn them away with `--set-password --no-standard-vnc`.
+
+The server stores a key derived from the password (PBKDF2-SHA256, in
+`login.json`), never the password itself. The only exception is the 8
+characters standard VNC authentication needs. Clients answer a random
+challenge, so the password never crosses the network. After 10 wrong answers
+in a minute from one address (one mistyped password counts twice), that
+address has to wait.
+
+The **collaboration channel** (chat, notes, files, commands; port 5901) is
+encrypted with TLS whenever the client supports it, using a certificate the
+server makes on first start (`tls/` in the data folder). Clients trust it the
+first time, like SSH, and warn if it ever changes. With a password set, only
+encrypted clients (or this computer) can log in. The browser client's
+connection isn't encrypted (plain `http://`), so use it on a network you trust.
+
+### Commands and terminals: `--allow-commands`
+
+Lets viewers who logged in with the password open a terminal on the host. That
+is a **Terminal** tab in both clients, a real PowerShell or login shell in a
+pseudo-terminal. It also lets AI agents and the CLI run commands. Everything
+runs as the server's user, with that user's rights. Every command, and every
+terminal opened, is written to `audit.log` in the data folder and announced to
+everyone in the session. Without a password, people's clients can't use them;
+only MCP agents can, with their token.
+
+### AI agents: `--mcp`
+
+The server itself is an MCP server, at `http://<host>:8080/mcp` (the browser
+client's port; MCP's Streamable HTTP transport). An agent connects straight to
+it, with no CollabVNC client in between. Every request needs the token in
+`mcp-token.txt`; `--mcp-token` prints it, and `--mcp-new-token` replaces it.
+For Claude Code:
+
+```bash
+claude mcp add --transport http collabvnc http://myhost:8080/mcp --header "Authorization: Bearer <token>"
+```
+
+The tools are:
+
+- **Commands:** `run_command` (with `--allow-commands`).
+- **Files:** `list_directory`, `read_file`, `write_file`.
+- **Chat with the people watching:** `read_chat`, `send_chat`, and
+  `ask_user`, which asks a question (with numbered choices if given) and
+  waits for the first answer.
+- **The screen:** `screenshot`, `click`, `move_mouse`, `drag`, `scroll`,
+  `type_text`, `key`. Screenshots are scaled to about 1366×768, and coordinates
+  are that image's pixels. `screenshot` takes a `display` to show one monitor
+  in more detail, and `zoom` shows part of the screen at full resolution.
+- **Waiting:** `wait_for_screen` waits until the screen stops changing (a
+  program opening, a page loading) or until it changes (a dialog appearing),
+  optionally in one region. A blinking text cursor doesn't count.
+- **Windows and controls** (Windows hosts): `list_windows` lists the open
+  windows with their position and display; `window` focuses, minimises,
+  maximises, restores or closes one. `find_elements` reads a window's controls
+  from the accessibility tree (buttons, fields, menu items, links) with their
+  names, values and the point to click, so an agent doesn't have to read them
+  off a screenshot. Programs that run as administrator only share them with a
+  server that does too.
+- **Clipboard:** `get_clipboard`, and `set_clipboard`, which can also paste,
+  which is faster and more exact than typing long text.
+- **Several steps at once:** `batch` runs a list of tools in order, stops at
+  the first that fails, and returns one screenshot at the end.
+- **Settings:** `server_info`.
+
+Mouse and keyboard tools refuse up front, saying why, when Windows would drop
+the input (the lock screen, a UAC prompt, or an administrator window in
+front). The screen tools keep the CPU copy of the frame up to date while an
+agent uses them, and stop a minute after it last does.
+
+The endpoint is plain HTTP and refuses requests from web pages, so use it on a
+network you trust or over a VPN.
+
+### Who's using it: `--in-use-minutes`
+
+Everyone who has used the computer's mouse or keyboard in the last 5 minutes
+(`--in-use-minutes N` to change it, 0 to turn it off) counts as using it. A
+viewer who joins while someone is gets a popup naming them, and everyone gets
+one when someone else starts. The presence bar adds "in use by ...".
+
+- **Viewers in CollabVNC's clients** say so while their person uses the
+  screen, at most every 5 seconds, so they're named.
+- **AI agents** count when they use a mouse or keyboard tool.
+- **Someone at the computer itself** counts too (Windows hosts), told apart
+  from the input the server injects. A viewer on the same computer doesn't
+  see a popup about them.
+- **A standard VNC viewer** doesn't say who it is: it shows as "a VNC viewer".
+
+It costs one atomic store per input event; the rest runs when a client
+reports or asks, and every two seconds.
+
+To ask: `collabvnc who <host>` (exit code 0 if nobody, 3 if someone), the MCP
+tool `who_is_using` (screenshots mention it too, so agents check before taking
+over), or the collaboration protocol's `who_is_using` message.
+
+### The `collabvnc` command-line tool
+
+It's installed next to the server. It takes the password from
+`COLLABVNC_PASSWORD`, or asks for it.
+
+```bash
+collabvnc run myhost -- Get-ChildItem D:\ -Recurse -Filter *invoice*   # exit code = the command's
+collabvnc ls myhost C:\Users
+collabvnc get myhost C:\path\report.pdf
+collabvnc put myhost notes.txt C:\Users\me\Desktop\
+collabvnc screenshot myhost -o shot.jpg
+collabvnc info myhost
+collabvnc mcp myhost        # the same MCP tools over stdin/stdout, through the client protocol
+```
+
 ## How it works
 
 - **win/** (Windows) — the GPU pipeline below. Frames reach the shared

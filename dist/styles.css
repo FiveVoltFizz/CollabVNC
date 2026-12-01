@@ -1373,6 +1373,18 @@ body.is-fullscreen .portal-frame { display: block; }
   min-height: 0;
 }
 body.sidebar-closed .sidebar { display: none; }
+/* The terminal needs room: the panel widens while it shows. */
+.sidebar.wide { width: min(680px, 70vw); }
+body:not(.sidebar-closed).sidebar-wide .expand-dock.show { right: min(680px, 70vw); }
+#panelTerm { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+#panelTerm[hidden] { display: none; }
+.term-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 6px; }
+.term-title { flex: 1; font-size: 12px; color: var(--text-faint); }
+.term-box { flex: 1; min-height: 0; margin: 0 8px; border-radius: var(--radius); background: #0b0d10; padding: 6px; overflow: hidden; }
+.term-host { width: 100%; height: 100%; }
+.term-host[hidden] { display: none; }
+.toast.has-action { pointer-events: auto; display: flex; align-items: center; gap: 10px; }
+.toast .toast-action { font: inherit; color: inherit; background: none; border: 1px solid currentColor; border-radius: 6px; padding: 2px 8px; cursor: pointer; }
 /* The panel's hide button, at the end of its tabs. */
 .sidebar-hide {
   flex: none; align-self: center; margin: 0 0 3px 2px;
@@ -1589,6 +1601,13 @@ body.is-fullscreen .sidebar { position: absolute; }
 .tour-title { font-size: 14px; font-weight: 650; margin-bottom: 5px; }
 .tour.centred .tour-title { font-size: 16px; }
 .tour-body { font-size: 12.5px; line-height: 1.5; color: var(--text-dim); }
+/* A demonstration step's running caption (where the toolbar is now). */
+.tour-demo {
+  margin-top: 10px; padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text); font-size: 12px; font-weight: 600;
+}
 /* A step's text box (the CollabNAME), styled like the dialogs' fields. */
 .tour-field {
   display: block; width: 100%; margin-top: 10px;
@@ -1643,6 +1662,8 @@ body.is-fullscreen .sidebar { position: absolute; }
 }
 .toast.error { border-color: color-mix(in srgb, var(--red) 45%, transparent); color: var(--red); }
 .toast.success { border-color: color-mix(in srgb, var(--green) 45%, transparent); color: var(--green); }
+/* Someone else is using the host: noticeable, but not an error. */
+.toast.in-use { border-color: color-mix(in srgb, var(--amber) 55%, transparent); border-left: 3px solid var(--amber); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
 /* Chat notification toast (clickable, richer layout) */

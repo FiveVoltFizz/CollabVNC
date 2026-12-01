@@ -11,7 +11,9 @@
 param(
     [string]$Channel = "alpha",
     [string]$Makensis = "",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    # Cargo's target folder (default: target).
+    [string]$TargetDir = "target"
 )
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -25,21 +27,26 @@ Write-Host "CollabVNC $display"
 
 # ---- 1. Build ----
 if (-not $SkipBuild) {
-    foreach ($exe in "collabvnc-tauri", "collabvnc-server") {
-        if (Get-Process $exe -ErrorAction SilentlyContinue) {
-            throw "$exe is running; close it first (its exe can't be replaced while it runs)."
+    # Only a copy running from this build's folder is in the way.
+    $outDir = [IO.Path]::GetFullPath((Join-Path $root $TargetDir))
+    foreach ($exe in "collabvnc-tauri", "collabvnc-server", "collabvnc") {
+        $running = Get-Process $exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path.StartsWith($outDir, [StringComparison]::OrdinalIgnoreCase) }
+        if ($running) {
+            throw "$exe is running from $outDir; close it first (its exe can't be replaced while it runs), or build with -TargetDir elsewhere."
         }
     }
     # custom-protocol is what `cargo tauri build` turns on: the release app
     # serves its bundled frontend (distDir).
-    cargo build --release -p collabvnc-tauri --features custom-protocol
+    cargo build --release -p collabvnc-tauri --features custom-protocol --target-dir $TargetDir
     if ($LASTEXITCODE) { throw "Client build failed" }
-    cargo build --release -p collabvnc-server
+    cargo build --release -p collabvnc-server -p collabvnc-cli --target-dir $TargetDir
     if ($LASTEXITCODE) { throw "Server build failed" }
 }
-$client = Join-Path $root "target\release\collabvnc-tauri.exe"
-$server = Join-Path $root "target\release\collabvnc-server.exe"
-foreach ($f in $client, $server) { if (-not (Test-Path $f)) { throw "Missing $f" } }
+$client = Join-Path $root "$TargetDir\release\collabvnc-tauri.exe"
+$server = Join-Path $root "$TargetDir\release\collabvnc-server.exe"
+$cli = Join-Path $root "$TargetDir\release\collabvnc.exe"
+foreach ($f in $client, $server, $cli) { if (-not (Test-Path $f)) { throw "Missing $f" } }
 
 # ---- 2. Tools ----
 $tools = Join-Path $root "target\installer-tools"
@@ -80,7 +87,7 @@ $vi = (($version -split '[-+]')[0] + ".0.0.0").Split('.')[0..3] -join '.'
 
 $nsisArgs = @("/V2", "/INPUTCHARSET", "UTF8",
     "/DVERSION=$version", "/DVIVERSION=$vi",
-    "/DCLIENT_EXE=$client", "/DSERVER_EXE=$server", "/DWEBVIEW2_SETUP=$wv2",
+    "/DCLIENT_EXE=$client", "/DSERVER_EXE=$server", "/DCLI_EXE=$cli", "/DWEBVIEW2_SETUP=$wv2",
     "/DOUTFILE=$out")
 if ($Channel) { $nsisArgs += "/DCHANNEL=$Channel" }
 & $Makensis @nsisArgs (Join-Path $PSScriptRoot "collabvnc.nsi")

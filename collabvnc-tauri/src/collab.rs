@@ -3,21 +3,34 @@
 //! Connects to a collabvnc-server hub, keeps a local mirror of notes/chat/
 //! presence that server pushes keep up to date, and forwards mutations.
 //! Everything here lives on its own TCP socket — it never touches the
-//! VNC frame path.
+//! VNC frame path. The socket is encrypted (TLS) when the server has it, and
+//! logs in when the server has a password (see `collab_conn`).
 
-use anyhow::{bail, Result};
 use base64::Engine;
+use collabvnc_core::collab_conn::{self, CollabError, KnownHosts};
 use collabvnc_core::collab_wire::{
-    ClientMsg, CollabChatMsg, CollabNote, CollabStroke, FileEntry, MonitorRect, ServerMsg,
+    ClientMsg, CollabChatMsg, CollabNote, CollabStroke, FileEntry, InUser, MonitorRect, ServerMsg,
 };
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
+
+/// Hands a server push to the page (terminal output, command notices):
+/// (event name, payload).
+pub type Events = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+/// What the server offers, from its `Features` message.
+#[derive(Clone, Copy, Default, Serialize)]
+pub struct Features {
+    pub login: bool,
+    pub commands: bool,
+    pub file_transfer: bool,
+}
 
 /// Client-side state of one in-progress file transfer.
 #[derive(Clone, Default)]
@@ -80,43 +93,57 @@ pub struct CollabClient {
     pub transfers: Arc<Mutex<HashMap<String, Transfer>>>,
     /// req_id → directory listing result.
     pub listings: Arc<Mutex<HashMap<String, Listing>>>,
+    /// What the server offers (None until it says; older servers don't).
+    pub features: Arc<Mutex<Option<Features>>>,
+    /// Admits this client to the server's video stream (empty without login).
+    pub ticket: String,
+    /// The channel is encrypted.
+    pub tls: bool,
+    /// Who else has used the host's mouse or keyboard recently (this client
+    /// left out), and how recent counts, in seconds. None until the server
+    /// says; older servers never do.
+    pub in_use: Arc<Mutex<Option<InUse>>>,
+    /// When this client last told the server its person used the screen.
+    last_activity: Mutex<Option<Instant>>,
     tx: mpsc::UnboundedSender<ClientMsg>,
 }
 
+/// Who's using the host, for the page.
+#[derive(Clone, Default, Serialize)]
+pub struct InUse {
+    pub users: Vec<InUser>,
+    pub window_secs: u64,
+}
+
+/// How often, at most, a client reports that its person is using the screen.
+const ACTIVITY_EVERY: Duration = Duration::from_secs(5);
+
 impl CollabClient {
-    /// Connect to a collab hub and complete the handshake. Fails fast if the
-    /// endpoint isn't a collab server (e.g. it's another VNC display).
-    pub async fn connect(host: &str, port: u16, name: &str) -> Result<Self> {
+    /// Connect to a collab hub and complete the handshake: TLS when the server
+    /// has it, the login when it asks (with `password`), then the first Sync.
+    /// Fails fast if the endpoint isn't a collab server (e.g. it's another VNC
+    /// display).
+    pub async fn connect(
+        host: &str,
+        port: u16,
+        name: &str,
+        password: Option<&str>,
+        known: &KnownHosts,
+        events: Events,
+    ) -> Result<Self, CollabError> {
         let addr = format!("{}:{}", host, port);
-        let stream = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            TcpStream::connect(&addr),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("collab connect timeout ({})", addr))??;
-        stream.set_nodelay(true).ok();
+        let conn = collab_conn::connect(host, port, password, known).await?;
+        let collab_conn::Connection { mut lines, mut writer, sync, tls, ticket, .. } = conn;
 
-        let (read_half, mut writer) = stream.into_split();
-        let mut lines = BufReader::new(read_half).lines();
-
-        // Protocol signature: the first line must be a valid Sync.
-        let first = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            lines.next_line(),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("collab handshake timeout"))??
-        .ok_or_else(|| anyhow::anyhow!("collab connection closed during handshake"))?;
-
-        let (init_notes, init_chat, init_users, init_strokes) =
-            match serde_json::from_str::<ServerMsg>(&first) {
-                Ok(ServerMsg::Sync { notes, chat, users, strokes }) => (notes, chat, users, strokes),
-                _ => bail!("endpoint at {} is not a collab hub", addr),
-            };
+        let (init_notes, init_chat, init_users, init_strokes) = match sync {
+            ServerMsg::Sync { notes, chat, users, strokes } => (notes, chat, users, strokes),
+            _ => return Err(CollabError::NotHub),
+        };
 
         info!(
-            "collab hub connected ({}): {} notes, {} chat messages, {} strokes",
+            "collab hub connected ({}{}): {} notes, {} chat messages, {} strokes",
             addr,
+            if tls { ", encrypted" } else { "" },
             init_notes.len(),
             init_chat.len(),
             init_strokes.len()
@@ -130,6 +157,8 @@ impl CollabClient {
         let monitors = Arc::new(Mutex::new(MonitorInfo::default()));
         let transfers: Arc<Mutex<HashMap<String, Transfer>>> = Arc::new(Mutex::new(HashMap::new()));
         let listings: Arc<Mutex<HashMap<String, Listing>>> = Arc::new(Mutex::new(HashMap::new()));
+        let features: Arc<Mutex<Option<Features>>> = Arc::new(Mutex::new(None));
+        let in_use: Arc<Mutex<Option<InUse>>> = Arc::new(Mutex::new(None));
 
         // Writer task: serialize outgoing messages.
         let (tx, mut rx) = mpsc::unbounded_channel::<ClientMsg>();
@@ -141,7 +170,7 @@ impl CollabClient {
                     Err(_) => continue,
                 };
                 line.push('\n');
-                if writer.write_all(line.as_bytes()).await.is_err() {
+                if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
                     break;
                 }
             }
@@ -157,6 +186,10 @@ impl CollabClient {
         let monitors_r = monitors.clone();
         let transfers_r = transfers.clone();
         let listings_r = listings.clone();
+        let features_r = features.clone();
+        let in_use_r = in_use.clone();
+        // This connection's id, to leave ourselves out of "who's using it".
+        let mut my_id: Option<u64> = None;
         let b64 = base64::engine::general_purpose::STANDARD;
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
@@ -245,6 +278,35 @@ impl CollabClient {
                             e.error = err;
                         }
                     }
+
+                    ServerMsg::Features { login, commands, file_transfer, client_id, .. } => {
+                        *features_r.lock().unwrap() = Some(Features { login, commands, file_transfer });
+                        my_id = client_id;
+                    }
+                    ServerMsg::InUse { users, window_secs } => {
+                        let others = InUse {
+                            users: users.into_iter().filter(|u| u.client_id.is_none() || u.client_id != my_id).collect(),
+                            window_secs,
+                        };
+                        *in_use_r.lock().unwrap() = Some(others.clone());
+                        events("in-use", serde_json::to_value(&others).unwrap_or_default());
+                    }
+                    // ---- Terminals and commands: straight to the page ----
+                    ServerMsg::TermOutput { term_id, data } => {
+                        events("term-output", serde_json::json!({ "term_id": term_id, "data": data }));
+                    }
+                    ServerMsg::TermExit { term_id, code, error } => {
+                        events("term-exit", serde_json::json!({ "term_id": term_id, "code": code, "error": error }));
+                    }
+                    ServerMsg::CommandNotice { user, what } => {
+                        events("command-notice", serde_json::json!({ "user": user, "what": what }));
+                    }
+                    // One-off commands are the CLI's; the login is over by now.
+                    ServerMsg::ExecOutput { .. }
+                    | ServerMsg::ExecExit { .. }
+                    | ServerMsg::AuthRequired { .. }
+                    | ServerMsg::AuthOk { .. }
+                    | ServerMsg::AuthFailed { .. } => {}
                 }
             }
             warn!("collab hub connection closed");
@@ -265,8 +327,32 @@ impl CollabClient {
             monitors,
             transfers,
             listings,
+            features,
+            ticket,
+            tls,
+            in_use,
+            last_activity: Mutex::new(None),
             tx,
         })
+    }
+
+    /// This client's person is using the host's mouse or keyboard: tell the
+    /// server, at most every few seconds.
+    pub fn activity(&self) {
+        let mut last = self.last_activity.lock().unwrap();
+        if last.map_or(true, |t| t.elapsed() >= ACTIVITY_EVERY) {
+            *last = Some(Instant::now());
+            let _ = self.tx.send(ClientMsg::Activity);
+        }
+    }
+
+    /// What the server offers. An older server, which doesn't say, offers
+    /// files but no commands.
+    pub fn features(&self) -> Features {
+        self.features
+            .lock()
+            .unwrap()
+            .unwrap_or(Features { login: false, commands: false, file_transfer: true })
     }
 
     pub fn is_connected(&self) -> bool {

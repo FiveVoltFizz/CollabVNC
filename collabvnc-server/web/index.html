@@ -6,6 +6,7 @@
 <title>CollabVNC — Web</title>
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/vendor/xterm.css">
 <style>
   /* The theme. These are the default theme's colours (Graphite, from
      collabvnc-core/themes/graphite.toml), so the first paint is right; the page
@@ -387,6 +388,23 @@
   #panel { width: 320px; flex-shrink: 0; background: var(--panel);
     border-left: 1px solid var(--border); display: flex; flex-direction: column; }
   #panel.hidden { display: none; }
+  /* The terminal needs room: the panel widens while it shows. */
+  #panel.wide { width: min(680px, 70vw); }
+  #paneTerm .term-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 6px; }
+  #paneTerm .term-title { flex: 1; font-size: 12px; opacity: 0.7; }
+  #termBox { flex: 1; min-height: 0; margin: 0 8px 8px; border-radius: 8px; background: #0b0d10; padding: 6px; overflow: hidden; }
+  /* The password prompt, over everything, when the host has a password. */
+  #loginOverlay { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, 0.55); }
+  #loginOverlay[hidden] { display: none; }
+  #loginForm { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+    padding: 20px 20px 16px; width: min(340px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 10px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45); }
+  #loginForm h2 { margin: 0; font-size: 16px; }
+  #loginForm p { margin: 0; font-size: 13px; opacity: 0.75; }
+  #loginPw { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: inherit; }
+  #loginErr { min-height: 1.2em; font-size: 12.5px; color: #ff6b6b; }
+  #loginErr:empty { display: none; }
   .panel-head { display: flex; align-items: center; justify-content: space-between;
     padding: 6px 8px; border-bottom: 1px solid var(--border); }
   /* The panel tabs: one pill-shaped track. A pill in the accent colour rests on
@@ -517,6 +535,7 @@
     border-radius: var(--radius); padding: 7px 14px; font-size: 12.5px; max-width: 360px; }
   .toast.error { border-color: var(--danger); }
   .toast.success { border-color: var(--success); }
+  .toast.in-use { border-color: var(--amber); border-left: 3px solid var(--amber); }
 
   /* ---- Desktop map overlay (Ctrl+Alt+Shift) ---- */
   #deskmap { position: fixed; inset: 0; z-index: 60; display: flex;
@@ -591,6 +610,7 @@
       <button class="vbtn" id="vbDraw" title="Draw on the screen (D) — ink is shared with everyone and stays"><svg viewBox="0 0 24 24"><path d="M15.2 5.2l3.6 3.6M16.7 3.7a2.5 2.5 0 0 1 3.6 3.6L7 21H3.5V17.5z"/></svg><span class="vb-label">Draw</span></button>
       <button class="vbtn" id="vbCollab" title="Chat and notes, docked beside the screen"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="vb-label">Chat</span><span class="badge" id="collabBadge">0</span></button>
       <button class="vbtn" id="vbFiles" title="Files — browse and transfer the host's files"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="vb-label">Files</span></button>
+      <button class="vbtn" id="vbTerm" hidden title="A terminal on the host (this host allows commands)"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM7 9l3 3-3 3M12 15h5"/></svg><span class="vb-label">Terminal</span></button>
     </div>
 
     <!-- Mobile: the collab/chat control lives in its own draggable bubble. -->
@@ -605,6 +625,7 @@
           <button class="tab active" data-tab="chat">Chat</button>
           <button class="tab" data-tab="notes">Notes <span class="count-badge note-count" hidden>0</span></button>
           <button class="tab" data-tab="files">Files</button>
+          <button class="tab" data-tab="term" id="termTab" hidden>Terminal</button>
         </div>
         <button id="panelClose" title="Close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
@@ -640,6 +661,14 @@
         </div>
         <div class="ft-transfers" id="ftXfers"></div>
       </section>
+
+      <section class="tabpane hidden" id="paneTerm">
+        <div class="term-head">
+          <span class="term-title">Terminal on the host. Everyone here is told when one opens.</span>
+          <button class="btn" id="termRestart" title="Close this terminal and open a new one">New terminal</button>
+        </div>
+        <div id="termBox"></div>
+      </section>
       <div class="panel-foot">
         <select id="themeSelect" title="Colour theme" aria-label="Colour theme" hidden></select>
         <div class="panel-version" id="appVersion"></div>
@@ -660,6 +689,16 @@
     <button class="btn" id="drawDoneBtn" title="Stop drawing (Esc)">Done</button>
   </div>
   <div id="toasts"></div>
+
+  <div id="loginOverlay" hidden>
+    <form id="loginForm" autocomplete="off">
+      <h2>Password needed</h2>
+      <p>This computer asks for a password before it can be viewed.</p>
+      <input type="password" id="loginPw" placeholder="Password" autocomplete="current-password">
+      <div id="loginErr"></div>
+      <button class="btn primary" id="loginGo" type="submit">Connect</button>
+    </form>
+  </div>
 
   <!-- Custom remote pointer (like the desktop client's) -->
   <div id="cursor" class="hidden">
@@ -706,6 +745,8 @@
   </div>
 
   <script>window.WS_PORT = __WS_PORT__;</script>
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/addon-fit.js"></script>
   <script src="web.js"></script>
 </body>
 </html>

@@ -12,7 +12,11 @@
 
     <choices-outline>
         <line choice="client"/>
-        <line choice="server"/>
+        <line choice="server">
+            <line choice="password"/>
+            <line choice="mcp"/>
+            <line choice="commands"/>
+        </line>
     </choices-outline>
 
     <choice id="client" title="CollabVNC client"
@@ -27,6 +31,22 @@
         <pkg-ref id="com.collabvnc.pkg.server"/>
     </choice>
 
+    <!-- Server options: all off unless ticked. Each leaves a marker file that
+         Start CollabVNC Server reads; installing the server again without one
+         removes it. -->
+    <choice id="password" title="Require a password" start_selected="false"
+            description="Everyone connecting is asked for a password, once per connection. Start CollabVNC Server asks you to choose it the first time it runs.">
+        <pkg-ref id="com.collabvnc.pkg.opt.password"/>
+    </choice>
+    <choice id="mcp" title="Let AI agents connect (MCP)" start_selected="false"
+            description="AI agents such as Claude connect straight to the server at http://this-mac:8080/mcp, with a token that Start CollabVNC Server shows. Use it on a network you trust.">
+        <pkg-ref id="com.collabvnc.pkg.opt.mcp"/>
+    </choice>
+    <choice id="commands" title="Allow commands and terminals" start_selected="false"
+            description="Lets people who logged in with the password, and AI agents, run commands and open terminals on this Mac as you. Every command is logged. Needs a password or AI agents.">
+        <pkg-ref id="com.collabvnc.pkg.opt.commands"/>
+    </choice>
+
     <script><![CDATA[
 function serverSupported() {
     return system.compareVersions(system.version.ProductVersion, '12.3') >= 0;
@@ -35,4 +55,7 @@ function serverSupported() {
 
     <pkg-ref id="com.collabvnc.pkg.client" version="@VERSION@" onConclusion="none">client.pkg</pkg-ref>
     <pkg-ref id="com.collabvnc.pkg.server" version="@VERSION@" onConclusion="none">server.pkg</pkg-ref>
+    <pkg-ref id="com.collabvnc.pkg.opt.password" version="@VERSION@" onConclusion="none">opt-password.pkg</pkg-ref>
+    <pkg-ref id="com.collabvnc.pkg.opt.mcp" version="@VERSION@" onConclusion="none">opt-mcp.pkg</pkg-ref>
+    <pkg-ref id="com.collabvnc.pkg.opt.commands" version="@VERSION@" onConclusion="none">opt-commands.pkg</pkg-ref>
 </installer-gui-script>

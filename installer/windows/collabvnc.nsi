@@ -3,7 +3,7 @@
 ; Built by installer\windows\build.ps1, which compiles both programs and passes
 ; their paths and the version in as defines:
 ;   makensis /DVERSION=0.0.4 /DVIVERSION=0.0.4.0 /DCHANNEL=alpha
-;            /DCLIENT_EXE=... /DSERVER_EXE=... /DWEBVIEW2_SETUP=...
+;            /DCLIENT_EXE=... /DSERVER_EXE=... /DCLI_EXE=... /DWEBVIEW2_SETUP=...
 ;            /DOUTFILE=... collabvnc.nsi
 ;
 ; The installer is unsigned, per-user and needs no administrator rights: it
@@ -20,9 +20,11 @@ RequestExecutionLevel user
 !include LogicLib.nsh
 !include FileFunc.nsh
 !include Sections.nsh
+!include nsDialogs.nsh
+!include TextFunc.nsh
 
-!ifndef VERSION | CLIENT_EXE | SERVER_EXE | WEBVIEW2_SETUP | OUTFILE
-  !error "Build this with installer\windows\build.ps1 (VERSION, CLIENT_EXE, SERVER_EXE, WEBVIEW2_SETUP and OUTFILE must be defined)"
+!ifndef VERSION | CLIENT_EXE | SERVER_EXE | CLI_EXE | WEBVIEW2_SETUP | OUTFILE
+  !error "Build this with installer\windows\build.ps1 (VERSION, CLIENT_EXE, SERVER_EXE, CLI_EXE, WEBVIEW2_SETUP and OUTFILE must be defined)"
 !endif
 !ifndef VIVERSION
   !define VIVERSION "${VERSION}.0"
@@ -36,6 +38,8 @@ RequestExecutionLevel user
 !define APP_NAME     "CollabVNC"
 !define CLIENT_FILE  "CollabVNC.exe"
 !define SERVER_FILE  "collabvnc-server.exe"
+; The command-line tool (scripts, AI agents): installed with the server.
+!define CLI_FILE     "collabvnc.exe"
 !define REG_APP      "Software\CollabVNC"
 !define REG_UNINST   "Software\Microsoft\Windows\CurrentVersion\Uninstall\CollabVNC"
 !define SM_DIR       "$SMPROGRAMS\CollabVNC"
@@ -63,6 +67,20 @@ VIAddVersionKey "FileVersion" "${DISPLAY_VERSION}"
 VIAddVersionKey "FileDescription" "${APP_NAME} Setup"
 VIAddVersionKey "LegalCopyright" ""
 
+; The server security page's choices (see "Server security" below).
+Var SecDialog
+Var ChkPw
+Var Pw1
+Var Pw2
+Var ChkMcp
+Var ChkCmd
+Var WantPw
+Var NewPw
+Var WantMcp
+Var WantCmd
+Var HavePw
+Var ServerArgs
+
 ; ---------- Pages ----------
 !define MUI_ICON   "..\..\collabvnc-tauri\icons\icon.ico"
 !define MUI_UNICON "..\..\collabvnc-tauri\icons\icon.ico"
@@ -80,6 +98,8 @@ VIAddVersionKey "LegalCopyright" ""
 !insertmacro MUI_PAGE_COMPONENTS
 
 !insertmacro MUI_PAGE_DIRECTORY
+; The server's password, AI agents and commands: only when installing the server.
+Page custom SecurityShow SecurityLeave
 !insertmacro MUI_PAGE_INSTFILES
 
 !define MUI_FINISHPAGE_RUN
@@ -131,6 +151,8 @@ FunctionEnd
 !macroend
 !macro REMOVE_SERVER
   Delete "$INSTDIR\${SERVER_FILE}"
+  Delete "$INSTDIR\${CLI_FILE}"
+  Delete "${SM_DIR}\CollabVNC Server - AI agents (MCP).lnk"
   Delete "${SM_DIR}\CollabVNC Server.lnk"
   Delete "$SMSTARTUP\CollabVNC Server.lnk"
 !macroend
@@ -169,18 +191,20 @@ SectionGroup /e "CollabVNC server" SecServerGroup
     SectionIn 1 3
     SetOutPath "$INSTDIR"
     File "/oname=${SERVER_FILE}" "${SERVER_EXE}"
+    File "/oname=${CLI_FILE}" "${CLI_EXE}"
+    CreateDirectory "${SERVER_DATA}"
+    Call ApplySecurity
     ; The shortcut starts in the data folder (CreateShortcut takes the current
     ; SetOutPath as the working directory), and names it too, so the store and
     ; any logs stay out of the program folder.
-    CreateDirectory "${SERVER_DATA}"
     SetOutPath "${SERVER_DATA}"
-    CreateShortcut "${SM_DIR}\CollabVNC Server.lnk" "$INSTDIR\${SERVER_FILE}" '--data-dir "${SERVER_DATA}"' "$INSTDIR\${SERVER_FILE}" 0 SW_SHOWNORMAL "" "Share this computer's screen with CollabVNC"
+    CreateShortcut "${SM_DIR}\CollabVNC Server.lnk" "$INSTDIR\${SERVER_FILE}" "$ServerArgs" "$INSTDIR\${SERVER_FILE}" 0 SW_SHOWNORMAL "" "Share this computer's screen with CollabVNC"
     SetOutPath "$INSTDIR"
   SectionEnd
 
   Section /o "Start the server when I sign in" SecStartup
     SetOutPath "${SERVER_DATA}"
-    CreateShortcut "$SMSTARTUP\CollabVNC Server.lnk" "$INSTDIR\${SERVER_FILE}" '--data-dir "${SERVER_DATA}"' "$INSTDIR\${SERVER_FILE}" 0 SW_SHOWMINIMIZED
+    CreateShortcut "$SMSTARTUP\CollabVNC Server.lnk" "$INSTDIR\${SERVER_FILE}" "$ServerArgs" "$INSTDIR\${SERVER_FILE}" 0 SW_SHOWMINIMIZED
     SetOutPath "$INSTDIR"
   SectionEnd
 SectionGroupEnd
@@ -231,9 +255,180 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecClient} "The desktop app for viewing and controlling other computers, alone or together. Installs Microsoft's WebView2 runtime too if this PC doesn't have it."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "A CollabVNC shortcut on the desktop."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecServerGroup} "Shares this computer's screen, with chat, notes and drawing for everyone connected."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "Shares this computer's screen (ports 5900-5902, browser client on 8080). Runs in its own window; close it to stop sharing. Windows Firewall asks to allow it the first time."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "Shares this computer's screen (ports 5900-5902, browser client on 8080). Runs in its own window; close it to stop sharing. Windows Firewall asks to allow it the first time. Includes the collabvnc command-line tool. The next pages offer a password, AI agents and commands."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup} "Starts the server, minimised, every time you sign in to Windows."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+; ---------- Server security (a page of its own) ----------
+; All off unless turned on here. Running the installer again starts with the
+; current choices, and an empty password keeps the current one.
+
+
+Function SecurityShow
+  ${IfNot} ${SectionIsSelected} ${SecServer}
+    Abort  ; no server, nothing to ask
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Server security" "Who can connect to this computer, and what they can do. Everything here starts off."
+  nsDialogs::Create 1018
+  Pop $SecDialog
+  ${If} $SecDialog == error
+    Abort
+  ${EndIf}
+
+  StrCpy $HavePw 0
+  ${If} ${FileExists} "${SERVER_DATA}\login.json"
+    StrCpy $HavePw 1
+  ${EndIf}
+
+  ${NSD_CreateCheckbox} 0 0 100% 12u "&Require a password to view or control this computer"
+  Pop $ChkPw
+  ${NSD_OnClick} $ChkPw SecurityToggle
+  ${If} $HavePw == 1
+    ${NSD_CreateLabel} 12u 14u 100% 10u "A password is set. Leave these empty to keep it."
+  ${Else}
+    ${NSD_CreateLabel} 12u 14u 100% 10u "Everyone connecting is asked for it once. It's never stored, only a key made from it."
+  ${EndIf}
+  Pop $0
+  ${NSD_CreateLabel} 12u 28u 50u 10u "Password:"
+  Pop $0
+  ${NSD_CreatePassword} 64u 26u 140u 12u ""
+  Pop $Pw1
+  ${NSD_CreateLabel} 12u 44u 50u 10u "Again:"
+  Pop $0
+  ${NSD_CreatePassword} 64u 42u 140u 12u ""
+  Pop $Pw2
+
+  ${NSD_CreateCheckbox} 0 66u 100% 12u "Let &AI agents connect (MCP, at http://this-computer:8080/mcp, with a token)"
+  Pop $ChkMcp
+  ${NSD_CreateLabel} 12u 80u 100% 18u "For Claude and other agents: they connect straight to the server. The token is made at install; the Start menu gets a page with how to connect."
+  Pop $0
+
+  ${NSD_CreateCheckbox} 0 102u 100% 12u "Allow &commands and terminals on this computer"
+  Pop $ChkCmd
+  ${NSD_CreateLabel} 12u 116u 100% 18u "Run as you, with your rights. Needs the password (for people) or AI agents. Every command is logged."
+  Pop $0
+
+  ; The current choices, on a reinstall.
+  ${If} $HavePw == 1
+    ${NSD_Check} $ChkPw
+  ${EndIf}
+  ReadRegDWORD $0 HKCU "${REG_APP}" "ServerMcp"
+  ${If} $0 == 1
+    ${NSD_Check} $ChkMcp
+  ${EndIf}
+  ReadRegDWORD $0 HKCU "${REG_APP}" "ServerCommands"
+  ${If} $0 == 1
+    ${NSD_Check} $ChkCmd
+  ${EndIf}
+  Push 0
+  Call SecurityToggle
+  nsDialogs::Show
+FunctionEnd
+
+; The password boxes only while the box above them is ticked.
+Function SecurityToggle
+  Pop $0 ; the clicked control, when called as a click handler
+  ${NSD_GetState} $ChkPw $0
+  ${If} $0 == ${BST_CHECKED}
+    EnableWindow $Pw1 1
+    EnableWindow $Pw2 1
+  ${Else}
+    EnableWindow $Pw1 0
+    EnableWindow $Pw2 0
+  ${EndIf}
+FunctionEnd
+
+Function SecurityLeave
+  ${NSD_GetState} $ChkPw $WantPw
+  ${NSD_GetState} $ChkMcp $WantMcp
+  ${NSD_GetState} $ChkCmd $WantCmd
+  ${NSD_GetText} $Pw1 $NewPw
+  ${NSD_GetText} $Pw2 $1
+  ${If} $WantPw == ${BST_CHECKED}
+    ${If} $NewPw != $1
+      MessageBox MB_ICONEXCLAMATION "The two passwords are different."
+      Abort
+    ${EndIf}
+    ${If} $NewPw == ""
+    ${AndIf} $HavePw != 1
+      MessageBox MB_ICONEXCLAMATION "Type the password, or untick the box."
+      Abort
+    ${EndIf}
+    ${If} $NewPw != ""
+      StrLen $0 $NewPw
+      ${If} $0 < 4
+        MessageBox MB_ICONEXCLAMATION "The password must be at least 4 characters."
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $WantCmd == ${BST_CHECKED}
+  ${AndIf} $WantPw != ${BST_CHECKED}
+  ${AndIf} $WantMcp != ${BST_CHECKED}
+    MessageBox MB_ICONEXCLAMATION "Commands need a password (for people) or AI agents (MCP): without either, nobody could use them."
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; Runs in the Server section: set or clear the password, make the MCP token,
+; and put together the server's command line for its shortcuts.
+Function ApplySecurity
+  StrCpy $ServerArgs '--data-dir "${SERVER_DATA}"'
+  ${If} $WantPw == ${BST_CHECKED}
+    ${If} $NewPw != ""
+      DetailPrint "Setting the server's password..."
+      ; Through the environment, so it never appears on a command line.
+      System::Call 'Kernel32::SetEnvironmentVariable(t "COLLABVNC_PASSWORD", t "$NewPw")'
+      nsExec::ExecToLog '"$INSTDIR\${SERVER_FILE}" --data-dir "${SERVER_DATA}" --set-password'
+      Pop $0
+      System::Call 'Kernel32::SetEnvironmentVariable(t "COLLABVNC_PASSWORD", p 0)'
+      StrCpy $NewPw ""
+      ${If} $0 != 0
+        MessageBox MB_ICONEXCLAMATION "The password couldn't be set (error $0). Set it later with:$\r$\n$\r$\ncollabvnc-server --data-dir $\"${SERVER_DATA}$\" --set-password" /SD IDOK
+      ${EndIf}
+    ${EndIf}
+  ${ElseIf} ${FileExists} "${SERVER_DATA}\login.json"
+    DetailPrint "Removing the server's password..."
+    nsExec::ExecToLog '"$INSTDIR\${SERVER_FILE}" --data-dir "${SERVER_DATA}" --clear-password'
+    Pop $0
+  ${EndIf}
+
+  ${If} $WantMcp == ${BST_CHECKED}
+    StrCpy $ServerArgs '$ServerArgs --mcp'
+    WriteRegDWORD HKCU "${REG_APP}" "ServerMcp" 1
+    nsExec::ExecToStack '"$INSTDIR\${SERVER_FILE}" --data-dir "${SERVER_DATA}" --mcp-token'
+    Pop $0
+    Pop $1
+    ${TrimNewLines} "$1" $1
+    ${If} $0 == 0
+      ; How to connect an agent, with the token, a click away in the Start menu.
+      FileOpen $2 "${SERVER_DATA}\AI agents (MCP).txt" w
+      FileWrite $2 "Connect an AI agent to this computer's CollabVNC server$\r$\n$\r$\n"
+      FileWrite $2 "Address: http://<this computer's name or IP>:8080/mcp$\r$\n"
+      FileWrite $2 "Token:   $1$\r$\n$\r$\n"
+      FileWrite $2 "Claude Code:$\r$\n"
+      FileWrite $2 "  claude mcp add --transport http collabvnc http://<this computer>:8080/mcp --header $\"Authorization: Bearer $1$\"$\r$\n$\r$\n"
+      FileWrite $2 "Other agents: an MCP server over Streamable HTTP at that address, with the header$\r$\n"
+      FileWrite $2 "  Authorization: Bearer $1$\r$\n$\r$\n"
+      FileWrite $2 "Anyone with the token can use the agent tools: keep it private. It travels unencrypted,$\r$\n"
+      FileWrite $2 "so use this on a network you trust or over a VPN. A new token:$\r$\n"
+      FileWrite $2 "  collabvnc-server --data-dir $\"${SERVER_DATA}$\" --mcp-new-token$\r$\n"
+      FileClose $2
+      CreateShortcut "${SM_DIR}\CollabVNC Server - AI agents (MCP).lnk" "${SERVER_DATA}\AI agents (MCP).txt"
+    ${EndIf}
+  ${Else}
+    WriteRegDWORD HKCU "${REG_APP}" "ServerMcp" 0
+    Delete "${SM_DIR}\CollabVNC Server - AI agents (MCP).lnk"
+    Delete "${SERVER_DATA}\AI agents (MCP).txt"
+  ${EndIf}
+
+  ${If} $WantCmd == ${BST_CHECKED}
+    StrCpy $ServerArgs '$ServerArgs --allow-commands'
+    WriteRegDWORD HKCU "${REG_APP}" "ServerCommands" 1
+  ${Else}
+    WriteRegDWORD HKCU "${REG_APP}" "ServerCommands" 0
+  ${EndIf}
+FunctionEnd
 
 ; ---------- Callbacks ----------
 
@@ -263,6 +458,20 @@ Var ServerWas
 
 Function .onInit
   SetShellVarContext current
+  ; The server's current security, kept as it is unless the security page
+  ; changes it (a silent install never shows that page).
+  StrCpy $WantPw 0
+  ${If} ${FileExists} "${SERVER_DATA}\login.json"
+    StrCpy $WantPw 1
+  ${EndIf}
+  ReadRegDWORD $WantMcp HKCU "${REG_APP}" "ServerMcp"
+  ${If} $WantMcp != 1
+    StrCpy $WantMcp 0
+  ${EndIf}
+  ReadRegDWORD $WantCmd HKCU "${REG_APP}" "ServerCommands"
+  ${If} $WantCmd != 1
+    StrCpy $WantCmd 0
+  ${EndIf}
   ; An existing install: start with its parts ticked and nothing else.
   ReadRegStr $0 HKCU "${REG_APP}" "InstallDir"
   ${If} $0 != ""

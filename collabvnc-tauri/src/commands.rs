@@ -1,5 +1,7 @@
 use crate::clipboard::ClipboardBridge;
-use crate::collab::{CollabClient, MonitorInfo};
+use crate::collab::{CollabClient, Events, MonitorInfo};
+use collabvnc_core::collab_conn::{CollabError, KnownHosts};
+use tauri::Manager;
 use base64::Engine;
 use collabvnc_core::collab_wire::{
     ClientMsg, CollabChatMsg as ChatMsg, CollabNote as Note, CollabStroke as Stroke, FileEntry,
@@ -93,6 +95,19 @@ pub struct ConnectResult {
     pub collab: bool,
     /// True when browser-side tile decode is active (CollabVNC server only).
     pub browser_decode: bool,
+    /// Why the collab hub couldn't be used, when there is one but it refused
+    /// (None for a plain VNC server, which simply has none). `collab_error_kind`:
+    /// "identity" (its TLS identity changed), "password", "login", "other".
+    pub collab_error: Option<String>,
+    pub collab_error_kind: Option<String>,
+    /// The collab hub's port (to forget its identity).
+    pub hub_port: u16,
+    /// The collaboration channel is encrypted.
+    pub encrypted: bool,
+    /// Terminals on the host are allowed for this session.
+    pub commands: bool,
+    /// Admits the page's video socket (empty without a server password).
+    pub ticket: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -158,7 +173,13 @@ pub fn open_themes_dir(state: State<'_, AppState>) -> Result<(), String> {
         .map_err(|e| format!("{opener}: {e}"))
 }
 
+/// The server identities this app has seen (TLS, trusted on first use).
+fn known_hosts(state: &AppState) -> KnownHosts {
+    KnownHosts::new(data_root(state).ok().map(|d| d.join("known_hosts.json")))
+}
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn connect_vnc(
     host: String,
     port: u16,
@@ -167,6 +188,7 @@ pub async fn connect_vnc(
     collab_port: Option<u16>,
     name: Option<String>,
     browser_decode: Option<bool>,
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ConnectResult, String> {
     let config = collabvnc_vnc::vnc_client::VncClientConfig {
@@ -174,7 +196,7 @@ pub async fn connect_vnc(
         port,
         display: display.unwrap_or_else(|| ":0".to_string()),
         username: None,
-        password,
+        password: password.clone(),
         frame_rate: 60,
     };
 
@@ -241,16 +263,57 @@ pub async fn connect_vnc(
     // Non-fatal — plain VNC servers simply don't have one.
     let hub_port = collab_port.unwrap_or(port.saturating_add(1));
     let user = name.unwrap_or_else(|| "Guest".to_string());
-    let collab = match CollabClient::connect(&host, hub_port, &user).await {
-        Ok(c) => Some(Arc::new(c)),
-        Err(e) => {
-            tracing::info!("no collab hub at {}:{} ({})", host, hub_port, e);
-            None
-        }
-    };
-    let has_collab = collab.is_some();
-
     let sid = state.next_sid.fetch_add(1, Ordering::Relaxed);
+    // Terminal output and command notices go to the page as events.
+    let events: Events = {
+        let app = app.clone();
+        Arc::new(move |name: &str, mut payload: serde_json::Value| {
+            payload["sid"] = serde_json::json!(sid);
+            let _ = app.emit_all(name, payload);
+        })
+    };
+    let known = known_hosts(&state);
+    let (collab, collab_error, collab_error_kind) =
+        match CollabClient::connect(&host, hub_port, &user, password.as_deref(), &known, events).await {
+            Ok(c) => (Some(Arc::new(c)), None, None),
+            Err(CollabError::NotHub) => {
+                tracing::info!("no collab hub at {}:{}", host, hub_port);
+                (None, None, None)
+            }
+            Err(e) => {
+                let kind = match &e {
+                    CollabError::IdentityChanged { .. } | CollabError::TlsMissing { .. } => "identity",
+                    CollabError::PasswordRequired => "password",
+                    CollabError::LoginFailed(_) | CollabError::Unencrypted => "login",
+                    // Nothing listening there: a plain VNC server.
+                    CollabError::Other(_) => {
+                        tracing::info!("no collab hub at {}:{} ({})", host, hub_port, e);
+                        "none"
+                    }
+                    CollabError::NotHub => "none",
+                };
+                if kind == "none" {
+                    (None, None, None)
+                } else {
+                    tracing::warn!("collab hub at {}:{}: {}", host, hub_port, e);
+                    (None, Some(e.to_string()), Some(kind.to_string()))
+                }
+            }
+        };
+    let has_collab = collab.is_some();
+    // The server says what it offers right after the handshake.
+    if let Some(c) = &collab {
+        for _ in 0..30 {
+            if c.features.lock().unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    let encrypted = collab.as_ref().is_some_and(|c| c.tls);
+    let commands = collab.as_ref().is_some_and(|c| c.features().commands);
+    let ticket = collab.as_ref().map(|c| c.ticket.clone()).unwrap_or_default();
+
     state.sessions.lock().unwrap().insert(
         sid,
         SessionHandle {
@@ -271,7 +334,58 @@ pub async fn connect_vnc(
         height,
         collab: has_collab,
         browser_decode: has_browser_decode,
+        collab_error,
+        collab_error_kind,
+        hub_port,
+        encrypted,
+        commands,
+        ticket,
     })
+}
+
+/// Forget a server's TLS identity, so the next connection trusts the one it
+/// presents (after the server was reinstalled).
+#[tauri::command]
+pub fn forget_server_identity(host: String, port: u16, state: State<'_, AppState>) -> bool {
+    known_hosts(&state).forget(&format!("{}:{}", host, port))
+}
+
+// ---- Terminals on the host (servers that allow commands) ----
+// Output arrives as `term-output` events ({sid, term_id, data: base64}), the
+// end as `term-exit` ({sid, term_id, code, error}).
+
+fn collab_for_terminal(state: &AppState, sid: u32) -> Result<Arc<CollabClient>, String> {
+    let c = collab_of(state, sid).ok_or("This session has no collaboration channel")?;
+    if !c.features().commands {
+        return Err("This server doesn't allow terminals".into());
+    }
+    Ok(c)
+}
+
+#[tauri::command]
+pub fn term_open(sid: u32, term_id: String, cols: u16, rows: u16, state: State<'_, AppState>) -> Result<(), String> {
+    collab_for_terminal(&state, sid)?.send(ClientMsg::TermOpen { term_id, cols, rows, shell: None });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn term_input(sid: u32, term_id: String, data: String, state: State<'_, AppState>) -> Result<(), String> {
+    collab_for_terminal(&state, sid)?.send(ClientMsg::TermInput { term_id, data });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn term_resize(sid: u32, term_id: String, cols: u16, rows: u16, state: State<'_, AppState>) -> Result<(), String> {
+    collab_for_terminal(&state, sid)?.send(ClientMsg::TermResize { term_id, cols, rows });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn term_close(sid: u32, term_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(c) = collab_of(&state, sid) {
+        c.send(ClientMsg::TermClose { term_id });
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -345,6 +459,9 @@ pub fn send_input(
 ) -> Result<(), String> {
     let sessions = state.sessions.lock().unwrap();
     let h = sessions.get(&sid).ok_or("No such session")?;
+    if let Some(c) = &h.collab {
+        c.activity();
+    }
     h.input_tx
         .send(InputEvent::Pointer { buttons: button_mask, x, y })
         .map_err(|_| "Input channel closed".to_string())
@@ -359,9 +476,21 @@ pub fn send_key(
 ) -> Result<(), String> {
     let sessions = state.sessions.lock().unwrap();
     let h = sessions.get(&sid).ok_or("No such session")?;
+    if let Some(c) = &h.collab {
+        c.activity();
+    }
     h.input_tx
         .send(InputEvent::Key { down, keysym })
         .map_err(|_| "Input channel closed".to_string())
+}
+
+/// Who else has used the host's mouse or keyboard recently. Null until the
+/// server has said (or when it never does: no hub, or an older server).
+#[tauri::command]
+pub fn who_is_using(sid: u32, state: State<'_, AppState>) -> Result<Option<crate::collab::InUse>, String> {
+    let sessions = state.sessions.lock().unwrap();
+    let h = sessions.get(&sid).ok_or("No such session")?;
+    Ok(h.collab.as_ref().and_then(|c| c.in_use.lock().unwrap().clone()))
 }
 
 #[tauri::command]

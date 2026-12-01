@@ -9,6 +9,8 @@ pub mod chat;
 pub mod annotation;
 pub mod session;
 pub mod collab_wire;
+pub mod auth;
+pub mod collab_conn;
 pub mod theme;
 pub mod version;
 

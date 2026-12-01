@@ -2,7 +2,7 @@
 
 A modern, sleek web-based remote desktop application with real-time collaboration features.
 
-![CollabVNC](https://img.shields.io/badge/CollabVNC-alpha%200.0.5-333333)
+![CollabVNC](https://img.shields.io/badge/CollabVNC-alpha%200.0.6-333333)
 ![Rust](https://img.shields.io/badge/Rust-1.75+-orange)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-1.5+-red)
@@ -52,6 +52,17 @@ A modern, sleek web-based remote desktop application with real-time collaboratio
 - **Annotations**: Draw and collaborate with text, shapes, and freehand
 - **Cursor Colors**: Distinct cursor colors for each user
 - **User Tracking**: See who's connected to your session
+- **Who's Using It**: Joining a computer someone has used in the last few
+  minutes, or someone else starting to use it, shows who (`--in-use-minutes`)
+- **Terminal**: A real shell on the host, in a panel, for logged-in viewers
+  when the server allows commands
+
+### 🤖 AI Agents (MCP)
+The server is itself an MCP server (`--mcp`): agents connect straight to it
+and run commands, use files, chat, see and control the screen, list and focus
+windows, read a window's controls from the accessibility tree, wait for the
+screen to settle, and ask the people watching. The `collabvnc` command-line
+tool does the same from scripts. See [SERVER.md](SERVER.md).
 
 ### 🔧 Modern Tooling
 - **TypeScript**: Type-safe frontend development
@@ -246,7 +257,7 @@ The frontend emits these events:
 
 ## 🏷️ Versioning
 
-The current release is **Alpha 0.0.5** (git tag `v0.0.5-alpha`). The desktop
+The current release is **Alpha 0.0.6** (git tag `v0.0.6-alpha`). The desktop
 client shows its version beside the wordmark; the browser client shows the
 host's in the collab panel; `collabvnc-server --version` prints it, and the
 server logs it at startup.
@@ -320,10 +331,15 @@ The application follows a clean, modular architecture:
 
 ## 🔐 Security
 
-- WebSocket encryption (future TLS support)
-- Input control token system (future)
-- Authentication (username/password)
-- Session encryption (future)
+All optional and off by default; the installers offer them. None of it touches
+the pixel or video streams, so streaming is just as fast with it on.
+
+- **Password**: asked once per connection, on every port (PBKDF2 key, challenge
+  and response; standard VNC viewers use VNC authentication)
+- **Encrypted collaboration channel**: TLS with a certificate the server makes,
+  trusted on first use like SSH
+- **Commands and terminals**: only with `--allow-commands`, only for logged-in
+  viewers and MCP agents, every one written to an audit log
 
 ## 🤝 Contributing
 

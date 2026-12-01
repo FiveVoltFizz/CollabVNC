@@ -1,0 +1,23 @@
+[package]
+name = "collabvnc-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Use a CollabVNC server from the command line, scripts and AI agents (MCP)"
+
+[[bin]]
+name = "collabvnc"
+path = "src/main.rs"
+
+[dependencies]
+collabvnc-core = { path = "../collabvnc-core" }
+collabvnc-vnc = { path = "../collabvnc-vnc" }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+base64 = { workspace = true }
+rpassword = "7"

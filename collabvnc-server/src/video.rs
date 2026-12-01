@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use futures_util::SinkExt;
+use anyhow::{bail, Context, Result};
+use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
@@ -99,8 +99,12 @@ impl VideoSink {
 }
 
 /// Bind the video WebSocket on `addr` and return the sink encoders feed.
-/// Returns once listening; viewers are served in the background.
-pub async fn start_server(addr: &str) -> Result<VideoSink> {
+/// Returns once listening; viewers are served in the background. With a
+/// server password, a viewer's first message must be the ticket its login
+/// on the collaboration channel or the browser socket gave it:
+/// `{"type":"auth","ticket":"..."}`. That's checked once; frames are never
+/// touched.
+pub async fn start_server(addr: &str, security: Arc<crate::security::Security>) -> Result<VideoSink> {
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot bind video listener on {}", addr))?;
@@ -118,9 +122,10 @@ pub async fn start_server(addr: &str) -> Result<VideoSink> {
                 }
             };
             let sink = accept_sink.clone();
+            let security = security.clone();
             tokio::spawn(async move {
                 info!("video viewer connected: {}", peer);
-                if let Err(e) = serve_viewer(stream, sink).await {
+                if let Err(e) = serve_viewer(stream, sink, security).await {
                     info!("video viewer {} ended: {}", peer, e);
                 }
             });
@@ -139,10 +144,28 @@ impl Drop for ViewerGuard {
     }
 }
 
-async fn serve_viewer(stream: tokio::net::TcpStream, sink: VideoSink) -> Result<()> {
+async fn serve_viewer(
+    stream: tokio::net::TcpStream,
+    sink: VideoSink,
+    security: Arc<crate::security::Security>,
+) -> Result<()> {
     stream.set_nodelay(true).ok();
     let ws = tokio_tungstenite::accept_async(stream).await?;
-    let (mut write, _read) = futures_util::StreamExt::split(ws);
+    let (mut write, mut read) = ws.split();
+    if security.required() {
+        let first = tokio::time::timeout(Duration::from_secs(10), read.next()).await;
+        let ok = match first {
+            Ok(Some(Ok(Message::Text(t)))) => serde_json::from_str::<serde_json::Value>(&t)
+                .ok()
+                .and_then(|v| v.get("ticket").and_then(|t| t.as_str()).map(|t| security.ticket_ok(t)))
+                .unwrap_or(false),
+            _ => false,
+        };
+        if !ok {
+            let _ = write.send(Message::Text(r#"{"type":"auth_failed"}"#.to_string())).await;
+            bail!("no valid ticket");
+        }
+    }
 
     let mut rx = sink.tx.subscribe();
     sink.viewers.fetch_add(1, Ordering::Relaxed);

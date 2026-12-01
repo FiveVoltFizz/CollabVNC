@@ -24,6 +24,19 @@ window to stop sharing. The first time it runs, Windows Firewall asks to allow
 it. There's also an option to start it, minimised, when you sign in. Its data
 (chat, notes) is kept in `%LOCALAPPDATA%\CollabVNC\Server`.
 
+When the server is ticked, a **Server security** page follows. Everything on
+it is off unless you tick it:
+
+- **Require a password.** Type it twice. On a reinstall, leave the boxes empty
+  to keep the current password, or untick the option to remove it.
+- **Let AI agents connect (MCP).** The Start menu gets
+  **CollabVNC Server - AI agents (MCP)**, a page with the address, the token
+  and the command to connect Claude Code.
+- **Allow commands and terminals.** This needs one of the other two.
+
+See [SERVER.md](../SERVER.md#password-ai-agents-and-commands). The
+`collabvnc` command-line tool is installed next to the server.
+
 To remove it, use **Settings → Apps → Installed apps → CollabVNC**, or
 **Start → Uninstall CollabVNC**. It asks whether to delete your settings too.
 
@@ -41,6 +54,16 @@ One package for Apple silicon and Intel Macs.
    ```bash
    xattr -dr com.apple.quarantine /Applications/CollabVNC.app
    ```
+
+The **CollabVNC server** item on the **Installation Type** step has three
+options under it, all off unless ticked:
+
+- **Require a password.** The start script asks you to choose it the first time.
+- **Let AI agents connect (MCP).** The start script shows the address and token.
+- **Allow commands and terminals.**
+
+Installing again with a different set replaces the options, but a password,
+once set, stays: remove it with `collabvnc-server --clear-password`.
 
 The server is in **Applications → CollabVNC Server**. Open **Start CollabVNC
 Server** to share; it runs in a Terminal window, and closing that window or
@@ -89,7 +112,7 @@ The Client / Server choice is defined in
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds both
 installers on GitHub's Windows and macOS runners:
 
-- **Push a version tag** (`v0.0.5-alpha`) to get a **draft pre-release** with
+- **Push a version tag** (`v0.0.6-alpha`) to get a **draft pre-release** with
   both installers attached. Check it, then publish it.
 - **Run it by hand** (Actions → Release installers → Run workflow) to build the
   installers as workflow artifacts only.

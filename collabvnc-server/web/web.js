@@ -28,6 +28,160 @@ function setStatus(text, on) {
   if (on) hideTimer = setTimeout(() => statusEl.classList.add('hide'), 1500);
 }
 
+// ---------- Login (only when the host has a password) ----------
+// The host never sees the password: it sends a challenge, and the page
+// answers with HMAC-SHA256(key, challenge), the key being PBKDF2-HMAC-SHA256
+// of the password (collabvnc_core::auth). Pages served over plain http:// may
+// not use crypto.subtle, so SHA-256 is here too; crypto.subtle is used where
+// it's allowed (localhost), being faster.
+
+const SHA_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+const SHA_IV = new Uint32Array([
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+]);
+
+function shaBlock(H, W, b, o) {
+  for (let i = 0; i < 16; i++) {
+    const j = o + 4 * i;
+    W[i] = (b[j] << 24) | (b[j + 1] << 16) | (b[j + 2] << 8) | b[j + 3];
+  }
+  for (let i = 16; i < 64; i++) {
+    const x = W[i - 15], y = W[i - 2];
+    const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+    const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+    W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
+  }
+  let a = H[0], bb = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+  for (let i = 0; i < 64; i++) {
+    const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+    const t1 = (h + S1 + ((e & f) ^ (~e & g)) + SHA_K[i] + W[i]) | 0;
+    const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+    const t2 = (S0 + ((a & bb) ^ (a & c) ^ (bb & c))) | 0;
+    h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = bb; bb = a; a = (t1 + t2) | 0;
+  }
+  H[0] = (H[0] + a) | 0; H[1] = (H[1] + bb) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+  H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+}
+
+// SHA-256 of `msg`, carrying on from state `H0` after `done` bytes (whole
+// blocks) were already hashed.
+function shaFrom(H0, done, msg, W) {
+  const H = H0.slice();
+  const len = msg.length;
+  const total = ((len + 9 + 63) >> 6) << 6;
+  const buf = new Uint8Array(total);
+  buf.set(msg);
+  buf[len] = 0x80;
+  const bits = (done + len) * 8;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(total - 8, Math.floor(bits / 4294967296));
+  dv.setUint32(total - 4, bits >>> 0);
+  for (let o = 0; o < total; o += 64) shaBlock(H, W, buf, o);
+  const out = new Uint8Array(32);
+  const ov = new DataView(out.buffer);
+  for (let i = 0; i < 8; i++) ov.setUint32(i * 4, H[i]);
+  return out;
+}
+
+function sha256(msg) { return shaFrom(SHA_IV, 0, msg, new Uint32Array(64)); }
+
+// An HMAC-SHA256 key with its padded first blocks already hashed, so each
+// HMAC costs two blocks, not four (PBKDF2 does 200 000 of them).
+function hmacKey(key) {
+  const k = new Uint8Array(64);
+  k.set(key.length > 64 ? sha256(key) : key);
+  const W = new Uint32Array(64);
+  const hi = SHA_IV.slice(), ho = SHA_IV.slice();
+  shaBlock(hi, W, k.map((x) => x ^ 0x36), 0);
+  shaBlock(ho, W, k.map((x) => x ^ 0x5c), 0);
+  return { hi, ho, W };
+}
+function hmac(st, msg) { return shaFrom(st.ho, 64, shaFrom(st.hi, 64, msg, st.W), st.W); }
+
+async function pbkdf2(password, salt, iterations) {
+  const pw = new TextEncoder().encode(password);
+  if (window.isSecureContext && window.crypto && crypto.subtle) {
+    try {
+      const k = await crypto.subtle.importKey('raw', pw, 'PBKDF2', false, ['deriveBits']);
+      return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, k, 256));
+    } catch (_) { /* fall through to the script version */ }
+  }
+  const st = hmacKey(pw);
+  const first = new Uint8Array(salt.length + 4);
+  first.set(salt);
+  first[salt.length + 3] = 1; // block 1, big-endian
+  let u = hmac(st, first);
+  const t = u.slice();
+  for (let i = 1; i < iterations; i++) {
+    u = hmac(st, u);
+    for (let j = 0; j < 32; j++) t[j] ^= u[j];
+  }
+  return t;
+}
+
+function hexBytes(h) {
+  const out = new Uint8Array(h.length >> 1);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
+  return out;
+}
+function bytesHex(b) { return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(''); }
+
+// The answer to a challenge (hex) for someone holding `key`.
+function loginProof(key, challengeHex) {
+  const ctx = new TextEncoder().encode('collabvnc-login-v1:');
+  const ch = hexBytes(challengeHex);
+  const msg = new Uint8Array(ctx.length + ch.length);
+  msg.set(ctx);
+  msg.set(ch, ctx.length);
+  return bytesHex(hmac(hmacKey(key), msg));
+}
+
+// The key, once the person has typed the password: kept for this tab (both
+// sockets use it, and reconnecting shouldn't ask again). Per salt, so a new
+// password on the host asks afresh.
+let loginKey = null, loginSalt = '';
+let keyWaiters = [];
+function keyStoreName(salt) { return 'collabvnc.key:' + location.host + ':' + salt; }
+function forgetLoginKey() {
+  if (loginSalt) { try { sessionStorage.removeItem(keyStoreName(loginSalt)); } catch (_) {} }
+  loginKey = null;
+}
+// The key for this host's password: remembered, or asked for.
+function loginKeyFor(salt, iterations) {
+  if (loginKey && loginSalt === salt) return Promise.resolve(loginKey);
+  try {
+    const kept = sessionStorage.getItem(keyStoreName(salt));
+    if (kept) { loginKey = hexBytes(kept); loginSalt = salt; return Promise.resolve(loginKey); }
+  } catch (_) {}
+  return new Promise((resolve) => {
+    keyWaiters.push(resolve);
+    showLogin(null, salt, iterations); // keeps a "wrong password" from the last try
+  });
+}
+let loginAsk = null;
+function showLogin(error, salt, iterations) {
+  if (salt) loginAsk = { salt, iterations };
+  if (error !== null) $('loginErr').textContent = error || '';
+  $('loginOverlay').hidden = false;
+  $('loginPw').disabled = false;
+  $('loginGo').disabled = false;
+  setTimeout(() => $('loginPw').focus(), 0);
+}
+function loginAccepted() { $('loginOverlay').hidden = true; $('loginErr').textContent = ''; }
+function loginRefused(reason) {
+  forgetLoginKey();
+  showLogin(reason === 'wrong password' ? 'Wrong password. Try again.' : (reason || 'Not accepted.'));
+}
+
 function connect() {
   const url = 'ws://' + location.hostname + ':' + window.WS_PORT;
   setStatus('Connecting…', false);
@@ -52,6 +206,17 @@ function connect() {
   ws.onmessage = (ev) => {
     if (typeof ev.data === 'string') {
       let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+      // The host has a password: prove we know it, once per connection.
+      if (m.t === 'auth') {
+        const sock = ws;
+        setStatus('Password needed', false);
+        loginKeyFor(m.salt, m.iter).then((key) => {
+          if (sock.readyState === 1) sock.send(JSON.stringify({ t: 'auth', proof: loginProof(key, m.challenge) }));
+        });
+        return;
+      }
+      if (m.t === 'auth_ok') { loginAccepted(); setStatus('Connected', true); return; }
+      if (m.t === 'auth_fail') { loginRefused(m.reason); return; }
       if (m.t === 'hello') {
         if (m.v) {
           $('appVersion').textContent = 'CollabVNC ' + m.v;
@@ -144,7 +309,15 @@ async function handleTileBatch(buf) {
 
 // ---------- Input ----------
 
-function send(obj) { if (connected && ws) ws.send(JSON.stringify(obj)); }
+// The last pointer position sent, so a button can be let go of where it is.
+let lastPtr = { x: 0, y: 0 };
+function send(obj) {
+  if (obj.t === 'ptr') lastPtr = { x: obj.x, y: obj.y };
+  if (connected && ws) {
+    ws.send(JSON.stringify(obj));
+    if (obj.t === 'ptr' || obj.t === 'key') noteActivity();
+  }
+}
 
 const cursorEl = document.getElementById('cursor');
 
@@ -172,6 +345,9 @@ canvas.addEventListener('mousedown', (e) => {
   if (panView) { mousePanning = true; beginPan(e.clientX, e.clientY); e.preventDefault(); return; }
   if (noteMode) { placeNote(e); return; }   // collab: drop a sticky note
   if (drawMode) return;                      // collab: drawing handled on the overlay
+  // Left, middle and right only: RFB's next bits are the wheel, so the back
+  // and forward buttons would otherwise read as a held scroll.
+  if (e.button > 2) return;
   buttons |= (1 << e.button);
   const p = fbCoords(e); send({ t: 'ptr', buttons, x: p.x, y: p.y });
   e.preventDefault();
@@ -180,7 +356,7 @@ canvas.addEventListener('mousedown', (e) => {
 // reach the host, or it stays held down there and the next click is lost.
 window.addEventListener('mouseup', (e) => {
   if (panView) { mousePanning = false; return; }
-  if (noteMode || drawMode || !(buttons & (1 << e.button))) return;
+  if (e.button > 2 || !(buttons & (1 << e.button))) return;
   buttons &= ~(1 << e.button);
   const p = fbCoords(e); send({ t: 'ptr', buttons, x: p.x, y: p.y });
 });
@@ -512,51 +688,84 @@ function keysymFor(e) {
   return null;
 }
 
-// Every key the host has been told is down and not yet released.
-const hostDown = new Set();
+// Every key the host has been told is down and not yet released, by physical
+// key (e.code) → the keysym sent for it. A key-up sends that same keysym.
+// Deciding afresh at key-up went wrong: Shift+A goes down as "A" but, with
+// Shift let go first, comes up as "a", and the host kept "A" held.
+const hostDown = new Map();
 // macOS: keys pressed while ⌘ is held. WebKit never delivers the keyup of a key
 // released under ⌘, so without this ⌘C leaves "c" down on the host — repeating
 // until something else happens to release it.
 const underCmd = new Set();
-function releaseHostKeys(keys) {
-  for (const k of keys) { send({ t: 'key', down: false, keysym: k }); hostDown.delete(k); }
+function keyId(e, sym) { return e.code || 'sym:' + sym; }
+function releaseHostKeys(ids) {
+  for (const id of ids) {
+    if (!hostDown.has(id)) continue;
+    send({ t: 'key', down: false, keysym: hostDown.get(id) });
+    hostDown.delete(id);
+  }
 }
 
-function onKey(e, down) {
+// Let go of every key and button held on the host, newest first. For whenever
+// their releases can't reach the canvas: the window or the canvas losing focus
+// mid-chord (⌘Tab, Alt+Tab, a click on the toolbar), the tab going to the
+// background. A Ctrl left held on the host turns every click and keystroke
+// after it into a shortcut, so input there seems to stop working.
+function releaseHostInput() {
+  releaseHostKeys([...hostDown.keys()].reverse());
+  underCmd.clear();
+  if (buttons) { buttons = 0; send({ t: 'ptr', buttons: 0, x: lastPtr.x, y: lastPtr.y }); }
+}
+
+function onKeyDown(e) {
   if (e.key === 'Escape' && (noteMode || drawMode)) {
-    if (down) { setNoteMode(false); setDrawMode(false); }
+    setNoteMode(false); setDrawMode(false);
     e.preventDefault();
     return;
   }
   const sym = keysymFor(e);
   if (sym === null) return;
   e.preventDefault();
-  // Releasing a modifier on the physical keyboard releases it on the host too,
-  // even if a latched on-screen modifier was the one holding it down.
-  if (!down) forgetMod(sym);
-  if (IS_MAC) {
-    if (e.key === 'Meta') {
-      // Release what WebKit will never send a keyup for BEFORE ⌘ (→ Ctrl) comes
-      // up, so the host sees c-up then Ctrl-up: a clean chord.
-      if (!down) { releaseHostKeys([...underCmd].reverse()); underCmd.clear(); }
-    } else if (e.metaKey) {
-      if (down) underCmd.add(sym); else underCmd.delete(sym);
-    }
-  }
-  if (down) hostDown.add(sym); else hostDown.delete(sym);
-  send({ t: 'key', down, keysym: sym });
+  const id = keyId(e, sym);
+  // An auto-repeat after a modifier changed (Shift let go while A repeats)
+  // sends a different keysym; let go of the old one first.
+  if (hostDown.has(id) && hostDown.get(id) !== sym) releaseHostKeys([id]);
+  if (IS_MAC && e.key !== 'Meta' && e.metaKey) underCmd.add(id);
+  hostDown.set(id, sym);
+  send({ t: 'key', down: true, keysym: sym });
 }
 
-// Leaving the window mid-chord — ⌘Tab on a Mac, Alt+Tab on Windows — sends the
-// keyups to whatever took focus, never to us. Release everything still held on
-// the host, newest first, or it stays held there.
-window.addEventListener('blur', () => {
-  if (!hostDown.size) return;
-  releaseHostKeys([...hostDown].reverse());
-  underCmd.clear();
-});
-canvas.addEventListener('keydown', (e) => onKey(e, true));
-canvas.addEventListener('keyup', (e) => onKey(e, false));
+// Key-ups are taken on the window, before anything else: a key pressed on the
+// canvas must come up on the host wherever focus went in between.
+function onKeyUp(e) {
+  if (e.key === 'Escape' && (noteMode || drawMode)) { e.preventDefault(); return; }
+  const sym = keysymFor(e);
+  const id = sym === null ? e.code : keyId(e, sym);
+  if (!id || !hostDown.has(id)) return;
+  e.preventDefault();
+  // Releasing a modifier on the physical keyboard releases it on the host too,
+  // even if a latched on-screen modifier was the one holding it down.
+  forgetMod(hostDown.get(id));
+  if (IS_MAC && e.key === 'Meta') {
+    // Release what WebKit will never send a keyup for BEFORE ⌘ (→ Ctrl) comes
+    // up, so the host sees c-up then Ctrl-up: a clean chord.
+    releaseHostKeys([...underCmd].reverse());
+    underCmd.clear();
+  } else {
+    underCmd.delete(id);
+  }
+  releaseHostKeys([id]);
+}
+
+// Leaving the window mid-chord sends the key-ups to whatever took focus, never
+// to us; a phone switching apps mid-drag may never send the touchend.
+window.addEventListener('blur', releaseHostInput);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseHostInput(); });
+canvas.addEventListener('keydown', onKeyDown);
+window.addEventListener('keyup', onKeyUp, true);
+// Focus leaving the canvas (a click on the toolbar or chat mid-chord) takes
+// the key-ups with it.
+canvas.addEventListener('focusout', releaseHostInput);
 
 // Local clipboard → remote: a paste (Ctrl+V) hands us the text without a
 // permission prompt; sync it so the forwarded Ctrl+V pastes it on the host.
@@ -699,12 +908,12 @@ function fmtSize(n) {
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
   return (i === 0 ? v : v.toFixed(1)) + ' ' + u[i];
 }
-function toast(msg, kind) {
+function toast(msg, kind, ms) {
   const t = document.createElement('div');
   t.className = 'toast' + (kind ? ' ' + kind : '');
   t.textContent = msg;
   $('toasts').appendChild(t);
-  setTimeout(() => t.remove(), 4000);
+  setTimeout(() => t.remove(), ms || 4000);
 }
 
 // ---------- Connection ----------
@@ -712,8 +921,15 @@ function toast(msg, kind) {
 function connectCollab() {
   const url = 'ws://' + location.hostname + ':' + window.WS_PORT + '/collab';
   cws = new WebSocket(url);
-  cws.onopen = () => { cReady = true; sendC({ type: 'hello', name: userName || 'Guest' }); };
-  cws.onclose = () => { cReady = false; setTimeout(connectCollab, 1500); };
+  // Ready at the first Sync: a host with a password asks for it first, and
+  // takes nothing else until it has it.
+  cws.onopen = () => {};
+  cws.onclose = () => {
+    cReady = false;
+    inUseList = undefined;
+    setCommandsAllowed(false);
+    setTimeout(connectCollab, 1500);
+  };
   cws.onerror = () => {};
   cws.onmessage = (ev) => { if (typeof ev.data === 'string') handleCollab(ev.data); };
 }
@@ -722,7 +938,32 @@ function sendC(obj) { if (cReady && cws) cws.send(JSON.stringify(obj)); }
 function handleCollab(line) {
   let m; try { m = JSON.parse(line); } catch (_) { return; }
   switch (m.type) {
+    case 'auth_required': {
+      const sock = cws;
+      loginKeyFor(m.salt, m.iterations).then((key) => {
+        if (sock.readyState === 1) sock.send(JSON.stringify({ type: 'auth', proof: loginProof(key, m.challenge) }));
+      });
+      return;
+    }
+    case 'auth_ok': loginAccepted(); return;
+    case 'auth_failed': loginRefused(m.reason); return;
+    case 'features':
+      setCommandsAllowed(!!m.commands);
+      myClientId = m.client_id == null ? null : m.client_id;
+      return;
+    case 'in_use': inUseUpdate(m.users || []); return;
+    case 'term_output': if (term && m.term_id === termId) term.write(b64ToBytes(m.data)); return;
+    case 'term_exit':
+      if (term && m.term_id === termId) {
+        termAlive = false;
+        sendC({ type: 'term_close', term_id: termId });
+        term.write('\r\n\x1b[2m[' + (m.error ? 'the terminal closed: ' + m.error : 'the shell ended') +
+          '. Press Enter for a new one.]\x1b[0m\r\n');
+      }
+      return;
+    case 'command_notice': toast(m.user + ' ' + m.what); return;
     case 'sync':
+      if (!cReady) { cReady = true; sendC({ type: 'hello', name: userName || 'Guest' }); }
       chat = m.chat || []; notesData = m.notes || []; strokesData = m.strokes || [];
       renderChat(); renderNotes(); renderStrokes(); renderPresence(m.users || []);
       break;
@@ -769,11 +1010,62 @@ function handleCollab(line) {
 
 // ---------- Presence ----------
 
+let presenceUsers = [];
 function renderPresence(users) {
+  presenceUsers = users;
   const el = $('presenceList');
-  el.textContent = '● shared session · ' + (users.length ? users.length + ' online: ' + users.join(', ') : 'online');
+  const inUse = inUseList || [];
+  el.textContent = '● shared session · ' + (users.length ? users.length + ' online: ' + users.join(', ') : 'online') +
+    (inUse.length ? ' · in use by ' + inUse.map(inUseWho).join(', ') : '');
   el.title = users.join(', ');
   el.classList.add('live');
+}
+
+// ---------- Who's using the computer ----------
+// While this viewer's person uses the screen, the server hears so every few
+// seconds; it tells everyone who has used it in the last few minutes. Joining
+// while someone is, or someone else starting, shows who.
+
+let myClientId = null;
+let inUseList; // undefined: not heard since (re)joining
+let lastActivity = 0;
+
+function noteActivity() {
+  const now = Date.now();
+  if (!cReady || now - lastActivity < 5000) return;
+  lastActivity = now;
+  sendC({ type: 'activity' });
+}
+
+function inUseWho(u) {
+  if (u.kind === 'local') return u.name + ' (at the computer)';
+  if (u.kind === 'vnc') return 'someone in a VNC viewer';
+  return u.name; // agents' names already end in "(AI)"
+}
+
+function inUseAgo(secs) {
+  if (secs < 5) return 'just now';
+  if (secs < 60) return secs + ' s ago';
+  return Math.round(secs / 60) + ' min ago';
+}
+
+function inUseKey(u) { return u.kind + '|' + u.name + '|' + (u.client_id == null ? '' : u.client_id); }
+
+function inUseUpdate(all) {
+  // Leave this viewer out; and when the page comes from this computer itself,
+  // whoever is at it is the person reading this.
+  const here = /^(localhost|127\.|\[?::1\]?$)/i.test(location.hostname);
+  const users = all.filter((u) => !(u.client_id != null && u.client_id === myClientId) && !(here && u.kind === 'local'));
+  const before = inUseList;
+  inUseList = users;
+  renderPresence(presenceUsers);
+  const fresh = before === undefined ? users : users.filter((u) => !before.some((b) => inUseKey(b) === inUseKey(u)));
+  if (!fresh.length) return;
+  if (before === undefined) {
+    toast('In use: ' + fresh.map((u) => inUseWho(u) + ', ' + inUseAgo(u.idle_secs)).join('; '), 'in-use', 9000);
+  } else {
+    toast(fresh.map(inUseWho).join(', ') + ' started using this computer', 'in-use', 7000);
+  }
 }
 function myName() { return userName || 'Guest'; }
 
@@ -1183,8 +1475,9 @@ function togglePanel(show) {
 // Lit: Chat while the panel shows chat or notes, Files while it shows files.
 function syncPanelButtons() {
   const open = !$('panel').classList.contains('hidden');
-  $('vbCollab').classList.toggle('active', open && panelTab !== 'files');
+  $('vbCollab').classList.toggle('active', open && panelTab !== 'files' && panelTab !== 'term');
   $('vbFiles').classList.toggle('active', open && panelTab === 'files');
+  $('vbTerm').classList.toggle('active', open && panelTab === 'term');
 }
 function activateTab(name) {
   panelTab = name;
@@ -1192,9 +1485,53 @@ function activateTab(name) {
   $('paneChat').classList.toggle('hidden', name !== 'chat');
   $('paneNotes').classList.toggle('hidden', name !== 'notes');
   $('paneFiles').classList.toggle('hidden', name !== 'files');
+  $('paneTerm').classList.toggle('hidden', name !== 'term');
+  $('panel').classList.toggle('wide', name === 'term');
   if (name === 'files' && !$('ftList').childElementCount) ftList('');
+  if (name === 'term') termShow();
   syncPanelButtons();
+  applyScale();
 }
+
+// ---------- Terminal on the host (when the host allows commands) ----------
+let term = null, termFit = null, termId = '', termAlive = false;
+function setCommandsAllowed(on) {
+  $('termTab').hidden = !on;
+  $('vbTerm').hidden = !on;
+  if (!on && panelTab === 'term') activateTab('chat');
+}
+function termShow() {
+  if (!term) {
+    if (typeof Terminal === 'undefined' || typeof FitAddon === 'undefined') { toast('The terminal could not load', 'error'); return; }
+    term = new Terminal({
+      fontFamily: '"Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace',
+      fontSize: 13, cursorBlink: true, scrollback: 5000,
+      theme: { background: '#0b0d10', foreground: '#e6e6e6', cursor: '#e6e6e6' },
+    });
+    termFit = new FitAddon.FitAddon();
+    term.loadAddon(termFit);
+    term.open($('termBox'));
+    term.onData((d) => {
+      if (!termAlive) { if (d === '\r') termStart(); return; }
+      sendC({ type: 'term_input', term_id: termId, data: d });
+    });
+    term.onResize(({ cols, rows }) => { if (termAlive) sendC({ type: 'term_resize', term_id: termId, cols, rows }); });
+    new ResizeObserver(() => { if (panelTab === 'term') { try { termFit.fit(); } catch (_) {} } }).observe($('termBox'));
+    requestAnimationFrame(() => { try { termFit.fit(); } catch (_) {} termStart(); });
+  } else {
+    requestAnimationFrame(() => { try { termFit.fit(); } catch (_) {} });
+  }
+  setTimeout(() => term && term.focus(), 0);
+}
+function termStart() {
+  if (termAlive) sendC({ type: 'term_close', term_id: termId });
+  termId = 'term-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  termAlive = true;
+  term.reset();
+  sendC({ type: 'term_open', term_id: termId, cols: term.cols, rows: term.rows });
+}
+$('termRestart').addEventListener('click', () => { if (term) { termStart(); term.focus(); } });
+$('vbTerm').addEventListener('click', () => panelButton(() => panelTab === 'term', 'term'));
 // Open the panel on a tab, or close it if it's already showing that one.
 function panelButton(isMine, tab) {
   if (!$('panel').classList.contains('hidden') && isMine()) { togglePanel(false); return; }
@@ -2406,4 +2743,22 @@ window.addEventListener('blur', () => { if (!dmPinned) hideDeskmap(); });
 document.body.classList.add('fit');
 applyScale();
 
+// The password form (wired at the end: `$` is declared further down).
+function wireLogin() {
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pw = $('loginPw').value;
+    if (!pw || !loginAsk) return;
+    $('loginPw').disabled = true;
+    $('loginGo').disabled = true;
+    $('loginErr').textContent = 'Checking…';
+    const key = await pbkdf2(pw, hexBytes(loginAsk.salt), loginAsk.iterations);
+    loginKey = key; loginSalt = loginAsk.salt;
+    try { sessionStorage.setItem(keyStoreName(loginSalt), bytesHex(key)); } catch (_) {}
+    $('loginPw').value = '';
+    const waiting = keyWaiters; keyWaiters = [];
+    for (const w of waiting) w(key);
+  });
+}
+wireLogin();
 connectCollab();

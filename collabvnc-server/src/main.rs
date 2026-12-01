@@ -32,6 +32,11 @@ use macos as capture;
 #[cfg(windows)]
 mod win;
 mod clipboard;
+mod desktop;
+mod exec;
+mod mcp;
+mod security;
+mod usage;
 // H.264 framing helpers: used by the macOS and Windows encoders, tested
 // everywhere.
 #[cfg(any(target_os = "macos", windows, test))]
@@ -48,6 +53,8 @@ mod video_sw;
 
 use anyhow::{Context, Result};
 use base64::Engine;
+use collabvnc_core::auth;
+use collabvnc_core::collab_conn::BoxIo;
 use collabvnc_core::collab_wire::{
     ClientMsg, CollabChatMsg, CollabNote, CollabStroke, FileEntry, MonitorRect, ServerMsg,
 };
@@ -55,6 +62,7 @@ use collabvnc_vnc::{serve_vnc, InputSink, NullInput, ServeOpts, Surface};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write as _;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -153,6 +161,10 @@ struct Hub {
     /// Where the framebuffer sits on the virtual desktop. `None` in proxy mode
     /// (nothing is captured locally, so there's no desktop geometry to report).
     mon_pos: Option<Arc<MonitorPos>>,
+    /// The login, TLS and whether commands are allowed.
+    security: Arc<security::Security>,
+    /// Who has used the mouse or keyboard recently.
+    usage: Arc<usage::Usage>,
 }
 
 /// Raw bytes per download chunk (base64 inflates this ~33% on the wire).
@@ -188,6 +200,8 @@ impl Hub {
         monitor: Arc<AtomicUsize>,
         monitor_count: usize,
         mon_pos: Option<Arc<MonitorPos>>,
+        security: Arc<security::Security>,
+        usage: Arc<usage::Usage>,
     ) -> Self {
         let store = match std::fs::read(&data_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
@@ -204,7 +218,48 @@ impl Hub {
             monitor,
             monitor_count,
             mon_pos,
+            security,
+            usage,
         }
+    }
+
+    /// Add a chat message (stamped, saved) and send it to everyone.
+    fn post_chat(&self, mut msg: CollabChatMsg) {
+        if msg.text.trim().is_empty() {
+            return;
+        }
+        if msg.id.is_empty() {
+            msg.id = uuid::Uuid::new_v4().to_string();
+        }
+        msg.ts = now_ts();
+        msg.text.truncate(4000);
+        {
+            let mut store = self.store.lock().unwrap();
+            store.chat.push(msg.clone());
+            let len = store.chat.len();
+            if len > MAX_CHAT_HISTORY {
+                store.chat.drain(0..len - MAX_CHAT_HISTORY);
+            }
+        }
+        self.save();
+        self.broadcast(&ServerMsg::Chat { msg });
+    }
+
+    /// Tell everyone when who's using the computer changed.
+    fn in_use_changed(&self) {
+        if let Some(users) = self.usage.changed() {
+            if users.is_empty() {
+                info!("in use: nobody now");
+            } else {
+                info!("in use: {}", usage::describe(&users));
+            }
+            self.broadcast(&ServerMsg::InUse { users, window_secs: self.usage.window_secs() });
+        }
+    }
+
+    /// The name a client introduced itself with.
+    fn name_of(&self, cid: u64) -> String {
+        self.users.lock().unwrap().get(&cid).cloned().unwrap_or_else(|| "Guest".to_string())
     }
 
     /// Current display selection as advertised to clients (65535 = entire
@@ -257,18 +312,114 @@ impl Hub {
     }
 }
 
-/// One connected collab client.
-async fn handle_collab_client(stream: TcpStream, hub: Arc<Hub>) -> Result<()> {
+/// Accept a collab connection: TLS if the client opens with a TLS hello (new
+/// clients do at once), plain text if it waits for the server to speak first
+/// (older clients, and the browser bridge on this computer).
+async fn accept_collab(stream: TcpStream, peer: SocketAddr, hub: Arc<Hub>) -> Result<()> {
     stream.set_nodelay(true).ok();
-    let peer = stream
-        .peer_addr()
-        .map(|a| a.to_string())
-        .unwrap_or_else(|_| "?".to_string());
-    let (read_half, mut writer) = stream.into_split();
+    let mut first = [0u8; 1];
+    let hello = tokio::time::timeout(std::time::Duration::from_millis(400), stream.peek(&mut first)).await;
+    let wants_tls = matches!(hello, Ok(Ok(1))) && first[0] == 0x16;
+    let io: BoxIo = match (&hub.security.tls, wants_tls) {
+        (Some(acceptor), true) => {
+            let tls = tokio::time::timeout(std::time::Duration::from_secs(10), acceptor.accept(stream))
+                .await
+                .map_err(|_| anyhow::anyhow!("TLS handshake timeout"))??;
+            Box::new(tls)
+        }
+        // No TLS here: the client's hello reads as a line of garbage and is
+        // skipped, and it falls back to plain text when it gets a Sync.
+        _ => Box::new(stream),
+    };
+    handle_collab_client(io, peer, wants_tls && hub.security.tls.is_some(), hub).await
+}
+
+async fn write_line<W: tokio::io::AsyncWrite + Unpin>(w: &mut W, msg: &ServerMsg) -> Result<()> {
+    w.write_all(to_line(msg).as_bytes()).await?;
+    w.flush().await?;
+    Ok(())
+}
+
+/// The login, when the server has a password. Ok(true): let in.
+async fn collab_login<R, W>(
+    lines: &mut tokio::io::Lines<BufReader<R>>,
+    writer: &mut W,
+    hub: &Hub,
+    tls: bool,
+    peer: SocketAddr,
+) -> Result<bool>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let gate = &hub.security.gate;
+    let Some(login) = &gate.login else { return Ok(true) };
+    if !tls && !peer.ip().is_loopback() {
+        warn!("collab client {} refused: no encryption (an older client?)", peer);
+        let reason = "this server needs an encrypted connection: update CollabVNC".to_string();
+        write_line(writer, &ServerMsg::AuthFailed { reason }).await?;
+        return Ok(false);
+    }
+    let challenge = auth::random_bytes(16);
+    write_line(
+        writer,
+        &ServerMsg::AuthRequired {
+            salt: login.salt.clone(),
+            iterations: login.iterations,
+            challenge: auth::hex(&challenge),
+        },
+    )
+    .await?;
+    // Two minutes: a browser asks its person for the password first.
+    let mut ip = peer.ip();
+    let proof = loop {
+        let line = match tokio::time::timeout(std::time::Duration::from_secs(120), lines.next_line()).await {
+            Ok(Ok(Some(l))) => l,
+            _ => return Ok(false),
+        };
+        match serde_json::from_str::<ClientMsg>(&line) {
+            Ok(ClientMsg::Via { peer: via }) if peer.ip().is_loopback() => {
+                if let Ok(a) = via.parse::<SocketAddr>() {
+                    ip = a.ip();
+                }
+            }
+            Ok(ClientMsg::Auth { proof }) => break proof,
+            _ => return Ok(false),
+        }
+    };
+    if gate.locked_out(ip) {
+        let reason = "too many wrong passwords; try again in a minute".to_string();
+        write_line(writer, &ServerMsg::AuthFailed { reason }).await?;
+        return Ok(false);
+    }
+    if !gate.check(&challenge, &auth::unhex(&proof).unwrap_or_default()) {
+        gate.record_failure(ip);
+        warn!("collab login from {} failed: wrong password", ip);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        write_line(writer, &ServerMsg::AuthFailed { reason: "wrong password".to_string() }).await?;
+        return Ok(false);
+    }
+    write_line(writer, &ServerMsg::AuthOk { ticket: hub.security.ticket.clone() }).await?;
+    Ok(true)
+}
+
+/// One connected collab client.
+async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: Arc<Hub>) -> Result<()> {
+    let peer = peer_addr.to_string();
+    let (read_half, mut writer) = tokio::io::split(io);
     let mut lines = BufReader::new(read_half).lines();
 
+    if !collab_login(&mut lines, &mut writer, &hub, tls, peer_addr).await? {
+        return Ok(());
+    }
+
     let cid = hub.next_cid.fetch_add(1, Ordering::Relaxed);
-    info!("collab client connected: {} (cid {})", peer, cid);
+    info!(
+        "collab client connected: {} (cid {}{})",
+        peer,
+        cid,
+        if tls { ", encrypted" } else { "" }
+    );
 
     // The writer task merges two feeds: a personal channel (sync replies)
     // and the hub broadcast.
@@ -279,6 +430,21 @@ async fn handle_collab_client(stream: TcpStream, hub: Arc<Hub>) -> Result<()> {
     let _ = ptx.send(hub.sync_line());
     // Advertise the available capture displays + current selection.
     let _ = ptx.send(to_line(&hub.monitors_msg()));
+    // And what else this server offers.
+    let _ = ptx.send(to_line(&ServerMsg::Features {
+        login: hub.security.required(),
+        tls,
+        commands: hub.security.viewer_commands(),
+        file_transfer: hub.file_transfer,
+        client_id: Some(cid),
+        in_use_secs: hub.usage.window_secs(),
+    }));
+    // Who's using the computer right now, so a newcomer knows before touching it.
+    if hub.usage.enabled() {
+        let _ = ptx.send(to_line(&ServerMsg::InUse { users: hub.usage.snapshot(), window_secs: hub.usage.window_secs() }));
+    }
+    // Commands and terminals this connection starts; stopped when it closes.
+    let mut jobs = exec::Jobs::default();
 
     let hub_for_writer = hub.clone();
     let writer_task = tokio::spawn(async move {
@@ -330,26 +496,7 @@ async fn handle_collab_client(stream: TcpStream, hub: Arc<Hub>) -> Result<()> {
                 hub.users.lock().unwrap().insert(cid, name);
                 hub.broadcast(&ServerMsg::Presence { users: hub.users_vec() });
             }
-            ClientMsg::Chat { mut msg } => {
-                if msg.text.trim().is_empty() {
-                    continue;
-                }
-                if msg.id.is_empty() {
-                    msg.id = uuid::Uuid::new_v4().to_string();
-                }
-                msg.ts = now_ts();
-                msg.text.truncate(4000);
-                {
-                    let mut store = hub.store.lock().unwrap();
-                    store.chat.push(msg.clone());
-                    let len = store.chat.len();
-                    if len > MAX_CHAT_HISTORY {
-                        store.chat.drain(0..len - MAX_CHAT_HISTORY);
-                    }
-                }
-                hub.save();
-                hub.broadcast(&ServerMsg::Chat { msg });
-            }
+            ClientMsg::Chat { msg } => hub.post_chat(msg),
             ClientMsg::NoteSave { mut note } => {
                 let now = now_ts();
                 note.updated_at = now;
@@ -500,17 +647,70 @@ async fn handle_collab_client(stream: TcpStream, hub: Arc<Hub>) -> Result<()> {
             ClientMsg::FileCancel { transfer_id } => {
                 uploads.remove(&transfer_id); // drop the handle; partial file remains
             }
+
+            // Only answered before the login; harmless after it.
+            ClientMsg::Auth { .. } | ClientMsg::Via { .. } => {}
+
+            // ---- Commands and terminals on the host ----
+            ClientMsg::ExecStart { req_id, command, shell, cwd, timeout_secs } => {
+                if !hub.security.viewer_commands() {
+                    let _ = ptx.send(to_line(&ServerMsg::ExecExit { req_id, code: None, error: Some(COMMANDS_OFF.into()) }));
+                    continue;
+                }
+                let who = hub.name_of(cid);
+                hub.security.audit(&who, &peer, &format!("ran: {}", command));
+                hub.broadcast(&ServerMsg::CommandNotice { user: who, what: format!("ran a command: {}", clip(&command, 200)) });
+                jobs.start_command(&ptx, req_id, command, shell, cwd, timeout_secs);
+            }
+            ClientMsg::ExecCancel { req_id } => jobs.cancel_command(&ptx, &req_id),
+            ClientMsg::TermOpen { term_id, cols, rows, shell } => {
+                if !hub.security.viewer_commands() {
+                    let _ = ptx.send(to_line(&ServerMsg::TermExit { term_id, code: None, error: Some(COMMANDS_OFF.into()) }));
+                    continue;
+                }
+                let who = hub.name_of(cid);
+                hub.security.audit(&who, &peer, "opened a terminal");
+                hub.broadcast(&ServerMsg::CommandNotice { user: who, what: "opened a terminal".into() });
+                if let Err(e) = jobs.open_terminal(&ptx, term_id.clone(), cols, rows, shell) {
+                    let _ = ptx.send(to_line(&ServerMsg::TermExit { term_id, code: None, error: Some(e) }));
+                }
+            }
+            ClientMsg::TermInput { term_id, data } => jobs.terminal_input(&term_id, &data),
+            ClientMsg::TermResize { term_id, cols, rows } => jobs.resize_terminal(&term_id, cols, rows),
+            ClientMsg::TermClose { term_id } => jobs.close_terminal(&term_id),
+            ClientMsg::Activity => {
+                hub.usage.viewer(cid, &hub.name_of(cid));
+                hub.in_use_changed();
+            }
+            ClientMsg::WhoIsUsing => {
+                let _ = ptx.send(to_line(&ServerMsg::InUse { users: hub.usage.snapshot(), window_secs: hub.usage.window_secs() }));
+            }
         }
     }
 
     // Disconnect cleanup
+    jobs.stop_all();
     let left = hub.users.lock().unwrap().remove(&cid);
     if left.is_some() {
         hub.broadcast(&ServerMsg::Presence { users: hub.users_vec() });
     }
+    hub.usage.forget_viewer(cid);
+    hub.in_use_changed();
     writer_task.abort();
     info!("collab client disconnected: {} (cid {})", peer, cid);
     Ok(())
+}
+
+const COMMANDS_OFF: &str =
+    "commands are off on this server (it needs a password and --allow-commands)";
+
+/// `s`, cut to at most `n` characters.
+fn clip(s: &str, n: usize) -> String {
+    let one_line = s.replace(['\r', '\n'], " ");
+    match one_line.char_indices().nth(n) {
+        Some((i, _)) => format!("{}...", &one_line[..i]),
+        None => one_line,
+    }
 }
 
 /// Resolve the upload destination. An absolute `dest_path` is used verbatim;
@@ -714,6 +914,13 @@ struct Args {
     cpu_capture: bool,
     /// The browser client's theme for viewers who haven't picked one.
     theme: String,
+    /// Let logged-in viewers run commands and open terminals on this computer
+    /// (needs a password), and MCP agents run commands.
+    allow_commands: bool,
+    /// Serve the MCP endpoint for AI agents at http://<host>:<web-port>/mcp.
+    mcp: bool,
+    /// Mouse or keyboard use this recent counts as "in use" (0: off).
+    in_use_minutes: u64,
 }
 
 fn parse_args() -> Result<Args> {
@@ -741,6 +948,9 @@ fn parse_args() -> Result<Args> {
         hw_selftest: false,
         cpu_capture: false,
         theme: collabvnc_core::theme::DEFAULT.to_string(),
+        allow_commands: false,
+        mcp: false,
+        in_use_minutes: 5,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -805,6 +1015,21 @@ fn parse_args() -> Result<Args> {
             "--no-web" => args.no_web = true,
             "--theme" => args.theme = it.next().context("--theme needs a value")?.to_lowercase(),
             "--no-file-transfer" => args.no_file_transfer = true,
+            "--allow-commands" => args.allow_commands = true,
+            "--mcp" => args.mcp = true,
+            "--in-use-minutes" => {
+                args.in_use_minutes = it
+                    .next()
+                    .context("--in-use-minutes needs a value")?
+                    .parse()
+                    .context("--in-use-minutes must be a whole number of minutes")?
+            }
+            "--mcp-token" | "--mcp-new-token" => {
+                // Handled in main(), before anything starts.
+            }
+            "--set-password" | "--clear-password" | "--password-status" | "--no-standard-vnc" => {
+                // Handled in main(), before anything starts.
+            }
             "--hw-selftest" => args.hw_selftest = true,
             "--version" | "-V" => {
                 println!("collabvnc-server {}", collabvnc_core::version::label());
@@ -847,6 +1072,24 @@ fn parse_args() -> Result<Args> {
                      \x20 --theme <id>        browser client theme for viewers who haven't picked one\n\
                      \x20                     (default graphite; add your own as <data-dir>/themes/<id>.toml)\n\
                      \x20 --no-file-transfer  disable file transfer (clients can otherwise read/write host paths)\n\
+                     \x20 --allow-commands    let logged-in viewers run commands and open terminals here\n\
+                     \x20                     (they need a password), and MCP agents run commands. Every\n\
+                     \x20                     command is logged to <data-dir>/audit.log\n\
+                     \x20 --mcp               serve MCP for AI agents at http://<host>:<web-port>/mcp: commands,\n\
+                     \x20                     files, chat, screenshots, mouse and keyboard. Needs its token:\n\
+                     \x20 --mcp-token         print the MCP token (made the first time) and exit\n\
+                     \x20 --mcp-new-token     replace the MCP token, print it and exit\n\
+                     \x20 --in-use-minutes <n> tell viewers who used the mouse or keyboard in the last n\n\
+                     \x20                     minutes when they join, and when someone starts (default 5;\n\
+                     \x20                     0 = off). Clients, the CLI and MCP agents can ask too\n\
+                     \n\
+                     Password (off unless set; asked once per connection, never per frame):\n\
+                     \x20 --set-password      set it and exit: from COLLABVNC_PASSWORD, or typed in\n\
+                     \x20   --no-standard-vnc   with --set-password: turn away standard VNC viewers, which\n\
+                     \x20                     only check the first 8 characters (CollabVNC's clients use all)\n\
+                     \x20 --clear-password    turn the password off and exit\n\
+                     \x20 --password-status   say whether a password is set, and exit\n\
+                     \n\
                      \x20 --hw-selftest       run the hardware capture + encode pipeline for a few seconds,\n\
                      \x20                     report what ran, and exit (0 = hardware works; macOS, Windows)\n\
                      \x20 --cpu-capture       Windows: capture on the CPU (scrap) instead of the GPU pipeline\n\
@@ -860,6 +1103,42 @@ fn parse_args() -> Result<Args> {
         }
     }
     Ok(args)
+}
+
+/// `--set-password`, `--clear-password` and `--password-status`: do that and
+/// say so. Returns true if one ran (the server then exits).
+fn password_command(data_dir: &std::path::Path) -> Result<bool> {
+    let flags: Vec<String> = std::env::args().skip(1).collect();
+    let has = |f: &str| flags.iter().any(|a| a == f);
+    if has("--set-password") {
+        let pw = security::read_new_password()?;
+        let path = security::set_password(data_dir, &pw, !has("--no-standard-vnc"))?;
+        println!("Password set ({}). Restart the server for it to take effect.", path.display());
+        if !has("--no-standard-vnc") && pw.chars().count() > 8 {
+            println!("Standard VNC viewers check only its first 8 characters; CollabVNC's clients check all of it.");
+        }
+        return Ok(true);
+    }
+    if has("--clear-password") {
+        if security::clear_password(data_dir)? {
+            println!("Password removed. Restart the server for it to take effect.");
+        } else {
+            println!("No password was set.");
+        }
+        return Ok(true);
+    }
+    if has("--mcp-token") || has("--mcp-new-token") {
+        println!("{}", mcp::token(data_dir, has("--mcp-new-token"))?);
+        return Ok(true);
+    }
+    if has("--password-status") {
+        match security::load_login(data_dir)? {
+            Some(_) => println!("A password is set ({}).", data_dir.join("login.json").display()),
+            None => println!("No password is set: anyone who can reach this computer can connect."),
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Declare the process per-monitor DPI-aware (V2) so every Windows coordinate
@@ -884,7 +1163,7 @@ fn set_dpi_aware() {}
 
 /// Bind the H.264 video WebSocket, if this build has an encoder to feed it.
 #[cfg(any(feature = "video", target_os = "macos", windows))]
-async fn start_video(args: &Args) -> Option<video::VideoSink> {
+async fn start_video(args: &Args, security: &Arc<security::Security>) -> Option<video::VideoSink> {
     if args.no_video {
         return None;
     }
@@ -901,7 +1180,7 @@ async fn start_video(args: &Args) -> Option<video::VideoSink> {
     } else {
         "OpenH264 software encoder"
     };
-    match video::start_server(&args.video_listen).await {
+    match video::start_server(&args.video_listen, security.clone()).await {
         Ok(sink) => {
             info!("H.264 video stream: ws://{} ({})", args.video_listen, encoder);
             Some(sink)
@@ -915,7 +1194,7 @@ async fn start_video(args: &Args) -> Option<video::VideoSink> {
 
 /// No encoder in this build (not macOS or Windows, `video` feature off).
 #[cfg(not(any(feature = "video", target_os = "macos", windows)))]
-async fn start_video(_args: &Args) -> Option<video::VideoSink> {
+async fn start_video(_args: &Args, _security: &Arc<security::Security>) -> Option<video::VideoSink> {
     None
 }
 
@@ -931,6 +1210,9 @@ async fn main() -> Result<()> {
         .init();
 
     let args = parse_args()?;
+    if password_command(&args.data_dir)? {
+        return Ok(());
+    }
     info!("CollabVNC server {}", collabvnc_core::version::label());
     if args.hw_selftest {
         #[cfg(target_os = "macos")]
@@ -956,13 +1238,51 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let security = Arc::new(security::Security::load(&args.data_dir, args.allow_commands)?);
+    if security.required() {
+        info!("Login: ON. Every viewer needs the password, once, when it connects");
+    } else {
+        warn!(
+            "Login: off. Anyone who can reach this computer can view and control it \
+             (set a password with --set-password)"
+        );
+    }
+    if let Some(fp) = &security.fingerprint {
+        info!("Collaboration channel encrypted (TLS). Identity: {}", fp);
+    }
+    if security.commands {
+        warn!(
+            "Commands: ON. {} can run programs here as this user; each is logged to {}",
+            match (security.required(), args.mcp) {
+                (true, true) => "Logged-in viewers and MCP agents",
+                (true, false) => "Logged-in viewers",
+                (false, true) => "MCP agents",
+                (false, false) => "Nobody yet (set a password or turn on --mcp)",
+            },
+            args.data_dir.join("audit.log").display()
+        );
+    }
     let hub = Arc::new(Hub::new(
         args.data_dir.join("collab.json"),
         !args.no_file_transfer,
         monitor.clone(),
         monitor_count,
         mon_pos.clone(),
+        security.clone(),
+        Arc::new(usage::Usage::new(args.in_use_minutes)),
     ));
+    if hub.usage.enabled() {
+        // Notice when use stops (or starts at the computer itself), every
+        // two seconds; reports from clients are handled as they come.
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tick.tick().await;
+                hub.in_use_changed();
+            }
+        });
+    }
     {
         let store = hub.store.lock().unwrap();
         info!(
@@ -973,6 +1293,8 @@ async fn main() -> Result<()> {
     }
     if args.no_file_transfer {
         info!("file transfer: DISABLED (--no-file-transfer)");
+    } else if security.required() {
+        info!("file transfer: on, for logged-in viewers (read and write any path this user can)");
     } else {
         warn!(
             "file transfer: ENABLED — connected clients can read and write ANY \
@@ -1016,7 +1338,7 @@ async fn main() -> Result<()> {
         // Start the video server before capture: on macOS and Windows the
         // capture thread feeds the hardware encoder directly, so it needs the
         // sink up front.
-        let video_sink = start_video(&args).await;
+        let video_sink = start_video(&args, &security).await;
 
         // Windows: the GPU pipeline, falling back to `scrap` on the CPU when
         // it can't start. `gpu_video` says whether it's feeding the video.
@@ -1129,6 +1451,32 @@ async fn main() -> Result<()> {
                 .to_string();
             let collab_connect = format!("127.0.0.1:{}", collab_port);
             let themes = web::WebThemes::load(&args.data_dir.join("themes"), &args.theme);
+            let mcp = if args.mcp {
+                let token = mcp::token(&args.data_dir, false)?;
+                info!(
+                    "MCP for AI agents: http://<this-host>:{}/mcp (bearer token: collabvnc-server --mcp-token{})",
+                    args.web_port,
+                    if args.data_dir != PathBuf::from("./collabvnc-data") {
+                        format!(" --data-dir \"{}\"", args.data_dir.display())
+                    } else {
+                        String::new()
+                    }
+                );
+                Some(mcp::Mcp::new(
+                    hub.clone(),
+                    security.clone(),
+                    token,
+                    Some(mcp::ScreenParts {
+                        surface: surface.clone(),
+                        input: input.clone(),
+                        view_only: args.view_only,
+                        clipboard: clip_bridge.clone(),
+                        mon_pos: mon_pos.clone(),
+                    }),
+                ))
+            } else {
+                None
+            };
             match web::start_web(
                 surface.clone(),
                 frame_rx.clone(),
@@ -1144,6 +1492,8 @@ async fn main() -> Result<()> {
                 monitor_count,
                 mon_pos.clone(),
                 themes,
+                security.clone(),
+                mcp,
             )
             .await
             {
@@ -1156,6 +1506,7 @@ async fn main() -> Result<()> {
             }
         }
 
+        let gate = security.gate.clone();
         tokio::spawn(async move {
             if let Err(e) = serve_vnc(
                 vnc_listener,
@@ -1165,6 +1516,7 @@ async fn main() -> Result<()> {
                 clip_rx,
                 "CollabVNC".to_string(),
                 opts,
+                gate,
             )
             .await
             {
@@ -1182,10 +1534,10 @@ async fn main() -> Result<()> {
 
     loop {
         match collab_listener.accept().await {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
                 let hub = hub.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = handle_collab_client(stream, hub).await {
+                    if let Err(e) = accept_collab(stream, peer, hub).await {
                         warn!("collab client error: {}", e);
                     }
                 });
