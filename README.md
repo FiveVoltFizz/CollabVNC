@@ -6,6 +6,61 @@ A modern, sleek web-based remote desktop application with real-time collaboratio
 ![Rust](https://img.shields.io/badge/Rust-1.75+-orange)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-1.5+-red)
+![MCP](https://img.shields.io/badge/MCP-built%20in-8A2BE2)
+
+## 🤖 New in 0.0.6: built for AI agents (MCP)
+
+**The VNC server is itself an MCP server.** An AI agent such as Claude
+connects straight to the computer it should work on. There's no VNC client to
+drive and no screen-scraping bridge to set up. The agent runs commands, uses
+files and apps, and works alongside the people watching the same screen.
+
+```bash
+# On the host: start the server with agents allowed, and print its token
+collabvnc-server --mcp --allow-commands
+collabvnc-server --mcp-token
+
+# On your machine: add it to Claude Code
+claude mcp add --transport http collabvnc http://myhost:8080/mcp --header "Authorization: Bearer <token>"
+```
+
+Then ask for things like *"set the Ethernet adapter's IP to 192.168.1.50"*,
+*"find last year's invoices on D: and copy them to the desktop"*, or *"open
+Device Manager and tell me which devices have warnings"*.
+
+| The agent can | With |
+|---|---|
+| Run commands (PowerShell, cmd, sh) and get output and exit codes | `run_command` |
+| Read, write and list files | `read_file`, `write_file`, `list_directory` |
+| See the screen, one display at a time, and zoom in to full resolution | `screenshot`, `zoom` |
+| Click, type, drag, scroll and press key combinations | `click`, `type_text`, `key`, `drag`, `scroll` |
+| Find buttons, fields and menu items by name, from the accessibility tree, with the point to click | `find_elements` |
+| List, focus, minimize, maximize and close windows | `list_windows`, `window` |
+| Wait for a program or page to finish loading instead of guessing a delay | `wait_for_screen` |
+| Paste long text exactly, and read what's copied | `set_clipboard`, `get_clipboard` |
+| Do several steps in one call, with one screenshot at the end | `batch` |
+| Check who is using the computer, and ask the people watching before acting | `who_is_using`, `ask_user`, `read_chat`, `send_chat` |
+
+**Made for agents that finish the job:**
+- **Reads the screen the way the OS does.** It finds controls by name from the
+  accessibility tree, so it doesn't have to work them out from pixels.
+- **Knows when input won't land.** On the lock screen, a UAC prompt or an
+  administrator window, the mouse and keyboard tools say so instead of
+  clicking into nothing.
+- **Works with the people watching.** Screenshots mention who has used the
+  computer recently, and `ask_user` puts a question in the session chat and
+  waits for the answer.
+
+**Safe by default.** MCP is off unless the server is started with `--mcp`,
+and every request needs the server's token. Commands need `--allow-commands`
+as well. Every command is written to an audit log and announced to everyone
+in the session. The endpoint refuses requests from web pages. None of this
+touches the pixel or video streams, so streaming is just as fast with it on.
+
+The `collabvnc` command-line tool also runs commands and transfers files from
+scripts, and can serve the core tools (commands, files, chat, screen, mouse and
+keyboard) to an agent over stdio: `collabvnc mcp myhost`. [SERVER.md](SERVER.md)
+has the details.
 
 ## ✨ Features
 
@@ -58,11 +113,8 @@ A modern, sleek web-based remote desktop application with real-time collaboratio
   when the server allows commands
 
 ### 🤖 AI Agents (MCP)
-The server is itself an MCP server (`--mcp`): agents connect straight to it
-and run commands, use files, chat, see and control the screen, list and focus
-windows, read a window's controls from the accessibility tree, wait for the
-screen to settle, and ask the people watching. The `collabvnc` command-line
-tool does the same from scripts. See [SERVER.md](SERVER.md).
+- **Built into the server**: agents connect straight to the computer; see
+  [built for AI agents](#-new-in-006-built-for-ai-agents-mcp) above
 
 ### 🔧 Modern Tooling
 - **TypeScript**: Type-safe frontend development
