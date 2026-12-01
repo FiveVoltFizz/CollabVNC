@@ -414,14 +414,43 @@ MIT OR Apache-2.0
 
 ## 🎉 Roadmap
 
-- [ ] TLS/SSL support
-- [ ] Voice chat
-- [ ] Screen sharing
-- [ ] File transfer
-- [ ] Multi-session management
-- [ ] Cloud sync
-- [ ] Mobile app
-- [ ] API for integrations
+### Done
+
+- [x] **Encryption**: TLS on the collaboration channel (chat, notes, files,
+  commands), trusted on first use. The pixel and video streams stay
+  unencrypted, so they stay fast
+- [x] **Screen sharing**: `collabvnc-server` hosts its own screen, with
+  hardware H.264 video on Windows and macOS
+- [x] **File transfer**: in both clients and the CLI
+- [x] **Multi-session management**: workspaces of connections, shown as live
+  tiles
+- [x] **API for integrations**: the collaboration protocol, the `collabvnc`
+  CLI, and MCP for AI agents
+- [x] **Password login**: optional, asked once per connection on every port
+- [x] **Commands and terminals** on the host, for logged-in viewers, with an
+  audit log
+- [x] **AI agents (MCP)** built into the server: commands, files, screen,
+  windows, the accessibility tree, waiting, and asking the people watching
+- [x] **Who's using it**: who has used the mouse or keyboard recently, shown
+  when you join or when someone starts
+- [x] **Browser client**: no install, and it works on phones and tablets
+  (touch, on-screen keyboard)
+- [x] **Clipboard sync** between viewers and the host
+- [x] **Chat, notes and a shared whiteboard**
+- [x] **Desktop map and display switching** for multi-monitor hosts
+- [x] **Latching modifiers** for hotkeys one finger at a time
+- [x] **Themes**, including your own
+- [x] **Windows and macOS installers**: client, server or both
+
+### Next
+
+- [ ] Native mobile app (the browser client works on phones and tablets today)
+- [ ] HTTPS for the browser client (its connection is plain HTTP today)
+- [ ] Code-signed installers
+- [ ] AI agent window and accessibility tools on macOS and Linux hosts, and
+  noticing someone at a macOS or Linux host for "who's using it"
+- [ ] The "who's using it" time window as an installer option
+- [ ] Pause the desktop client's tiles while it shows video
 
 ---
 
