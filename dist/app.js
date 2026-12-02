@@ -262,8 +262,6 @@ const ZOOM_MAX = 8;
 // chat/notes/files sidebar docked beside it), false = fill the whole window.
 // Each connection remembers its own last-chosen layout; new connections
 // default to the collaboration view.
-let layoutByConn = {};
-try { layoutByConn = JSON.parse(localStorage.getItem('collabvnc.layoutByConn') || '{}') || {}; } catch (_) { layoutByConn = {}; }
 let layoutScaled = true; // current view's layout, resolved per-connection on open
 
 // connId → 2D context of its thumbnail canvas in the scaled-view dock.
@@ -1715,11 +1713,9 @@ function openExpand(connId) {
   annoStrokes = [];
   curStroke = null;
   setDrawMode(false);
-  // Restore this connection's saved layout (new connections default to the
-  // collaboration view; without a hub there's nothing to dock). Either way the
-  // chat / notes / files panel starts collapsed, so the screen gets the room;
-  // the toolbar's Collaborate button opens it.
-  layoutScaled = !collabOff && (layoutByConn[connId] || 'scaled') === 'scaled';
+  // The chat / notes / files panel starts closed, so the screen gets the
+  // room; the toolbar's Collaborate button opens it beside the screen.
+  layoutScaled = false;
   applyLayout();
   setSidebarOpen(false, false);
   renderExpandDock();
@@ -2783,21 +2779,19 @@ function applyLayout() {
   updateViewButtons();
 }
 
-// Highlight whichever view mode is currently active — fit-to-window,
-// collaboration, or fullscreen — mutually exclusive, like a segmented control.
+// Highlight whichever view mode is currently active: fit-to-window or
+// fullscreen.
 function updateViewButtons() {
   const fs = isFullscreen();
-  const fitBtn = $('zoomResetBtn'), collabBtn = $('layoutScaleBtn'), fsBtn = $('fullscreenBtn');
+  const fitBtn = $('zoomResetBtn'), fsBtn = $('fullscreenBtn');
   // Fit is lit while the view is fitted: a manual zoom turns it off.
   if (fitBtn) fitBtn.classList.toggle('active', !fs && !layoutScaled && fitView);
-  if (collabBtn) collabBtn.classList.toggle('active', !fs && layoutScaled);
   if (fsBtn) fsBtn.classList.toggle('active', fs);
 }
 
-// The chat / notes / files panel. Opened and closed by the toolbar's
-// Collaborate button and its own hide button. In the collaboration view it takes room from the screen,
-// so `refit` re-fits a fitted view to the space it leaves (callers that
-// re-fit anyway pass false).
+// The chat / notes / files panel. It takes room from the screen, so `refit`
+// re-fits a fitted view to the space it leaves (callers that re-fit anyway
+// pass false). setLayoutScaled opens and closes it with the docked layout.
 function setSidebarOpen(open, refit = true) {
   document.body.classList.toggle('sidebar-closed', !open);
   $('collabBtn').classList.toggle('active', open);
@@ -2805,17 +2799,13 @@ function setSidebarOpen(open, refit = true) {
 }
 function sidebarOpen() { return !document.body.classList.contains('sidebar-closed'); }
 
+// The Collaborate button: the panel opens docked beside the screen (the
+// screen scales to the room left), and closing it gives the window back.
 function setLayoutScaled(on) {
   layoutScaled = on;
   applyLayout();
-  // Collaboration view auto-opens the collab sidebar; fill view collapses it.
   setSidebarOpen(on, false);
   renderExpandDock();
-  // Remember this connection's choice for next time.
-  if (expandedConn) {
-    layoutByConn[expandedConn] = on ? 'scaled' : 'fill';
-    localStorage.setItem('collabvnc.layoutByConn', JSON.stringify(layoutByConn));
-  }
   // The available area changed → re-fit, and again once layout settles.
   if (expandedConn) { resetZoom(); setTimeout(() => { if (expandedConn) resetZoom(); }, 60); }
 }
@@ -3248,6 +3238,7 @@ async function refreshPresence() {
     if (s.collab !== !!st.remote) { s.collab = !!st.remote; updateStatusUI(); }
     setCollabAvailable(!!st.remote);
     const bar = $('presenceBar');
+    showViewers(st.remote ? st.users : []);
     if (st.remote) {
       const inUse = s.inUse || [];
       bar.textContent = '● shared session · ' +
@@ -3255,7 +3246,18 @@ async function refreshPresence() {
         (inUse.length ? ' · in use by ' + inUse.map(inUseWho).join(', ') : '');
       bar.classList.add('live');
     }
-  } catch (_) {}
+  } catch (_) { showViewers([]); }
+}
+
+// The count on the Collaborate button: how many people are connected to this
+// server, shown only while there's more than one (you and someone else).
+function showViewers(users) {
+  const badge = $('viewersCount'), btn = $('collabBtn');
+  const many = users.length >= 2;
+  badge.hidden = !many;
+  if (many) badge.textContent = users.length > 99 ? '99+' : String(users.length);
+  btn.title = 'Collaborate — chat, sticky notes and files' +
+    (many ? ' · ' + users.length + ' people connected: ' + users.join(', ') : '');
 }
 
 // Show/hide the collaboration controls based on whether a collabvnc-server hub
@@ -4445,11 +4447,9 @@ function sessionTourSteps() {
     { target: '#sessionBar', title: 'Move the toolbar', demo: toolbarTourDemo,
       body: 'The toolbar docks to any edge of the window, or floats over the screen and collapses to a small bubble. To move it, drag the grip at its start (⠿) to an edge, or drop it anywhere else to float it. A click on the grip steps to the next place.' },
     { target: '#zoomOutBtn, #oskBtn', title: 'View controls',
-      body: 'Zoom, 1:1 pixels, pan, fit to window, collaboration view, fullscreen (F), a map of the host’s displays and the on-screen keyboard.' },
+      body: 'Zoom, 1:1 pixels, pan, fit to window, fullscreen (F), a map of the host’s displays and the on-screen keyboard.' },
     { collab: true, target: '#collabBtn, #drawModeBtn', title: 'Work together',
       body: 'This is a CollabVNC server. Collaborate opens chat, sticky notes and file transfer with the host in a panel beside the screen (» in its header hides it again). Draw (D) marks up the screen. Everyone connected sees the same chat, notes and drawings.' },
-    { collab: true, target: '#layoutScaleBtn', title: 'Collaboration view',
-      body: 'Makes room for chat, notes and files beside the screen. Fit to window gives the whole window back to the screen.' },
     { target: '#expandCloseBtn', title: 'Back to the grid',
       body: 'Return to all your screens (Esc), or click the workspace’s tab at the top. The session stays connected.' },
   ];
@@ -4734,8 +4734,8 @@ document.addEventListener('DOMContentLoaded', () => {
   $('expandCloseBtn').addEventListener('click', closeExpand);
   $('addNoteBtn').addEventListener('click', () => setNoteMode(!noteMode));
   $('drawModeBtn').addEventListener('click', () => setDrawMode(!drawMode));
-  $('collabBtn').addEventListener('click', () => setSidebarOpen(!sidebarOpen()));
-  $('sidebarHideBtn').addEventListener('click', () => setSidebarOpen(false));
+  $('collabBtn').addEventListener('click', () => setLayoutScaled(!sidebarOpen()));
+  $('sidebarHideBtn').addEventListener('click', () => setLayoutScaled(false));
   $('cadBtn').addEventListener('click', sendCtrlAltDel);
   $('deskPrevBtn').addEventListener('click', () => switchDesktop(-1));
   $('deskNextBtn').addEventListener('click', () => switchDesktop(1));
@@ -4755,7 +4755,6 @@ document.addEventListener('DOMContentLoaded', () => {
   wireZoomControls();
   wireToolbarEdge();
   $('connDrawerBtn').addEventListener('click', () => setDockOpen(!dockOpen));
-  $('layoutScaleBtn').addEventListener('click', () => setLayoutScaled(!layoutScaled));
   applyLayout(); // reflect the persisted choice on the button
 
   // Whiteboard tools

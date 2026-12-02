@@ -927,6 +927,7 @@ function connectCollab() {
   cws.onclose = () => {
     cReady = false;
     inUseList = undefined;
+    $('viewersCount').hidden = true;
     setCommandsAllowed(false);
     setTimeout(connectCollab, 1500);
   };
@@ -1019,6 +1020,13 @@ function renderPresence(users) {
     (inUse.length ? ' · in use by ' + inUse.map(inUseWho).join(', ') : '');
   el.title = users.join(', ');
   el.classList.add('live');
+  // The count on the Chat button: how many people are connected, while more
+  // than one is.
+  const many = users.length >= 2, badge = $('viewersCount');
+  badge.hidden = !many;
+  if (many) badge.textContent = users.length > 99 ? '99+' : String(users.length);
+  $('vbCollab').title = 'Chat and notes, docked beside the screen' +
+    (many ? ' · ' + users.length + ' people connected: ' + users.join(', ') : '');
 }
 
 // ---------- Who's using the computer ----------

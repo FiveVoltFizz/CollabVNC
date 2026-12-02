@@ -53,6 +53,11 @@ openh264 = { version = "0.9", features = ["source"], optional = true }
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 scrap = "0.5"
 
+# "Who's using it" sees input at the computer itself through the X11 screen-saver
+# extension (usage.rs). Pure Rust: no X libraries needed to build.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { version = "0.13", features = ["screensaver"] }
+
 # macOS: an all-hardware capture → composite → encode pipeline.
 #   ScreenCaptureKit  captures each display as GPU-resident IOSurfaces
 #   Metal             composites several displays into one frame, on the GPU

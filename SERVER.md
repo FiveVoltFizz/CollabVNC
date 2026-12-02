@@ -126,9 +126,11 @@ one when someone else starts. The presence bar adds "in use by ...".
 - **Viewers in CollabVNC's clients** say so while their person uses the
   screen, at most every 5 seconds, so they're named.
 - **AI agents** count when they use a mouse or keyboard tool.
-- **Someone at the computer itself** counts too (Windows hosts), told apart
-  from the input the server injects. A viewer on the same computer doesn't
-  see a popup about them.
+- **Someone at the computer itself** counts too, told apart from the input
+  the server injects: through `GetLastInputInfo` on Windows, CoreGraphics on
+  macOS, and the X11 screen-saver extension on Linux (in an X11 session;
+  under Wayland only input to X11 programs shows). A viewer on the same
+  computer doesn't see a popup about them.
 - **A standard VNC viewer** doesn't say who it is: it shows as "a VNC viewer".
 
 It costs one atomic store per input event; the rest runs when a client

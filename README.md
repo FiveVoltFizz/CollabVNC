@@ -447,8 +447,7 @@ MIT OR Apache-2.0
 - [ ] Native mobile app (the browser client works on phones and tablets today)
 - [ ] HTTPS for the browser client (its connection is plain HTTP today)
 - [ ] Code-signed installers
-- [ ] AI agent window and accessibility tools on macOS and Linux hosts, and
-  noticing someone at a macOS or Linux host for "who's using it"
+- [ ] AI agent window and accessibility tools on macOS and Linux hosts
 - [ ] The "who's using it" time window as an installer option
 - [ ] Pause the desktop client's tiles while it shows video
 

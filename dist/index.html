@@ -100,7 +100,7 @@
     <span class="fps-badge" id="fpsBadge">0 fps</span>
     <div class="toolbar-spacer"></div>
 
-    <!-- The view: zoom, then fit / collaboration / fullscreen -->
+    <!-- The view: zoom, then fit / fullscreen -->
     <button class="zoom-btn" id="zoomOutBtn" title="Zoom out (Ctrl + scroll)" aria-label="Zoom out">
       <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
     </button>
@@ -114,10 +114,6 @@
     </button>
     <button class="zoom-btn" id="zoomResetBtn" title="Fit to window" aria-label="Fit to window">
       <svg viewBox="0 0 24 24"><path d="M3 7V3h4M21 7V3h-4M3 17v4h4M21 17v4h-4"/></svg>
-    </button>
-    <button class="zoom-btn" id="layoutScaleBtn" title="Collaboration view — screen scaled with chat/notes/files docked beside it (toggle to fill the window)" aria-label="Toggle collaboration view">
-      <!-- scaled screen + docked collab panel (chat lines) -->
-      <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="12.5" height="14" rx="1.5"/><rect x="17" y="5" width="4.5" height="14" rx="1.2"/><path d="M18.4 9h1.7M18.4 12h1.7M18.4 15h1.7"/></svg>
     </button>
     <button class="zoom-btn" id="fullscreenBtn" title="Fill the whole display (F)" aria-label="Toggle fullscreen">
       <!-- Enter: a full display/monitor -->
@@ -149,10 +145,12 @@
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/></svg>
       Workspace
     </button>
-    <!-- Opens / closes the chat, notes & files panel -->
+    <!-- Opens / closes the chat, notes & files panel, docked beside the screen -->
     <button class="btn btn-ghost" id="collabBtn" title="Collaborate — chat, sticky notes and files">
       <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M15.5 4.9a3.2 3.2 0 0 1 0 6.2M17.5 14.3c2 .7 3.5 2.6 3.5 5.2"/></svg>
       Collaborate
+      <!-- How many people are connected, while more than one is -->
+      <span class="viewers-count" id="viewersCount" hidden>0</span>
     </button>
     <button class="btn btn-ghost" id="drawModeBtn" title="Draw on screen (D)">
       <svg viewBox="0 0 24 24"><path d="M15.2 5.2l3.6 3.6M16.7 3.7a2.5 2.5 0 0 1 3.6 3.6L7 21H3.5V17.5z"/></svg>
