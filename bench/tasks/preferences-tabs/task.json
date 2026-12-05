@@ -1,0 +1,7 @@
+{
+  "title": "Change settings on another tab of a dialog",
+  "prompt": "In the open Preferences window, set the cache size to 1024 MB, turn off sending usage data, set the log level to Debug, and save the changes with OK. Leave the other settings as they are.",
+  "tools": "gui",
+  "timeout_minutes": 8,
+  "tests": "Tabs, a number box (select, type, commit), a check box, a drop-down, OK that closes the window, not touching the rest."
+}

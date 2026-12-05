@@ -1,0 +1,7 @@
+{
+  "title": "Rename several files in File Explorer",
+  "prompt": "In the \"Trip Photos\" folder on the Desktop, rename every photo (.jpg) so its name starts with \"lisbon-\": for example IMG_0001.jpg becomes lisbon-IMG_0001.jpg. Leave notes.txt as it is. Use File Explorer.",
+  "tools": "gui",
+  "timeout_minutes": 12,
+  "tests": "Repeated rename in place, hidden extensions (lisbon-IMG_0001.jpg.jpg), leaving the other file alone."
+}

@@ -83,6 +83,8 @@ pub struct CollabClient {
     pub chat: Arc<Mutex<Vec<CollabChatMsg>>>,
     pub strokes: Arc<Mutex<Vec<CollabStroke>>>,
     pub users: Arc<Mutex<Vec<String>>>,
+    /// AI agents working through the server's MCP endpoint right now.
+    pub agents: Arc<Mutex<Vec<String>>>,
     pub connected: Arc<AtomicBool>,
     /// The host's display situation: how many displays it has, which one it is
     /// capturing, the shape of its virtual desktop, and which part of that the
@@ -135,8 +137,8 @@ impl CollabClient {
         let conn = collab_conn::connect(host, port, password, known).await?;
         let collab_conn::Connection { mut lines, mut writer, sync, tls, ticket, .. } = conn;
 
-        let (init_notes, init_chat, init_users, init_strokes) = match sync {
-            ServerMsg::Sync { notes, chat, users, strokes } => (notes, chat, users, strokes),
+        let (init_notes, init_chat, init_users, init_strokes, init_agents) = match sync {
+            ServerMsg::Sync { notes, chat, users, strokes, agents } => (notes, chat, users, strokes, agents),
             _ => return Err(CollabError::NotHub),
         };
 
@@ -153,6 +155,7 @@ impl CollabClient {
         let chat = Arc::new(Mutex::new(init_chat));
         let strokes = Arc::new(Mutex::new(init_strokes));
         let users = Arc::new(Mutex::new(init_users));
+        let agents = Arc::new(Mutex::new(init_agents));
         let connected = Arc::new(AtomicBool::new(true));
         let monitors = Arc::new(Mutex::new(MonitorInfo::default()));
         let transfers: Arc<Mutex<HashMap<String, Transfer>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -182,6 +185,7 @@ impl CollabClient {
         let chat_r = chat.clone();
         let strokes_r = strokes.clone();
         let users_r = users.clone();
+        let agents_r = agents.clone();
         let conn_r = connected.clone();
         let monitors_r = monitors.clone();
         let transfers_r = transfers.clone();
@@ -198,11 +202,12 @@ impl CollabClient {
                     Err(_) => continue,
                 };
                 match msg {
-                    ServerMsg::Sync { notes, chat, users, strokes } => {
+                    ServerMsg::Sync { notes, chat, users, strokes, agents } => {
                         *notes_r.lock().unwrap() = notes;
                         *chat_r.lock().unwrap() = chat;
                         *strokes_r.lock().unwrap() = strokes;
                         *users_r.lock().unwrap() = users;
+                        *agents_r.lock().unwrap() = agents;
                     }
                     ServerMsg::Chat { msg } => {
                         let mut chat = chat_r.lock().unwrap();
@@ -232,8 +237,9 @@ impl CollabClient {
                     ServerMsg::StrokesCleared => {
                         strokes_r.lock().unwrap().clear();
                     }
-                    ServerMsg::Presence { users } => {
+                    ServerMsg::Presence { users, agents } => {
                         *users_r.lock().unwrap() = users;
+                        *agents_r.lock().unwrap() = agents;
                     }
                     ServerMsg::Monitors { count, current, layout, captured, host_os } => {
                         *monitors_r.lock().unwrap() =
@@ -301,6 +307,13 @@ impl CollabClient {
                     ServerMsg::CommandNotice { user, what } => {
                         events("command-notice", serde_json::json!({ "user": user, "what": what }));
                     }
+                    // Where an AI agent is working: drawn over the screen.
+                    ServerMsg::AgentPointer { agent, x, y, action, rect } => {
+                        events(
+                            "agent-pointer",
+                            serde_json::json!({ "agent": agent, "x": x, "y": y, "action": action, "rect": rect }),
+                        );
+                    }
                     // One-off commands are the CLI's; the login is over by now.
                     ServerMsg::ExecOutput { .. }
                     | ServerMsg::ExecExit { .. }
@@ -323,6 +336,7 @@ impl CollabClient {
             chat,
             strokes,
             users,
+            agents,
             connected,
             monitors,
             transfers,

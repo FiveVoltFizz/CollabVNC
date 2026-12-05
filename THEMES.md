@@ -79,6 +79,8 @@ Built-in themes live in `collabvnc-core/themes/`; add one there and to
 | `green` | connected / success | `#3ddc97` | `#3ddc97` | `#4ade80` | `#3ddc97` |
 | `amber` | connecting / warning | `#fbbf24` | `#fbbf24` | `#fbbf24` | `#fbbf24` |
 | `red` | errors, destructive actions and unread badges | `#ff7a8a` | `#ff7a8a` | `#ff7a8a` | `#ff7a8a` |
+| `in-use` | a session someone besides you is using (their mouse or keyboard, lately): its tile's slowly glowing warning border | `#c98c62` | `#df9d9d` | `#cf9a68` | `#df9891` |
+| `agent` | AI agents: their mark and pointer, and the border of a tile one is working on (it pulses with white) | `#ada2dc` | `#c7aae6` | `#9dcddb` | `#b9afe6` |
 | `field1` | not used since the flat redesign; still accepted | `rgba(255, 255, 255, 0.045)` | `rgba(109, 139, 255, 0.32)` | `rgba(52, 211, 153, 0.20)` | `rgba(59, 158, 255, 0.20)` |
 | `field2` | not used since the flat redesign; still accepted | `rgba(255, 255, 255, 0.03)` | `rgba(160, 107, 255, 0.28)` | `rgba(110, 231, 183, 0.14)` | `rgba(45, 212, 191, 0.14)` |
 | `field3` | not used since the flat redesign; still accepted | `rgba(255, 255, 255, 0.025)` | `rgba(70, 150, 255, 0.22)` | `rgba(16, 185, 129, 0.12)` | `rgba(37, 99, 235, 0.14)` |

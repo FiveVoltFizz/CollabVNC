@@ -27,6 +27,10 @@ base64 = { workspace = true }
 enigo = "0.2"
 arboard = "3"
 
+# What MCP agents can ask about the host (host.rs): processes, CPU, memory,
+# disks, network. Only used when an agent calls a tool; nothing runs otherwise.
+sysinfo = { version = "0.38", default-features = false, features = ["system", "disk", "network"] }
+
 # The optional login and the encrypted collaboration channel (security.rs):
 # a self-signed TLS certificate, made on first start. ring, not aws-lc-rs, so
 # no CMake or NASM is needed to build.
@@ -132,9 +136,14 @@ windows-sys = { version = "0.52", features = [
     "Win32_Security",
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Shutdown",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

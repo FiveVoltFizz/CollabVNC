@@ -24,3 +24,9 @@ desktop.ini
 
 # Written by `collabvnc-server --hw-selftest`
 collabvnc-selftest.h264
+
+# MCP benchmark results (bench/tasks/run_suite.py)
+/bench/results/
+
+# Python bytecode (bench scripts)
+__pycache__/

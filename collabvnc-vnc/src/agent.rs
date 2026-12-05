@@ -19,6 +19,7 @@ Screen coordinates are pixels of the latest screenshot. Check read_chat when you
 and then: the people watching may be telling you something.";
 
 /// A JPEG of an RGBA/RGBX frame, scaled to fit MAX_W × MAX_H.
+#[derive(Clone)]
 pub struct Shot {
     pub jpeg: Vec<u8>,
     pub width: u32,
@@ -39,14 +40,98 @@ pub fn screenshot_of(rgba: &[u8], w: u32, h: u32, rect: (u32, u32, u32, u32)) ->
     if rw == 0 || rh == 0 {
         return Err(anyhow!("no picture yet"));
     }
+    let (ow, oh, scale) = fit(rw, rh);
+    let rgb = downscale_rect(rgba, w, (rx, ry, rw, rh), ow, oh);
+    encode_shot(&rgb, ow, oh, scale)
+}
+
+/// The size a `rw` × `rh` picture is scaled to (fitting MAX_W × MAX_H, never
+/// up), and the screen pixels per picture pixel.
+pub fn fit(rw: u32, rh: u32) -> (u32, u32, f64) {
     let scale = (rw as f64 / MAX_W as f64).max(rh as f64 / MAX_H as f64).max(1.0);
     let (ow, oh) = (((rw as f64) / scale).round().max(1.0) as u32, ((rh as f64) / scale).round().max(1.0) as u32);
-    let rgb = downscale_rect(rgba, w, (rx, ry, rw, rh), ow, oh);
-    let mut jpeg = Vec::new();
+    (ow.min(rw), oh.min(rh), scale)
+}
+
+/// The JPEG of an `ow` × `oh` RGB picture.
+pub fn encode_shot(rgb: &[u8], ow: u32, oh: u32, scale: f64) -> Result<Shot> {
+    let mut jpeg = Vec::with_capacity(rgb.len() / 8);
     jpeg_encoder::Encoder::new(&mut jpeg, 80)
-        .encode(&rgb, ow as u16, oh as u16, jpeg_encoder::ColorType::Rgb)
+        .encode(rgb, ow as u16, oh as u16, jpeg_encoder::ColorType::Rgb)
         .map_err(|e| anyhow!("JPEG: {}", e))?;
     Ok(Shot { jpeg, width: ow, height: oh, scale })
+}
+
+/// Box-filter downscale of an `rw` × `rh` RGBX rectangle to `ow` × `oh` RGB
+/// (never up), a band of rows at a time, so a caller can read the rows it
+/// needs from a shared frame in short pieces rather than copying it all.
+pub struct Downscaler {
+    rw: u32,
+    rh: u32,
+    ow: u32,
+    oh: u32,
+    /// How many input columns each output column averages, left to right
+    /// (together, every column once).
+    colw: Vec<u32>,
+}
+
+impl Downscaler {
+    pub fn new(rw: u32, rh: u32, ow: u32, oh: u32) -> Self {
+        let (ow, oh) = (ow.clamp(1, rw.max(1)), oh.clamp(1, rh.max(1)));
+        let colw = (0..ow).map(|ox| (ox + 1) * rw / ow - ox * rw / ow).collect();
+        Self { rw, rh, ow, oh, colw }
+    }
+
+    /// The input rows output row `oy` averages.
+    fn rows_of(&self, oy: u32) -> (u32, u32) {
+        (oy * self.rh / self.oh, (oy + 1) * self.rh / self.oh)
+    }
+
+    /// The input rows output rows `oy0..oy1` need: `y0..y1`.
+    pub fn src_rows(&self, oy0: u32, oy1: u32) -> (u32, u32) {
+        (self.rows_of(oy0).0, self.rows_of(oy1.max(oy0 + 1) - 1).1)
+    }
+
+    /// Output rows `oy0..oy1` into `out` (the whole `ow` × `oh` × 3 picture),
+    /// from `src`: input rows `src_y0..` of the rectangle, `rw` pixels each,
+    /// 4 bytes a pixel.
+    pub fn rows(&self, src: &[u8], src_y0: u32, oy0: u32, oy1: u32, out: &mut [u8]) {
+        let (ow, row_bytes) = (self.ow as usize, self.rw as usize * 4);
+        // The rows an output row covers, added up byte by byte (a plain loop
+        // the compiler turns into SIMD), then each output column's few
+        // neighbouring pixels of that one sum.
+        let mut vsum = vec![0u32; row_bytes];
+        for oy in oy0..oy1.min(self.oh) {
+            let (y0, y1) = self.rows_of(oy);
+            let first = (y0 - src_y0) as usize * row_bytes;
+            for (v, &b) in vsum.iter_mut().zip(&src[first..first + row_bytes]) {
+                *v = b as u32;
+            }
+            for y in y0 + 1..y1 {
+                let start = (y - src_y0) as usize * row_bytes;
+                for (v, &b) in vsum.iter_mut().zip(&src[start..start + row_bytes]) {
+                    *v += b as u32;
+                }
+            }
+            let rows = y1 - y0;
+            let line = &mut out[oy as usize * ow * 3..(oy as usize + 1) * ow * 3];
+            let mut sums = &vsum[..];
+            for (o, &n) in line.chunks_exact_mut(3).zip(&self.colw) {
+                let (px, rest) = sums.split_at(n as usize * 4);
+                let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+                for p in px.chunks_exact(4) {
+                    r += p[0];
+                    g += p[1];
+                    b += p[2];
+                }
+                let n = (n * rows).max(1);
+                o[0] = (r / n) as u8;
+                o[1] = (g / n) as u8;
+                o[2] = (b / n) as u8;
+                sums = rest;
+            }
+        }
+    }
 }
 
 /// Box-filter RGBX → RGB downscale.
@@ -54,36 +139,23 @@ pub fn downscale(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
     downscale_rect(src, w, (0, 0, w, h), ow, oh)
 }
 
-/// Box-filter RGBX → RGB downscale of one rectangle of a `stride_w`-wide frame.
+/// Box-filter RGBX → RGB downscale of one rectangle of a `stride_w`-wide
+/// frame (never up: `ow` and `oh` are capped at the rectangle's size).
 pub fn downscale_rect(src: &[u8], stride_w: u32, rect: (u32, u32, u32, u32), ow: u32, oh: u32) -> Vec<u8> {
     let (rx, ry, w, h) = rect;
-    let mut out = vec![0u8; (ow * oh * 3) as usize];
-    for oy in 0..oh {
-        let y0 = oy * h / oh;
-        let y1 = ((oy + 1) * h / oh).max(y0 + 1).min(h);
-        for ox in 0..ow {
-            let x0 = ox * w / ow;
-            let x1 = ((ox + 1) * w / ow).max(x0 + 1).min(w);
-            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-            for y in y0..y1 {
-                let row = ((ry + y) * stride_w + rx) as usize * 4;
-                for x in x0..x1 {
-                    let i = row + x as usize * 4;
-                    if i + 2 < src.len() {
-                        r += src[i] as u32;
-                        g += src[i + 1] as u32;
-                        b += src[i + 2] as u32;
-                        n += 1;
-                    }
-                }
-            }
-            let o = ((oy * ow + ox) * 3) as usize;
-            let n = n.max(1);
-            out[o] = (r / n) as u8;
-            out[o + 1] = (g / n) as u8;
-            out[o + 2] = (b / n) as u8;
-        }
+    let ds = Downscaler::new(w, h, ow, oh);
+    let mut out = vec![0u8; (ds.ow * ds.oh * 3) as usize];
+    if w == 0 || h == 0 {
+        return out;
     }
+    // The rectangle's rows, packed.
+    let row_bytes = w as usize * 4;
+    let mut rows = Vec::with_capacity(row_bytes * h as usize);
+    for y in 0..h {
+        let start = ((ry + y) as usize * stride_w as usize + rx as usize) * 4;
+        rows.extend_from_slice(&src[start..start + row_bytes]);
+    }
+    ds.rows(&rows, 0, 0, ds.oh, &mut out);
     out
 }
 
@@ -277,7 +349,12 @@ full resolution, to read small text; screenshot with display shows one monitor. 
 set_clipboard with paste is faster and more exact than type_text. When you need a decision \
 from the people watching, ask_user asks in the chat and waits for the answer. batch runs \
 several steps in one call. Someone else may be using the computer: who_is_using says who has \
-used its mouse or keyboard recently (screenshots mention it too); ask them before taking over.";
+used its mouse or keyboard recently (screenshots mention it too); ask them before taking over. \
+use_element presses buttons, fills fields, ticks boxes and reads text by name, without the mouse \
+(so it works while someone else uses it); it is the most exact way to work a program. Without the \
+screen at all: system (what the computer is and how busy; lock, restart), processes (list, start \
+a program and get its window, open a file or address, stop one), files (info, copy, move, delete, \
+search, replace text), services, registry (Windows), and session (who's here, shared notes).";
 
 fn rect_props() -> Value {
     json!({
@@ -297,6 +374,37 @@ pub fn server_tools() -> Value {
         _ => unreachable!(),
     };
     for t in list.iter_mut() {
+        if t["name"] == "read_file" {
+            t["description"] = json!(
+                "Read a file on the host. Text comes back as text; start_line and line_count read part of it \
+                 (numbered), even of a file over max_bytes; base64: true reads any file as base64."
+            );
+            t["inputSchema"] = schema(
+                json!({
+                    "path": { "type": "string" },
+                    "max_bytes": { "type": "integer", "description": "Refuse files larger than this (default 1000000)." },
+                    "start_line": { "type": "integer", "description": "First line to read (1 = the first)." },
+                    "line_count": { "type": "integer", "description": "How many lines (default 200 when start_line is given)." },
+                    "base64": { "type": "boolean" }
+                }),
+                &["path"],
+            );
+        }
+        if t["name"] == "write_file" {
+            t["description"] = json!(
+                "Write a file on the host, replacing it (append: true adds to the end). Folders are made. \
+                 base64: true writes content decoded from base64, for any kind of file."
+            );
+            t["inputSchema"] = schema(
+                json!({
+                    "path": { "type": "string" },
+                    "content": { "type": "string" },
+                    "append": { "type": "boolean" },
+                    "base64": { "type": "boolean" }
+                }),
+                &["path", "content"],
+            );
+        }
         if t["name"] == "screenshot" {
             t["description"] = json!(
                 "See the host's screen: every display, or one (display: its number). Coordinates \
@@ -333,11 +441,13 @@ pub fn server_tools() -> Value {
         }),
         json!({
             "name": "window",
-            "description": "Bring a window to the front (action: focus, the default), or minimize, maximize, restore or close it. Name it by id from list_windows, or by part of its title. Windows only.",
+            "description": "Bring a window to the front (action: focus, the default), or minimize, maximize, restore or close it, or move it (x, y and/or width, height in screenshot pixels). Name it by id from list_windows, or by part of its title. Windows only.",
             "inputSchema": schema(json!({
                 "id": { "type": "integer" },
                 "title": { "type": "string", "description": "Part of the title, any case." },
-                "action": { "type": "string", "enum": ["focus", "minimize", "maximize", "restore", "close"] },
+                "action": { "type": "string", "enum": ["focus", "minimize", "maximize", "restore", "close", "move"] },
+                "x": { "type": "number" }, "y": { "type": "number" },
+                "width": { "type": "number" }, "height": { "type": "number" },
                 "screenshot_after": after
             }), &[])
         }),
@@ -349,6 +459,30 @@ pub fn server_tools() -> Value {
                 "role": { "type": "string" },
                 "window": { "type": "integer", "description": "A window id from list_windows." },
                 "limit": { "type": "integer", "description": "At most this many (default 80)." }
+            }), &[])
+        }),
+        json!({
+            "name": "use_element",
+            "description": "Work a control by name, without the mouse: the one find_elements would list for query (part of its name, value or id) and role, in window (default: the one in front). action invoke (the default: press a button, menu item or link; ticks a box, picks a list item or tab), set_value (type value into a field in one go, or choose it in a drop-down list), toggle, select, expand, collapse, focus, scroll_into_view, or read (its value and all its text, e.g. a document or a log). When several match it lists them: pick one with index. Windows only.",
+            "inputSchema": schema(json!({
+                "query": { "type": "string" },
+                "role": { "type": "string" },
+                "window": { "type": "integer", "description": "A window id from list_windows." },
+                "index": { "type": "integer", "description": "Which match, 1 = the first, when several do." },
+                "action": { "type": "string", "enum": ["invoke", "set_value", "toggle", "select", "expand", "collapse", "focus", "scroll_into_view", "read"] },
+                "value": { "type": "string" },
+                "screenshot_after": after
+            }), &[])
+        }),
+        json!({
+            "name": "session",
+            "description": "This CollabVNC session: action info (the default: the people watching, agents working, how much chat and notes), notes (the shared sticky notes), add_note (text; color yellow, mint, sky, rose or violet; x, y in screenshot pixels to put it on the screen there), delete_note (id).",
+            "inputSchema": schema(json!({
+                "action": { "type": "string", "enum": ["info", "notes", "add_note", "delete_note"] },
+                "text": { "type": "string" },
+                "color": { "type": "string", "enum": ["yellow", "mint", "sky", "rose", "violet"] },
+                "x": { "type": "number" }, "y": { "type": "number" },
+                "id": { "type": "string" }
             }), &[])
         }),
         json!({
@@ -468,6 +602,101 @@ mod tests {
         let s = screenshot_of(&vec![0u8; 3000 * 1000 * 4], 3000, 1000, (1000, 0, 1000, 500)).unwrap();
         assert_eq!((s.width, s.height, s.scale), (1000, 500, 1.0));
         assert!(screenshot_of(&px, 4, 1, (9, 0, 2, 1)).is_err());
+    }
+
+    /// The box filter as it was: every output pixel averages its own box.
+    fn reference(src: &[u8], stride_w: u32, rect: (u32, u32, u32, u32), ow: u32, oh: u32) -> Vec<u8> {
+        let (rx, ry, w, h) = rect;
+        let mut out = vec![0u8; (ow * oh * 3) as usize];
+        for oy in 0..oh {
+            let (y0, y1) = (oy * h / oh, ((oy + 1) * h / oh).max(oy * h / oh + 1).min(h));
+            for ox in 0..ow {
+                let (x0, x1) = (ox * w / ow, ((ox + 1) * w / ow).max(ox * w / ow + 1).min(w));
+                let (mut sum, mut n) = ([0u32; 3], 0u32);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let i = (((ry + y) * stride_w + rx + x) * 4) as usize;
+                        for k in 0..3 {
+                            sum[k] += src[i + k] as u32;
+                        }
+                        n += 1;
+                    }
+                }
+                for k in 0..3 {
+                    out[((oy * ow + ox) * 3) as usize + k] = (sum[k] / n.max(1)) as u8;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_fast_downscale_matches_the_box_filter() {
+        // Pseudo-random pixels, odd sizes, odd ratios.
+        let (w, h) = (1001u32, 677u32);
+        let mut seed = 12345u32;
+        let px: Vec<u8> = (0..w * h * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        for &(rect, ow, oh) in &[
+            ((0, 0, w, h), 333, 226),
+            ((17, 9, 640, 480), 213, 160),
+            ((500, 300, 501, 377), 501, 377),
+            ((3, 4, 99, 7), 50, 3),
+        ] {
+            assert_eq!(downscale_rect(&px, w, rect, ow, oh), reference(&px, w, rect, ow, oh), "{:?}", rect);
+        }
+    }
+
+    /// cargo test --release -p collabvnc-vnc timing -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn timing_of_a_4k_screenshot() {
+        let (w, h) = (4000u32, 2560u32);
+        let px: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let (ow, oh, scale) = fit(w, h);
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let copy = px.clone();
+            let t_copy = t.elapsed();
+            let t = std::time::Instant::now();
+            let ds = Downscaler::new(w, h, ow, oh);
+            let mut rgb = vec![0u8; (ow * oh * 3) as usize];
+            ds.rows(&copy, 0, 0, oh, &mut rgb);
+            let t_scale = t.elapsed();
+            let t = std::time::Instant::now();
+            let shot = encode_shot(&rgb, ow, oh, scale).unwrap();
+            let t_jpeg = t.elapsed();
+            let t = std::time::Instant::now();
+            let _ = reference(&copy, w, (0, 0, w, h), ow, oh);
+            let t_ref = t.elapsed();
+            println!(
+                "copy {:?}  downscale {:?} (old {:?})  jpeg {:?} ({} KB)",
+                t_copy, t_scale, t_ref, t_jpeg, shot.jpeg.len() / 1024
+            );
+        }
+    }
+
+    #[test]
+    fn a_picture_made_in_bands_is_the_same() {
+        let (w, h) = (300u32, 200u32);
+        let px: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let (ow, oh) = (97, 61);
+        let whole = downscale_rect(&px, w, (0, 0, w, h), ow, oh);
+        let ds = Downscaler::new(w, h, ow, oh);
+        let mut out = vec![0u8; (ow * oh * 3) as usize];
+        let mut oy = 0;
+        while oy < oh {
+            let oy1 = (oy + 8).min(oh);
+            let (y0, y1) = ds.src_rows(oy, oy1);
+            let band = &px[(y0 * w * 4) as usize..(y1 * w * 4) as usize];
+            ds.rows(band, y0, oy, oy1, &mut out);
+            oy = oy1;
+        }
+        assert_eq!(out, whole);
     }
 
     #[test]

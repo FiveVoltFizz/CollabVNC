@@ -1,0 +1,8 @@
+{
+  "title": "Read a long web page and add up a column",
+  "prompt": "An invoice report is open in Microsoft Edge. What is the total amount of Fabrikam's invoices that are marked Unpaid (not Overdue)? Reply with the total.",
+  "tools": "gui",
+  "answer": true,
+  "timeout_minutes": 10,
+  "tests": "Edge (and its first-run screens), scrolling, reading small text in a table, not counting look-alike rows."
+}

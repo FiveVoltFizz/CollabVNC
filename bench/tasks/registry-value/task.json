@@ -1,0 +1,7 @@
+{
+  "title": "Add a registry value in Registry Editor",
+  "prompt": "Using Registry Editor, add a string value named \"Mode\" with the data \"benchmark\" under HKEY_CURRENT_USER\\Software\\CollabBench.",
+  "tools": "gui",
+  "timeout_minutes": 10,
+  "tests": "A tree view, the address bar, context menus, a modal edit dialog; possibly a UAC prompt when Registry Editor starts."
+}

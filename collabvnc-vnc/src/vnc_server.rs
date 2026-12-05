@@ -217,6 +217,10 @@ pub struct Surface {
     size_gen: u64,
     /// Clients currently reading this surface (see [`SurfaceViewer`]).
     viewers: usize,
+    /// How many times the capture has written a frame in, changed or not:
+    /// a reader that just started waits for this to move to know the frame
+    /// is current.
+    reads: u64,
 }
 
 /// Counts a client as reading the surface for as long as it's held, so a
@@ -253,6 +257,7 @@ impl Surface {
             seq: 1,
             size_gen: 1,
             viewers: 0,
+            reads: 0,
         }
     }
 
@@ -264,6 +269,11 @@ impl Surface {
     pub fn dims(&self) -> (u16, u16) {
         (self.width, self.height)
     }
+    /// See the `reads` field.
+    pub fn reads(&self) -> u64 {
+        self.reads
+    }
+
     pub fn seq(&self) -> u64 {
         self.seq
     }
@@ -311,6 +321,7 @@ impl Surface {
     /// pixels actually changed are rewritten and re-stamped. Returns `true`
     /// if anything changed.
     pub fn update_bgra(&mut self, src: &[u8], stride: usize, src_w: u16, src_h: u16) -> bool {
+        self.reads = self.reads.wrapping_add(1);
         if src_w != self.width || src_h != self.height {
             self.resize(src_w, src_h);
         }

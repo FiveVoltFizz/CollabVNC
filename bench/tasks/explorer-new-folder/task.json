@@ -1,0 +1,7 @@
+{
+  "title": "Make a folder and an empty text file in File Explorer",
+  "prompt": "On this computer's Desktop, create a folder named \"Reports 2026\", and inside it a new, empty text document named \"summary.txt\". Use File Explorer.",
+  "tools": "gui",
+  "timeout_minutes": 10,
+  "tests": "File Explorer's New menu, renaming in place, and the hidden-extension trap (summary.txt.txt)."
+}

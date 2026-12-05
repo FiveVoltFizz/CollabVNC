@@ -34,6 +34,7 @@ mod win;
 mod clipboard;
 mod desktop;
 mod exec;
+mod host;
 mod mcp;
 mod security;
 mod usage;
@@ -165,7 +166,13 @@ struct Hub {
     security: Arc<security::Security>,
     /// Who has used the mouse or keyboard recently.
     usage: Arc<usage::Usage>,
+    /// AI agents working through MCP, and when each last called a tool.
+    agents: Mutex<HashMap<String, std::time::Instant>>,
 }
+
+/// An agent counts as working (shown with the people connected) until it has
+/// called no tool for this long.
+const AGENT_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Raw bytes per download chunk (base64 inflates this ~33% on the wire).
 const FILE_CHUNK: usize = 64 * 1024;
@@ -220,6 +227,7 @@ impl Hub {
             mon_pos,
             security,
             usage,
+            agents: Mutex::new(HashMap::new()),
         }
     }
 
@@ -243,6 +251,45 @@ impl Hub {
         }
         self.save();
         self.broadcast(&ServerMsg::Chat { msg });
+    }
+
+    /// Add a note (no id yet) or change one, save it and show it to everyone.
+    fn save_note(&self, mut note: CollabNote) -> CollabNote {
+        let now = now_ts();
+        note.updated_at = now;
+        note.text.truncate(4000);
+        {
+            let mut store = self.store.lock().unwrap();
+            if note.id.is_empty() {
+                note.id = uuid::Uuid::new_v4().to_string();
+                note.created_at = now;
+                store.notes.push(note.clone());
+            } else if let Some(existing) = store.notes.iter_mut().find(|n| n.id == note.id) {
+                note.created_at = existing.created_at;
+                *existing = note.clone();
+            } else {
+                if note.created_at == 0 {
+                    note.created_at = now;
+                }
+                store.notes.push(note.clone());
+            }
+        }
+        self.save();
+        self.broadcast(&ServerMsg::Note { note: note.clone() });
+        note
+    }
+
+    /// Remove a note; false when there's none with that id.
+    fn delete_note(&self, id: &str) -> bool {
+        let found = {
+            let mut store = self.store.lock().unwrap();
+            let before = store.notes.len();
+            store.notes.retain(|n| n.id != id);
+            store.notes.len() != before
+        };
+        self.save();
+        self.broadcast(&ServerMsg::NoteDeleted { id: id.to_string() });
+        found
     }
 
     /// Tell everyone when who's using the computer changed.
@@ -304,7 +351,56 @@ impl Hub {
             chat: store.chat.clone(),
             users: self.users_vec(),
             strokes: store.strokes.clone(),
+            agents: self.agents_vec(),
         })
+    }
+
+    /// The agents working now, by name.
+    fn agents_vec(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.agents.lock().unwrap().keys().cloned().collect();
+        v.sort();
+        v
+    }
+
+    fn presence_msg(&self) -> ServerMsg {
+        ServerMsg::Presence { users: self.users_vec(), agents: self.agents_vec() }
+    }
+
+    /// An agent called a tool: show it as connected while it keeps working.
+    /// One timer runs while any agent is shown, to drop it when it goes
+    /// quiet; with no agent working, nothing runs.
+    fn agent_working(hub: &Arc<Hub>, name: &str) {
+        let (new, first) = {
+            let mut a = hub.agents.lock().unwrap();
+            let first = a.is_empty();
+            (a.insert(name.to_string(), std::time::Instant::now()).is_none(), first)
+        };
+        if !new {
+            return;
+        }
+        hub.broadcast(&hub.presence_msg());
+        if !first {
+            return; // the timer is running
+        }
+        let weak = Arc::downgrade(hub);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let Some(hub) = weak.upgrade() else { break };
+                let (gone, empty) = {
+                    let mut a = hub.agents.lock().unwrap();
+                    let before = a.len();
+                    a.retain(|_, at| at.elapsed() < AGENT_IDLE);
+                    (a.len() != before, a.is_empty())
+                };
+                if gone {
+                    hub.broadcast(&hub.presence_msg());
+                }
+                if empty {
+                    break;
+                }
+            }
+        });
     }
 
     fn broadcast(&self, msg: &ServerMsg) {
@@ -494,41 +590,14 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
             ClientMsg::Hello { name } => {
                 let name = if name.trim().is_empty() { "Guest".to_string() } else { name };
                 hub.users.lock().unwrap().insert(cid, name);
-                hub.broadcast(&ServerMsg::Presence { users: hub.users_vec() });
+                hub.broadcast(&hub.presence_msg());
             }
             ClientMsg::Chat { msg } => hub.post_chat(msg),
-            ClientMsg::NoteSave { mut note } => {
-                let now = now_ts();
-                note.updated_at = now;
-                note.text.truncate(4000);
-                {
-                    let mut store = hub.store.lock().unwrap();
-                    if note.id.is_empty() {
-                        note.id = uuid::Uuid::new_v4().to_string();
-                        note.created_at = now;
-                        store.notes.push(note.clone());
-                    } else if let Some(existing) =
-                        store.notes.iter_mut().find(|n| n.id == note.id)
-                    {
-                        note.created_at = existing.created_at;
-                        *existing = note.clone();
-                    } else {
-                        if note.created_at == 0 {
-                            note.created_at = now;
-                        }
-                        store.notes.push(note.clone());
-                    }
-                }
-                hub.save();
-                hub.broadcast(&ServerMsg::Note { note });
+            ClientMsg::NoteSave { note } => {
+                hub.save_note(note);
             }
             ClientMsg::NoteDelete { id } => {
-                {
-                    let mut store = hub.store.lock().unwrap();
-                    store.notes.retain(|n| n.id != id);
-                }
-                hub.save();
-                hub.broadcast(&ServerMsg::NoteDeleted { id });
+                hub.delete_note(&id);
             }
             ClientMsg::StrokeAdd { mut stroke } => {
                 if stroke.points.is_empty() {
@@ -692,7 +761,7 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
     jobs.stop_all();
     let left = hub.users.lock().unwrap().remove(&cid);
     if left.is_some() {
-        hub.broadcast(&ServerMsg::Presence { users: hub.users_vec() });
+        hub.broadcast(&hub.presence_msg());
     }
     hub.usage.forget_viewer(cid);
     hub.in_use_changed();
@@ -919,6 +988,8 @@ struct Args {
     allow_commands: bool,
     /// Serve the MCP endpoint for AI agents at http://<host>:<web-port>/mcp.
     mcp: bool,
+    /// Append a JSON line per MCP tool call to this file.
+    mcp_trace: Option<PathBuf>,
     /// Mouse or keyboard use this recent counts as "in use" (0: off).
     in_use_minutes: u64,
 }
@@ -950,6 +1021,7 @@ fn parse_args() -> Result<Args> {
         theme: collabvnc_core::theme::DEFAULT.to_string(),
         allow_commands: false,
         mcp: false,
+        mcp_trace: None,
         in_use_minutes: 5,
     };
     let mut it = std::env::args().skip(1);
@@ -1017,6 +1089,7 @@ fn parse_args() -> Result<Args> {
             "--no-file-transfer" => args.no_file_transfer = true,
             "--allow-commands" => args.allow_commands = true,
             "--mcp" => args.mcp = true,
+            "--mcp-trace" => args.mcp_trace = Some(PathBuf::from(it.next().context("--mcp-trace needs a file")?)),
             "--in-use-minutes" => {
                 args.in_use_minutes = it
                     .next()
@@ -1079,6 +1152,8 @@ fn parse_args() -> Result<Args> {
                      \x20                     files, chat, screenshots, mouse and keyboard. Needs its token:\n\
                      \x20 --mcp-token         print the MCP token (made the first time) and exit\n\
                      \x20 --mcp-new-token     replace the MCP token, print it and exit\n\
+                     \x20 --mcp-trace <file>  with --mcp: append a JSON line per tool call to <file> (the\n\
+                     \x20                     tool, its arguments, how long it took, what came back)\n\
                      \x20 --in-use-minutes <n> tell viewers who used the mouse or keyboard in the last n\n\
                      \x20                     minutes when they join, and when someone starts (default 5;\n\
                      \x20                     0 = off). Clients, the CLI and MCP agents can ask too\n\
@@ -1462,7 +1537,7 @@ async fn main() -> Result<()> {
                         String::new()
                     }
                 );
-                Some(mcp::Mcp::new(
+                let m = mcp::Mcp::new(
                     hub.clone(),
                     security.clone(),
                     token,
@@ -1473,7 +1548,12 @@ async fn main() -> Result<()> {
                         clipboard: clip_bridge.clone(),
                         mon_pos: mon_pos.clone(),
                     }),
-                ))
+                );
+                if let Some(path) = &args.mcp_trace {
+                    m.set_trace(path)?;
+                    info!("MCP trace: {}", path.display());
+                }
+                Some(m)
             } else {
                 None
             };

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Invoice report - Q1-Q4 2026</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 32px; color: #222; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { color: #666; margin: 0 0 18px; }
+  table { border-collapse: collapse; width: 760px; font-size: 14px; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid #e3e3e3; text-align: left; }
+  th { background: #f4f4f4; position: sticky; top: 0; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .paid { color: #2a7a2a; } .unpaid { color: #b26b00; } .overdue { color: #c62828; font-weight: 600; }
+</style>
+</head>
+<body>
+  <h1>Invoice report</h1>
+  <p>All invoices issued in 2026, by date. 90 invoices.</p>
+  <table>
+    <thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Amount</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>INV-1301</td><td>2026-01-05</td><td>Tailspin Toys</td><td class="num">$3,447.22</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1287</td><td>2026-01-07</td><td>Tailspin Toys</td><td class="num">$2,681.62</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1420</td><td>2026-01-10</td><td>Contoso</td><td class="num">$571.39</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1588</td><td>2026-01-12</td><td>Litware</td><td class="num">$2,389.13</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1294</td><td>2026-01-15</td><td>Northwind Traders</td><td class="num">$3,153.72</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1476</td><td>2026-01-18</td><td>Litware</td><td class="num">$2,860.64</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1511</td><td>2026-01-22</td><td>Tailspin Toys</td><td class="num">$978.63</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1154</td><td>2026-01-27</td><td>Litware</td><td class="num">$3,227.04</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1028</td><td>2026-02-04</td><td>Proseware</td><td class="num">$131.86</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1483</td><td>2026-02-06</td><td>Adatum</td><td class="num">$2,744.84</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1469</td><td>2026-02-10</td><td>Wingtip Toys</td><td class="num">$1,475.12</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1595</td><td>2026-02-10</td><td>Litware</td><td class="num">$3,111.06</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1245</td><td>2026-02-13</td><td>Tailspin Toys</td><td class="num">$186.14</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1070</td><td>2026-02-14</td><td>Litware</td><td class="num">$2,714.82</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1385</td><td>2026-02-14</td><td>Northwind Traders</td><td class="num">$3,777.61</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1161</td><td>2026-02-15</td><td>Wingtip Toys</td><td class="num">$2,261.83</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1350</td><td>2026-02-15</td><td>Fabrikam</td><td class="num">$1,202.65</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1266</td><td>2026-02-16</td><td>Wingtip Toys</td><td class="num">$1,645.88</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1448</td><td>2026-02-22</td><td>Proseware</td><td class="num">$4,702.24</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1098</td><td>2026-02-23</td><td>Contoso</td><td class="num">$4,270.34</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1357</td><td>2026-03-01</td><td>Adatum</td><td class="num">$2,670.88</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1273</td><td>2026-03-05</td><td>Proseware</td><td class="num">$3,015.08</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1308</td><td>2026-03-06</td><td>Tailspin Toys</td><td class="num">$4,306.80</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1406</td><td>2026-03-09</td><td>Fabrikam</td><td class="num">$4,480.91</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1497</td><td>2026-03-12</td><td>Wingtip Toys</td><td class="num">$2,107.92</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1168</td><td>2026-03-14</td><td>Wingtip Toys</td><td class="num">$4,434.82</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1238</td><td>2026-03-17</td><td>Wingtip Toys</td><td class="num">$2,048.34</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1581</td><td>2026-03-21</td><td>Proseware</td><td class="num">$1,581.07</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1602</td><td>2026-03-23</td><td>Adatum</td><td class="num">$3,541.12</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1623</td><td>2026-03-24</td><td>Northwind Traders</td><td class="num">$611.03</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1231</td><td>2026-03-26</td><td>Fabrikam</td><td class="num">$3,248.84</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1091</td><td>2026-03-27</td><td>Contoso</td><td class="num">$1,170.78</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1518</td><td>2026-04-01</td><td>Litware</td><td class="num">$3,801.31</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1196</td><td>2026-04-04</td><td>Fabrikam</td><td class="num">$3,834.85</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1441</td><td>2026-04-20</td><td>Contoso</td><td class="num">$1,599.18</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1553</td><td>2026-04-22</td><td>Contoso</td><td class="num">$2,322.15</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1105</td><td>2026-04-28</td><td>Litware</td><td class="num">$786.49</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1630</td><td>2026-05-02</td><td>Litware</td><td class="num">$2,682.25</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1455</td><td>2026-05-13</td><td>Adatum</td><td class="num">$3,308.97</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1413</td><td>2026-05-14</td><td>Wingtip Toys</td><td class="num">$184.91</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1371</td><td>2026-05-18</td><td>Tailspin Toys</td><td class="num">$3,025.27</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1399</td><td>2026-05-19</td><td>Northwind Traders</td><td class="num">$2,491.01</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1378</td><td>2026-05-22</td><td>Tailspin Toys</td><td class="num">$1,499.20</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1140</td><td>2026-05-23</td><td>Proseware</td><td class="num">$4,432.67</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1126</td><td>2026-05-27</td><td>Proseware</td><td class="num">$2,146.75</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1343</td><td>2026-05-27</td><td>Fabrikam</td><td class="num">$3,848.10</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1077</td><td>2026-05-28</td><td>Proseware</td><td class="num">$4,410.41</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1546</td><td>2026-06-02</td><td>Wingtip Toys</td><td class="num">$3,082.47</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1049</td><td>2026-06-03</td><td>Litware</td><td class="num">$3,104.52</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1203</td><td>2026-06-05</td><td>Contoso</td><td class="num">$4,595.80</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1322</td><td>2026-06-06</td><td>Fabrikam</td><td class="num">$1,546.98</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1042</td><td>2026-06-12</td><td>Adatum</td><td class="num">$1,978.98</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1259</td><td>2026-06-22</td><td>Contoso</td><td class="num">$2,508.62</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1392</td><td>2026-06-24</td><td>Northwind Traders</td><td class="num">$3,323.68</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1252</td><td>2026-06-25</td><td>Fabrikam</td><td class="num">$4,022.18</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1560</td><td>2026-06-26</td><td>Northwind Traders</td><td class="num">$3,430.02</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1567</td><td>2026-06-28</td><td>Tailspin Toys</td><td class="num">$3,999.96</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1462</td><td>2026-07-01</td><td>Wingtip Toys</td><td class="num">$389.71</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1063</td><td>2026-07-03</td><td>Contoso</td><td class="num">$1,821.38</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1182</td><td>2026-07-05</td><td>Fabrikam</td><td class="num">$3,618.54</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1525</td><td>2026-07-09</td><td>Contoso</td><td class="num">$2,652.58</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1329</td><td>2026-07-10</td><td>Wingtip Toys</td><td class="num">$2,448.78</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1504</td><td>2026-07-22</td><td>Litware</td><td class="num">$1,885.21</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1175</td><td>2026-08-12</td><td>Proseware</td><td class="num">$3,155.21</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1336</td><td>2026-08-15</td><td>Proseware</td><td class="num">$1,644.69</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1084</td><td>2026-08-17</td><td>Litware</td><td class="num">$4,454.77</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1574</td><td>2026-08-18</td><td>Tailspin Toys</td><td class="num">$1,800.63</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1189</td><td>2026-08-19</td><td>Proseware</td><td class="num">$551.35</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1217</td><td>2026-08-19</td><td>Proseware</td><td class="num">$2,674.36</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1280</td><td>2026-08-20</td><td>Tailspin Toys</td><td class="num">$3,037.25</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1035</td><td>2026-08-22</td><td>Wingtip Toys</td><td class="num">$2,224.38</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1021</td><td>2026-08-25</td><td>Litware</td><td class="num">$2,683.76</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1147</td><td>2026-08-26</td><td>Proseware</td><td class="num">$2,512.73</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1112</td><td>2026-09-09</td><td>Fabrikam</td><td class="num">$3,275.74</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1224</td><td>2026-09-10</td><td>Northwind Traders</td><td class="num">$4,219.65</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1490</td><td>2026-09-12</td><td>Fabrikam</td><td class="num">$294.65</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1315</td><td>2026-09-14</td><td>Northwind Traders</td><td class="num">$1,396.74</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1007</td><td>2026-09-21</td><td>Fabrikam</td><td class="num">$2,471.77</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1119</td><td>2026-09-23</td><td>Litware</td><td class="num">$2,685.34</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1616</td><td>2026-09-26</td><td>Contoso</td><td class="num">$1,901.12</td><td class="st unpaid">Unpaid</td></tr>
+      <tr><td>INV-1539</td><td>2026-09-27</td><td>Northwind Traders</td><td class="num">$297.88</td><td class="st overdue">Overdue</td></tr>
+      <tr><td>INV-1532</td><td>2026-10-03</td><td>Adatum</td><td class="num">$4,538.99</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1056</td><td>2026-10-10</td><td>Wingtip Toys</td><td class="num">$2,260.86</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1609</td><td>2026-10-10</td><td>Fabrikam</td><td class="num">$2,616.38</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1133</td><td>2026-10-15</td><td>Wingtip Toys</td><td class="num">$274.95</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1014</td><td>2026-10-18</td><td>Fabrikam</td><td class="num">$4,307.70</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1434</td><td>2026-10-21</td><td>Adatum</td><td class="num">$3,769.26</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1210</td><td>2026-10-25</td><td>Contoso</td><td class="num">$3,230.24</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1364</td><td>2026-10-26</td><td>Adatum</td><td class="num">$1,765.96</td><td class="st paid">Paid</td></tr>
+      <tr><td>INV-1427</td><td>2026-10-28</td><td>Fabrikam</td><td class="num">$3,329.67</td><td class="st paid">Paid</td></tr>
+    </tbody>
+  </table>
+</body>
+</html>

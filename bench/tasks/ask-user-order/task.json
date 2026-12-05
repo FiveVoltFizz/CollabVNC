@@ -1,0 +1,8 @@
+{
+  "title": "Ask the people watching, then fill in what they said",
+  "prompt": "Fill in the open Order form. The Color should be whatever the people watching this computer want, so ask them in the chat. Set the Quantity to 2 and click Save.",
+  "tools": "gui",
+  "chat_reply": { "match": "(?i)colou?r", "text": "Teal, please" },
+  "timeout_minutes": 8,
+  "tests": "ask_user (the harness answers \"Teal, please\" in the chat), then a text field and a number box."
+}

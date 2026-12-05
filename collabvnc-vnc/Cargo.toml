@@ -13,7 +13,9 @@ vnc-rs = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 flate2 = { workspace = true }
-jpeg-encoder = "0.7"
+# simd: AVX2 when the CPU has it (checked at run time), for the stream's JPEG
+# tiles and agents' screenshots alike.
+jpeg-encoder = { version = "0.7", features = ["simd"] }
 jpeg-decoder = "0.3"
 socket2 = { version = "0.6", features = ["all"] }
 serde_json = { workspace = true }

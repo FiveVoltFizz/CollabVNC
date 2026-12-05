@@ -84,7 +84,20 @@ claude mcp add --transport http collabvnc http://myhost:8080/mcp --header "Autho
 The tools are:
 
 - **Commands:** `run_command` (with `--allow-commands`).
-- **Files:** `list_directory`, `read_file`, `write_file`.
+- **Files:** `list_directory`, `read_file` (all of it, a range of lines, or
+  base64 for any file), `write_file` (replace, append, or from base64), and
+  `files`: info, copy, move, delete (to the Recycle Bin on Windows unless
+  `permanent`), mkdir, search (by name pattern and/or text inside) and replace
+  (exact text in a file, once or every time).
+- **The computer itself, without the screen:** `system` (name, operating
+  system, uptime, CPU, memory, disks, network addresses, this server's own use;
+  environment variables; lock, sleep, sign out, restart, shut down, cancel),
+  `processes` (list the busiest with their windows; start a program and get
+  its window; open a file, folder or web address in its usual program; stop
+  one), `services` (list, status, start, stop, restart; Windows and systemd),
+  and `registry` (Windows: get, list, set, delete).
+- **The session:** `session` (who's watching, which agents are working, the
+  shared notes: list, add, delete).
 - **Chat with the people watching:** `read_chat`, `send_chat`, and
   `ask_user`, which asks a question (with numbered choices if given) and
   waits for the first answer.
@@ -100,8 +113,12 @@ The tools are:
   maximises, restores or closes one. `find_elements` reads a window's controls
   from the accessibility tree (buttons, fields, menu items, links) with their
   names, values and the point to click, so an agent doesn't have to read them
-  off a screenshot. Programs that run as administrator only share them with a
-  server that does too.
+  off a screenshot. `use_element` works a control by name with no mouse at
+  all: presses buttons, menu items and links, sets a field's text, chooses in
+  a drop-down, ticks boxes, selects, expands, focuses, or reads a control's
+  value and all its text. It works while someone else uses the mouse. `window`
+  also moves and resizes windows. Programs that run as administrator only
+  share them with a server that does too.
 - **Clipboard:** `get_clipboard`, and `set_clipboard`, which can also paste,
   which is faster and more exact than typing long text.
 - **Several steps at once:** `batch` runs a list of tools in order, stops at
@@ -111,10 +128,55 @@ The tools are:
 Mouse and keyboard tools refuse up front, saying why, when Windows would drop
 the input (the lock screen, a UAC prompt, or an administrator window in
 front). The screen tools keep the CPU copy of the frame up to date while an
-agent uses them, and stop a minute after it last does.
+agent uses them, and stop 10 seconds after it last does; the next one waits
+for a fresh copy, a frame or two.
+
+Screenshots are made so they don't slow the stream. The rows they need are
+read a band at a time, each under the frame's lock for a fraction of a
+millisecond, never as a copy of the whole frame. They are scaled at
+below-normal priority, so the stream's encoders come first. A screenshot or
+zoom of a part of the screen that hasn't changed since the last one returns
+that picture without reading a pixel.
+
+Whatever changes the computer (starting, opening or stopping programs,
+services, registry changes, power) needs `--allow-commands`, as `run_command`
+does, and the file tools need file access (off with `--no-file-transfer`). An
+agent gets nothing from them that `run_command` doesn't already give it, only
+in a form that is quicker, exact and the same on every system. Each change is
+written to the audit log and shown to the people watching.
+
+MCP costs nothing until an agent calls it. Off, there is no endpoint at all.
+On, it runs no thread or timer of its own while unused, and nothing it does
+sits in the capture or stream paths: tools run on their own threads, the heavy
+ones below normal priority. `python bench/mcp_bench.py --only idle` measures
+it: the server with MCP off, on and unused, and on after an agent has gone
+quiet.
+
+While an agent is working (a tool call in the last minute), the clients show
+it with the people connected, with its own mark and colour. In the desktop
+client's grid, each server's tile has a pill with the number of people
+connected and a pulsing agent mark while one works. Its border glows slowly in
+the theme's `in-use` colour (a burnt orange or pale red) while someone besides
+you has used its mouse or keyboard lately (see `--in-use-minutes` below;
+just having it open doesn't count), and pulses between white and the theme's `agent` colour
+while an agent works on it.
+
+The people watching also see where an agent works: its pointer, in the agent
+colour with its name, glides to each spot it moves to and ripples when it
+presses a button. A control it works by name (`use_element`) is outlined for a
+moment. The server sends these only as the agent acts.
 
 The endpoint is plain HTTP and refuses requests from web pages, so use it on a
 network you trust or over a VPN.
+
+Each agent gets an MCP session (`Mcp-Session-Id`) when it connects, so with
+several connected, each is named as itself in the chat, the audit log and
+"who's using it".
+
+`--mcp-trace <file>` appends a JSON line per tool call: the tool, its
+arguments (long text cut short), how long it took, whether it failed and why,
+and how much text and image came back. The benchmarks in [bench/](bench/)
+read it.
 
 ### Who's using it: `--in-use-minutes`
 

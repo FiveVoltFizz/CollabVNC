@@ -963,10 +963,11 @@ function handleCollab(line) {
       }
       return;
     case 'command_notice': toast(m.user + ' ' + m.what); return;
+    case 'agent_pointer': agentPointer(m, canvas.width, canvas.height, $('screenWrap')); return;
     case 'sync':
       if (!cReady) { cReady = true; sendC({ type: 'hello', name: userName || 'Guest' }); }
       chat = m.chat || []; notesData = m.notes || []; strokesData = m.strokes || [];
-      renderChat(); renderNotes(); renderStrokes(); renderPresence(m.users || []);
+      renderChat(); renderNotes(); renderStrokes(); renderPresence(m.users || [], m.agents || []);
       break;
     case 'chat': {
       const i = chat.findIndex((c) => c.id === m.msg.id);
@@ -989,7 +990,7 @@ function handleCollab(line) {
     case 'strokes_cleared':
       strokesData = []; renderStrokes(); break;
     case 'presence':
-      renderPresence(m.users || []); break;
+      renderPresence(m.users || [], m.agents || []); break;
     case 'file_list_resp':
       if (m.req_id === ftReqId) renderFtList(m.path, m.entries || [], m.error);
       break;
@@ -1011,22 +1012,94 @@ function handleCollab(line) {
 
 // ---------- Presence ----------
 
-let presenceUsers = [];
-function renderPresence(users) {
+// ---- Where AI agents are working ----
+// The server says where an agent's pointer is as it moves, presses or
+// scrolls, and which control it works by name. Each agent gets a pointer in
+// the agent colour with its name; it glides to each spot, ripples on a press,
+// outlines a control it works without the mouse, and fades when it goes quiet.
+const AGENT_PTR_SVG = '<svg viewBox="0 0 24 24"><path d="M5 2 L19 12.5 L12.7 13.6 L16 20.5 L13.1 21.9 L9.9 14.9 L5.5 19.4 Z"/></svg>';
+const agentPtrs = new Map(); // agent name -> { el, fade, drop }
+
+function agentPointer(p, fbW, fbH, layer) {
+  if (!layer || !(fbW > 0) || !(fbH > 0)) return;
+  let a = agentPtrs.get(p.agent);
+  if (!a || !layer.contains(a.el)) {
+    const el = document.createElement('div');
+    el.className = 'agent-ptr';
+    el.innerHTML = AGENT_PTR_SVG + '<span class="agent-ptr-name">' + esc(agentName(p.agent)) + '</span>';
+    layer.appendChild(el);
+    a = { el };
+    agentPtrs.set(p.agent, a);
+    // First sight: appear in place rather than glide in from the corner.
+    el.style.transition = 'none';
+    el.style.left = (p.x / fbW * 100) + '%';
+    el.style.top = (p.y / fbH * 100) + '%';
+    void el.offsetWidth;
+    el.style.transition = '';
+  }
+  a.el.style.left = (p.x / fbW * 100) + '%';
+  a.el.style.top = (p.y / fbH * 100) + '%';
+  a.el.classList.add('show');
+  if (p.action === 'press' || p.action === 'element') {
+    const r = document.createElement('span');
+    r.className = 'agent-ripple';
+    a.el.appendChild(r);
+    setTimeout(() => r.remove(), 700);
+  }
+  if (p.action === 'element' && p.rect) {
+    const [x, y, w, h] = p.rect;
+    const box = document.createElement('div');
+    box.className = 'agent-target';
+    box.style.left = (x / fbW * 100) + '%';
+    box.style.top = (y / fbH * 100) + '%';
+    box.style.width = (w / fbW * 100) + '%';
+    box.style.height = (h / fbH * 100) + '%';
+    layer.appendChild(box);
+    setTimeout(() => box.remove(), 1700);
+  }
+  clearTimeout(a.fade);
+  clearTimeout(a.drop);
+  a.fade = setTimeout(() => a.el.classList.remove('show'), 4000);
+  a.drop = setTimeout(() => { a.el.remove(); agentPtrs.delete(p.agent); }, 60000);
+}
+
+function clearAgentPointers() {
+  for (const a of agentPtrs.values()) { clearTimeout(a.fade); clearTimeout(a.drop); a.el.remove(); }
+  agentPtrs.clear();
+  document.querySelectorAll('.agent-target').forEach((b) => b.remove());
+}
+
+let presenceUsers = [], presenceAgents = [];
+const AGENT_SVG = '<svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3.5"/><path d="M12 8V5"/><circle cx="12" cy="3.6" r="1.3"/><path d="M9 13.5h.01M15 13.5h.01M9.5 17h5M2 13v3M22 13v3"/></svg>';
+// An agent's name without the " (AI)" the server adds: the icon says it.
+function agentName(n) { return String(n).replace(/ \(AI\)$/, ''); }
+function peopleTitle(users, agents) {
+  const parts = [];
+  if (users.length) parts.push(users.length + (users.length === 1 ? ' person' : ' people') + ': ' + users.join(', '));
+  if (agents.length) parts.push((agents.length === 1 ? 'AI agent working: ' : 'AI agents working: ') + agents.map(agentName).join(', '));
+  return parts.join('\n');
+}
+// Who's connected: people, and AI agents while they work (an MCP tool call in
+// the last minute), each agent with its own mark.
+function renderPresence(users, agents) {
   presenceUsers = users;
+  presenceAgents = agents = agents || [];
   const el = $('presenceList');
   const inUse = inUseList || [];
-  el.textContent = '● shared session · ' + (users.length ? users.length + ' online: ' + users.join(', ') : 'online') +
-    (inUse.length ? ' · in use by ' + inUse.map(inUseWho).join(', ') : '');
-  el.title = users.join(', ');
+  el.innerHTML = '● shared session · ' + esc(users.length ? users.length + ' online: ' + users.join(', ') : 'online') +
+    agents.map((a) => '<span class="agent-chip" title="AI agent working through MCP">' + AGENT_SVG + esc(agentName(a)) +
+      '<i class="agent-pulse"></i></span>').join('') +
+    esc(inUse.length ? ' · in use by ' + inUse.map(inUseWho).join(', ') : '');
+  el.title = peopleTitle(users, agents);
   el.classList.add('live');
-  // The count on the Chat button: how many people are connected, while more
-  // than one is.
-  const many = users.length >= 2, badge = $('viewersCount');
+  // The count on the Chat button: how many are connected (people and working
+  // agents), while more than one is.
+  const total = users.length + agents.length;
+  const many = total >= 2, badge = $('viewersCount');
   badge.hidden = !many;
-  if (many) badge.textContent = users.length > 99 ? '99+' : String(users.length);
-  $('vbCollab').title = 'Chat and notes, docked beside the screen' +
-    (many ? ' · ' + users.length + ' people connected: ' + users.join(', ') : '');
+  badge.classList.toggle('with-agent', agents.length > 0);
+  if (many) badge.textContent = total > 99 ? '99+' : String(total);
+  $('vbCollab').title = 'Chat and notes, docked beside the screen' + (many ? '\n' + peopleTitle(users, agents) : '');
 }
 
 // ---------- Who's using the computer ----------
@@ -1066,7 +1139,7 @@ function inUseUpdate(all) {
   const users = all.filter((u) => !(u.client_id != null && u.client_id === myClientId) && !(here && u.kind === 'local'));
   const before = inUseList;
   inUseList = users;
-  renderPresence(presenceUsers);
+  renderPresence(presenceUsers, presenceAgents);
   const fresh = before === undefined ? users : users.filter((u) => !before.some((b) => inUseKey(b) === inUseKey(u)));
   if (!fresh.length) return;
   if (before === undefined) {
@@ -1089,7 +1162,7 @@ function renderChat() {
     // Our own message shows no time until the hub's copy (which has one) is back.
     const time = c.ts ? new Date(c.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
     return '<div class="chat-msg' + (c.author === myName() ? ' mine' : '') + '">' +
-      '<div class="meta"><span>' + esc(c.author) + '</span><span>' + time + '</span></div>' +
+      '<div class="meta"><span' + (/ \(AI\)$/.test(c.author) ? ' class="agent-author">' + AGENT_SVG + esc(agentName(c.author)) : '>' + esc(c.author)) + '</span><span>' + time + '</span></div>' +
       '<div class="bubble">' + esc(c.text) + '</div></div>';
   }).join('');
   el.scrollTop = el.scrollHeight;

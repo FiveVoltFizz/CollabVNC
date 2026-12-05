@@ -200,13 +200,22 @@ pub enum ServerMsg {
         users: Vec<String>,
         #[serde(default)]
         strokes: Vec<CollabStroke>,
+        /// AI agents working through the server's MCP endpoint right now
+        /// (a tool call in the last minute). Older servers leave it out.
+        #[serde(default)]
+        agents: Vec<String>,
     },
     Chat { msg: CollabChatMsg },
     Note { note: CollabNote },
     NoteDeleted { id: String },
     Stroke { stroke: CollabStroke },
     StrokesCleared,
-    Presence { users: Vec<String> },
+    /// Who's connected: people's clients, and AI agents working right now.
+    Presence {
+        users: Vec<String>,
+        #[serde(default)]
+        agents: Vec<String>,
+    },
     /// Available capture displays and the current selection. `count` is the
     /// number of physical displays; `current` is the selected index (or 65535
     /// for the entire desktop). Sent on connect and whenever it changes.
@@ -326,4 +335,18 @@ pub enum ServerMsg {
     /// `window_secs`, most recent first. Broadcast whenever that changes,
     /// and sent to one client in answer to `WhoIsUsing`.
     InUse { users: Vec<InUser>, window_secs: u64 },
+
+    /// Where an AI agent is working, so the people watching can see it: its
+    /// pointer (framebuffer pixels) as it moves, presses or scrolls, or the
+    /// control it works by name (`rect`: x, y, w, h). Sent only as an agent
+    /// acts; clients that don't know it skip it.
+    AgentPointer {
+        agent: String,
+        x: u16,
+        y: u16,
+        /// "move", "press", "release", "scroll" or "element".
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<(u16, u16, u16, u16)>,
+    },
 }

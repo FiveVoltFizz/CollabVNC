@@ -125,6 +125,8 @@ pub struct SessionStatus {
 pub struct CollabStatus {
     pub remote: bool,
     pub users: Vec<String>,
+    /// AI agents working through the server's MCP endpoint right now.
+    pub agents: Vec<String>,
 }
 
 /// The app's version label, e.g. "Alpha 0.0.1".
@@ -133,12 +135,23 @@ pub fn app_version() -> String {
     collabvnc_core::version::label()
 }
 
-/// This computer's name, the collaboration name until one is typed in. Only
-/// the first label: macOS adds ".local", some networks a domain.
+/// The signed-in account's name (Windows, macOS, Linux), the collaboration
+/// name until one is typed in. If it can't be read, this computer's name,
+/// its first label only (macOS adds ".local", some networks a domain).
 #[tauri::command]
-pub fn host_name() -> String {
-    let name = gethostname::gethostname().to_string_lossy().into_owned();
-    name.split('.').next().unwrap_or_default().trim().to_string()
+pub fn account_name() -> String {
+    let account = ["USERNAME", "USER", "LOGNAME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(|n| n.trim().to_string())
+        // A domain account can read DOMAIN\name: keep the name.
+        .map(|n| n.rsplit('\\').next().unwrap_or_default().to_string())
+        .find(|n| !n.is_empty() && n != "root" && !n.ends_with('$'));
+    if let Some(name) = account {
+        return name;
+    }
+    let host = gethostname::gethostname().to_string_lossy().into_owned();
+    host.split('.').next().unwrap_or_default().trim().to_string()
 }
 
 /// The colour themes: the built-in ones plus `<app data>/themes/*.toml`, and
@@ -425,8 +438,9 @@ pub async fn collab_status(sid: u32, state: State<'_, AppState>) -> Result<Colla
         Some(c) => Ok(CollabStatus {
             remote: true,
             users: c.users.lock().unwrap().clone(),
+            agents: c.agents.lock().unwrap().clone(),
         }),
-        None => Ok(CollabStatus { remote: false, users: vec![] }),
+        None => Ok(CollabStatus { remote: false, users: vec![], agents: vec![] }),
     }
 }
 

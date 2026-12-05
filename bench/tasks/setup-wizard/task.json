@@ -1,0 +1,8 @@
+{
+  "title": "Click through a setup wizard, wait for it, read the result",
+  "prompt": "Go through the Contoso Notes Setup wizard that's open: accept the license, install to C:\\Contoso instead of the default folder, and when it has finished, tell me the activation code it shows. Then click Finish.",
+  "tools": "gui",
+  "answer": true,
+  "timeout_minutes": 10,
+  "tests": "A multi-page wizard, a Next button that stays off until the license is accepted, editing a path, waiting through a 15-second install (wait_for_screen), reading a code."
+}

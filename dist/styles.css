@@ -27,6 +27,8 @@
   --green: #3ddc97;
   --amber: #fbbf24;
   --red: #ff7a8a;
+  --in-use: #c98c62;
+  --agent: #ada2dc;
   --field1: rgba(255, 255, 255, 0.045);
   --field2: rgba(255, 255, 255, 0.03);
   --field3: rgba(255, 255, 255, 0.025);
@@ -564,6 +566,90 @@ body.rail-closed .connrail { display: none; }
   border-color: color-mix(in srgb, var(--accent) 60%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
 }
+/* Someone else is using this server (its mouse or keyboard, lately; having
+   it open doesn't count): a warning border in the theme's in-use colour (a
+   muted burnt orange or pale red) that slowly glows. An AI agent working on
+   it: a border that pulses between white and the theme's agent colour. Same
+   widths as hover, so nothing moves. */
+.tile.in-use, .tile.in-use:hover {
+  border-color: var(--in-use);
+  animation: in-use-glow 3.2s ease-in-out infinite;
+}
+@keyframes in-use-glow {
+  0%, 100% {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--in-use) 70%, transparent),
+                0 0 4px color-mix(in srgb, var(--in-use) 20%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 1px var(--in-use),
+                0 0 20px color-mix(in srgb, var(--in-use) 55%, transparent);
+  }
+}
+.tile.agent-active, .tile.agent-active:hover {
+  border-color: var(--agent);
+  animation: agent-tile-pulse 1.8s ease-in-out infinite;
+}
+@keyframes agent-tile-pulse {
+  0%, 100% {
+    border-color: var(--agent);
+    box-shadow: 0 0 0 1px var(--agent), 0 0 12px color-mix(in srgb, var(--agent) 45%, transparent);
+  }
+  50% {
+    border-color: #fff;
+    box-shadow: 0 0 0 1px #fff, 0 0 26px color-mix(in srgb, var(--agent) 50%, #fff);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tile.in-use { animation: none; box-shadow: 0 0 0 1px var(--in-use), 0 0 12px color-mix(in srgb, var(--in-use) 40%, transparent); }
+  .tile.agent-active { animation: none; box-shadow: 0 0 0 1px var(--agent), 0 0 16px color-mix(in srgb, #fff 40%, var(--agent)); }
+}
+
+/* An AI agent's pointer over the remote screen: the agent colour, outlined in
+   white, with its name; it glides between spots and ripples on a press. */
+.agent-ptr {
+  position: absolute; left: 0; top: 0; z-index: 39;
+  pointer-events: none; line-height: normal;
+  transform-origin: 0 0;
+  opacity: 0;
+  transition: left 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.5s;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.55));
+}
+.agent-ptr.show { opacity: 1; }
+.agent-ptr svg { display: block; width: 24px; height: 24px; margin: -2px 0 0 -5px; overflow: visible; }
+.agent-ptr path { fill: var(--agent); stroke: #fff; stroke-width: 1.4; stroke-linejoin: round; }
+.agent-ptr-name {
+  position: absolute; left: 14px; top: 20px;
+  padding: 1px 8px; border-radius: 999px; white-space: nowrap;
+  background: var(--agent); color: #120d22;
+  font-family: var(--font, system-ui, sans-serif); font-size: 11px; font-weight: 600; line-height: 16px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
+}
+.agent-ripple {
+  position: absolute; left: -16px; top: -16px; width: 32px; height: 32px;
+  border-radius: 50%; border: 2px solid var(--agent);
+  box-shadow: 0 0 10px var(--agent);
+  animation: agent-ripple 0.65s ease-out forwards;
+}
+@keyframes agent-ripple { from { transform: scale(0.25); opacity: 1; } to { transform: scale(1.7); opacity: 0; } }
+/* The control an agent works by name, without the mouse. */
+.agent-target {
+  position: absolute; z-index: 38; pointer-events: none;
+  border: 2px solid var(--agent); border-radius: 5px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent) 28%, transparent),
+              0 0 18px color-mix(in srgb, var(--agent) 55%, transparent);
+  animation: agent-target 1.7s ease-out forwards;
+}
+@keyframes agent-target {
+  0% { opacity: 0; transform: scale(1.12); }
+  15% { opacity: 1; transform: scale(1); }
+  70% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-ptr { transition: opacity 0.3s; }
+  .agent-ripple, .agent-target { animation-duration: 0.01s; }
+}
+
 .tile.flash { animation: tile-flash 1s ease-out; }
 @keyframes tile-flash {
   0%, 40% { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
@@ -1721,6 +1807,74 @@ body.is-fullscreen .sidebar { position: absolute; }
 .tile-chat-badge svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
 @keyframes badge-pop { from { transform: scale(0.6); opacity: 0; } }
 
+/* Who's connected, on a tile: frosted pill, top left */
+.tile-people[hidden] { display: none; }
+.tile-people {
+  position: absolute;
+  top: 10px; left: 10px;
+  z-index: 5;
+  display: inline-flex; align-items: center;
+  height: 24px;
+  padding: 0 9px 0 8px;
+  border-radius: 999px;
+  background: rgba(12, 12, 14, 0.58);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12px; font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+  animation: badge-pop 0.25s ease-out;
+}
+.tile-people.with-agent {
+  border-color: color-mix(in srgb, var(--agent) 55%, transparent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35), 0 0 12px color-mix(in srgb, var(--agent) 35%, transparent);
+}
+.tile-people svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tile-people b { font-weight: 600; }
+.tp-people, .tp-agents { display: inline-flex; align-items: center; gap: 5px; }
+.tp-agents {
+  position: relative;
+  margin-left: 8px; padding-left: 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.2);
+  color: var(--agent);
+}
+.tp-agents .agent-pulse { position: absolute; top: -1px; right: -5px; }
+
+/* A working agent's dot: breathes while it works */
+.agent-pulse {
+  display: inline-block;
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--agent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--agent) 60%, transparent);
+  animation: agent-pulse 1.6s ease-out infinite;
+}
+@keyframes agent-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--agent) 60%, transparent); }
+  70% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) { .agent-pulse { animation: none; } }
+
+/* An agent in the presence line, and as a chat author */
+.agent-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin-left: 6px; padding: 0 7px 0 5px;
+  height: 17px; vertical-align: -3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--agent) 16%, transparent);
+  color: var(--agent);
+  font-weight: 600;
+}
+.agent-chip svg, .agent-author svg {
+  width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.agent-chip .agent-pulse { width: 5px; height: 5px; margin-left: 2px; }
+.agent-author { display: inline-flex; align-items: center; gap: 4px; color: var(--agent); }
+
 /* Muted indicator in the tile footer */
 .tile-muted { display: inline-flex; align-items: center; color: var(--text-faint); }
 .tile-muted svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
@@ -1764,3 +1918,4 @@ body.is-fullscreen .sidebar { position: absolute; }
   font-size: 10px; font-weight: 600; line-height: 15px; text-align: center;
   pointer-events: none; box-shadow: 0 0 0 2px var(--bg, #111);
 }
+#collabBtn .viewers-count.with-agent { background: var(--agent); color: #120d22; }

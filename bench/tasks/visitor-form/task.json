@@ -1,0 +1,7 @@
+{
+  "title": "Fill in a form: text, drop-down, radio buttons, check box",
+  "prompt": "The Visitor Sign-In window is open. Sign in Dana Whitfield from Northwind Traders, who is visiting Engineering as a contractor, and tick the box saying she has read the safety rules.",
+  "tools": "gui",
+  "timeout_minutes": 8,
+  "tests": "Finding a window that may open behind others, text fields, a drop-down list, radio buttons, a check box, a button."
+}

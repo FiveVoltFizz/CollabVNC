@@ -348,15 +348,20 @@ Then ask for things like "set the Ethernet adapter's IP to 192.168.1.50" or
 | The agent can | With |
 |---|---|
 | Run commands (PowerShell, cmd, sh) and get output and exit codes | `run_command` |
-| Read, write and list files | `read_file`, `write_file`, `list_directory` |
+| Read, write and list files; copy, move, delete, search and edit them | `read_file`, `write_file`, `list_directory`, `files` |
+| See what the computer is and how busy; lock, restart or shut it down | `system` |
+| List programs, start one and get its window, open a file or web address, stop one | `processes` |
+| Manage services, and the registry on Windows | `services`, `registry` |
 | See the screen, one display at a time, and zoom in to full resolution | `screenshot`, `zoom` |
 | Click, type, drag, scroll and press key combinations | `click`, `type_text`, `key`, `drag`, `scroll` |
 | Find buttons, fields and menu items by name, from the accessibility tree, with the point to click | `find_elements` |
-| List, focus, minimize, maximize and close windows | `list_windows`, `window` |
+| Press buttons, fill fields, choose in drop-downs and read text by name, without the mouse | `use_element` |
+| List, focus, move, resize, minimize, maximize and close windows | `list_windows`, `window` |
 | Wait for a program or page to finish loading instead of guessing a delay | `wait_for_screen` |
 | Paste long text exactly, and read what's copied | `set_clipboard`, `get_clipboard` |
 | Do several steps in one call, with one screenshot at the end | `batch` |
 | Check who is using the computer, and ask the people watching before acting | `who_is_using`, `ask_user`, `read_chat`, `send_chat` |
+| See who's in the session, and leave sticky notes | `session` |
 
 Controls are found by name from the accessibility tree rather than read
 off pixels. On the lock screen, a UAC prompt or an administrator window, the
@@ -367,7 +372,12 @@ nothing. Screenshots mention who has used the computer recently, and
 Every request needs the server's token, and commands need `--allow-commands`
 as well. Every command is written to an audit log and announced to everyone
 in the session. The endpoint refuses requests from web pages. None of this
-touches the pixel or video streams, so streaming is just as fast with it on.
+touches the pixel or video streams, and nothing of it runs until an agent
+calls a tool, so streaming is just as fast with it on.
+
+While an agent works, it shows with the people connected, with its own mark,
+its pointer moves over the screen with its name on it, and its server's tile
+in the desktop client's grid pulses in the agent colour.
 
 The `collabvnc` command-line tool also runs commands and transfers files from
 scripts, and can serve the core tools (commands, files, chat, screen, mouse and
@@ -430,7 +440,8 @@ MIT OR Apache-2.0
 - [x] **Commands and terminals** on the host, for logged-in viewers, with an
   audit log
 - [x] **AI agents (MCP)** built into the server: commands, files, screen,
-  windows, the accessibility tree, waiting, and asking the people watching
+  windows, the accessibility tree, processes, services, the registry, power,
+  waiting, and asking the people watching; shown in the session while they work
 - [x] **Who's using it**: who has used the mouse or keyboard recently, shown
   when you join or when someone starts
 - [x] **Browser client**: no install, and it works on phones and tablets

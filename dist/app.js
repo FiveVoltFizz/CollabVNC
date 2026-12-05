@@ -178,46 +178,46 @@ async function showVersion() {
   }
 }
 
-// The name field. Until a name is typed in, it shows and uses the computer's
-// name (loadHostName), which isn't saved, so it follows a rename. Clearing the
-// field goes back to it.
+// The name field. Until a name is typed in, it shows and uses the signed-in
+// account's name (loadAccountName), which isn't saved, so it follows a
+// rename. Clearing the field goes back to it.
 function initNameInput() {
   const input = $('userNameInput');
   input.value = userName;
   input.addEventListener('change', () => setUserName(input.value));
 }
 
-// Takes a name typed here or in the tour. Empty, or the computer's name, means
-// "use the computer's name" (and follow it if it's renamed).
+// Takes a name typed here or in the tour. Empty, or the account's name, means
+// "use the account's name" (and follow it if it's renamed).
 function setUserName(typed) {
   typed = typed.trim().slice(0, 24);
-  if (typed && typed !== hostName) localStorage.setItem('collabvnc.name', typed);
+  if (typed && typed !== accountName) localStorage.setItem('collabvnc.name', typed);
   else localStorage.removeItem('collabvnc.name');
-  userName = typed || hostName;
+  userName = typed || accountName;
   $('userNameInput').value = userName;
 }
 
-async function loadHostName() {
+async function loadAccountName() {
   const input = $('userNameInput');
   try {
-    hostName = await invoke('host_name');
+    accountName = await invoke('account_name');
   } catch (e) {
-    log('host_name failed: ' + e);
+    log('account_name failed: ' + e);
     return;
   }
   if (!localStorage.getItem('collabvnc.name')) {
-    userName = hostName;
-    if (document.activeElement !== input) input.value = hostName;
+    userName = accountName;
+    if (document.activeElement !== input) input.value = accountName;
   }
 }
 
 // ---------- App state ----------
 let workspaces = [];            // [{id, name, connections:[{id,label,host,port,display,password}]}]
 let activeWsId = localStorage.getItem('collabvnc.activeWs') || null;
-// The collaboration name: the one typed in, else this computer's name (filled
-// in once the backend is up; see loadHostName).
+// The collaboration name: the one typed in, else the signed-in account's name
+// (filled in once the backend is up; see loadAccountName).
 let userName = localStorage.getItem('collabvnc.name') || '';
-let hostName = '';
+let accountName = '';
 
 // Per-connection chat-notification mute, persisted locally by connection id.
 let mutedSet = new Set(JSON.parse(localStorage.getItem('collabvnc.muted') || '[]'));
@@ -714,6 +714,13 @@ function renderGrid() {
     });
     view.appendChild(chatBadge);
 
+    // Who's connected (people, and AI agents while they work): a pill in the
+    // top-left corner, kept up to date by pollAllChats.
+    const peoplePill = document.createElement('div');
+    peoplePill.className = 'tile-people';
+    peoplePill.hidden = true;
+    view.appendChild(peoplePill);
+
     view.addEventListener('dblclick', () => {
       const s = live.get(conn.id);
       if (s && s.status === 'connected') openExpand(conn.id);
@@ -777,7 +784,9 @@ function renderGrid() {
     ref.placeholder = ph;
     ref.chatBadge = chatBadge;
     ref.mutedIcon = mutedIcon;
+    ref.peoplePill = peoplePill;
     els.set(conn.id, ref);
+    updatePeoplePill(conn.id);
 
     // Bind (or rebind) the live session's canvas; force a full repaint.
     const s = live.get(conn.id);
@@ -969,6 +978,7 @@ function updateStatusUI() {
     if (ref.placeholder) ref.placeholder.hidden = status === 'connected';
     if (ref.tile) ref.tile.classList.toggle('live', status === 'connected');
     if (ref.railItem) ref.railItem.classList.toggle('live', status === 'connected');
+    updatePeoplePill(conn.id);
   }
 }
 
@@ -1536,7 +1546,17 @@ async function pollAllChats() {
   chatNotifBusy = true;
   try {
     for (const [connId, s] of [...live.entries()]) {
-      if (!s || s.status !== 'connected' || !s.sid || !s.collab) continue; // no hub → no chat
+      if (!s || s.status !== 'connected' || !s.sid || !s.collab) { // no hub → no chat
+        if (s) { s.people = null; s.agents = null; }
+        updatePeoplePill(connId);
+        continue;
+      }
+      try {
+        const st = await invoke('collab_status', { sid: s.sid });
+        s.people = st.users || [];
+        s.agents = st.agents || [];
+      } catch (_) {}
+      updatePeoplePill(connId);
       let msgs;
       try { msgs = await invoke('list_chat', { sid: s.sid }); } catch (_) { continue; }
       const isExpanded = expandedConn === connId;
@@ -1676,6 +1696,7 @@ function clearStrokes() {
 function expandedSession() { return expandedConn ? live.get(expandedConn) : null; }
 
 function openExpand(connId) {
+  clearAgentPointers();
   const conn = findConn(connId);
   const s = live.get(connId);
   if (!conn || !s || s.status !== 'connected') return;
@@ -1750,6 +1771,7 @@ function openExpand(connId) {
 }
 
 function closeExpand() {
+  clearAgentPointers();
   if (!expandedConn) return;
   const s = live.get(expandedConn);
   // Release held modifiers while the session is still addressable — clearing
@@ -2390,6 +2412,7 @@ function applyTransform() {
     }
   }
   positionCursor();     // keep cursor size correct after a zoom change
+  for (const a of agentPtrs.values()) scaleAgentPtr(a.el); // agents' pointers too
   updateScrollbars();   // reflect the zoomed viewport in the themed scrollbars
 }
 
@@ -3238,26 +3261,146 @@ async function refreshPresence() {
     if (s.collab !== !!st.remote) { s.collab = !!st.remote; updateStatusUI(); }
     setCollabAvailable(!!st.remote);
     const bar = $('presenceBar');
-    showViewers(st.remote ? st.users : []);
+    const agents = st.agents || [];
+    showViewers(st.remote ? st.users : [], st.remote ? agents : []);
     if (st.remote) {
+      s.people = st.users; s.agents = agents;
+      updatePeoplePill(expandedConn);
       const inUse = s.inUse || [];
-      bar.textContent = '● shared session · ' +
-        (st.users.length ? st.users.length + ' online: ' + st.users.join(', ') : 'online') +
-        (inUse.length ? ' · in use by ' + inUse.map(inUseWho).join(', ') : '');
+      bar.innerHTML = '● shared session · ' +
+        escapeHtml(st.users.length ? st.users.length + ' online: ' + st.users.join(', ') : 'online') +
+        agents.map(agentChip).join('') +
+        escapeHtml(inUse.length ? ' · in use by ' + inUse.map(inUseWho).join(', ') : '');
+      bar.title = peopleTitle(st.users, agents);
       bar.classList.add('live');
     }
-  } catch (_) { showViewers([]); }
+  } catch (_) { showViewers([], []); }
 }
 
-// The count on the Collaborate button: how many people are connected to this
-// server, shown only while there's more than one (you and someone else).
-function showViewers(users) {
+// ---- Where AI agents are working ----
+// The server says where an agent's pointer is as it moves, presses or
+// scrolls, and which control it works by name. Each agent gets a pointer in
+// the agent colour with its name; it glides to each spot, ripples on a press,
+// outlines a control it works without the mouse, and fades when it goes quiet.
+const AGENT_PTR_SVG = '<svg viewBox="0 0 24 24"><path d="M5 2 L19 12.5 L12.7 13.6 L16 20.5 L13.1 21.9 L9.9 14.9 L5.5 19.4 Z"/></svg>';
+const agentPtrs = new Map(); // agent name -> { el, fade, drop }
+
+function agentPointer(p, fbW, fbH, layer) {
+  if (!layer || !(fbW > 0) || !(fbH > 0)) return;
+  let a = agentPtrs.get(p.agent);
+  if (!a || !layer.contains(a.el)) {
+    const el = document.createElement('div');
+    el.className = 'agent-ptr';
+    el.innerHTML = AGENT_PTR_SVG + '<span class="agent-ptr-name">' + escapeHtml(agentName(p.agent)) + '</span>';
+    layer.appendChild(el);
+    a = { el };
+    agentPtrs.set(p.agent, a);
+    // First sight: appear in place rather than glide in from the corner.
+    el.style.transition = 'none';
+    el.style.left = (p.x / fbW * 100) + '%';
+    el.style.top = (p.y / fbH * 100) + '%';
+    void el.offsetWidth;
+    el.style.transition = '';
+  }
+  a.el.style.left = (p.x / fbW * 100) + '%';
+  a.el.style.top = (p.y / fbH * 100) + '%';
+  a.el.classList.add('show');
+  scaleAgentPtr(a.el);
+  if (p.action === 'press' || p.action === 'element') {
+    const r = document.createElement('span');
+    r.className = 'agent-ripple';
+    a.el.appendChild(r);
+    setTimeout(() => r.remove(), 700);
+  }
+  if (p.action === 'element' && p.rect) {
+    const [x, y, w, h] = p.rect;
+    const box = document.createElement('div');
+    box.className = 'agent-target';
+    box.style.left = (x / fbW * 100) + '%';
+    box.style.top = (y / fbH * 100) + '%';
+    box.style.width = (w / fbW * 100) + '%';
+    box.style.height = (h / fbH * 100) + '%';
+    layer.appendChild(box);
+    setTimeout(() => box.remove(), 1700);
+  }
+  clearTimeout(a.fade);
+  clearTimeout(a.drop);
+  a.fade = setTimeout(() => a.el.classList.remove('show'), 4000);
+  a.drop = setTimeout(() => { a.el.remove(); agentPtrs.delete(p.agent); }, 60000);
+}
+
+function clearAgentPointers() {
+  for (const a of agentPtrs.values()) { clearTimeout(a.fade); clearTimeout(a.drop); a.el.remove(); }
+  agentPtrs.clear();
+  document.querySelectorAll('.agent-target').forEach((b) => b.remove());
+}
+
+// The view is zoomed by a transform: keep the agent pointer one size on screen.
+function scaleAgentPtr(el) {
+  el.style.transform = 'scale(' + (1 / (transformScale() || 1)) + ')';
+}
+
+// ---- Who's connected: people, and AI agents while they're working ----
+const PEOPLE_SVG = '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 4.7a3.2 3.2 0 0 1 0 6.2M18 14.4c1.8.8 3 2.6 3 4.6"/></svg>';
+const AGENT_SVG = '<svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3.5"/><path d="M12 8V5"/><circle cx="12" cy="3.6" r="1.3"/><path d="M9 13.5h.01M15 13.5h.01M9.5 17h5M2 13v3M22 13v3"/></svg>';
+
+// An agent's name without the " (AI)" the server adds: the icon says it.
+function agentName(n) { return String(n).replace(/ \(AI\)$/, ''); }
+
+function agentChip(name) {
+  return '<span class="agent-chip" title="AI agent working through MCP">' + AGENT_SVG +
+    escapeHtml(agentName(name)) + '<i class="agent-pulse"></i></span>';
+}
+
+function peopleTitle(users, agents) {
+  const parts = [];
+  if (users.length) parts.push(users.length + (users.length === 1 ? ' person' : ' people') + ': ' + users.join(', '));
+  if (agents.length) parts.push((agents.length === 1 ? 'AI agent working: ' : 'AI agents working: ') + agents.map(agentName).join(', '));
+  return parts.join('\n');
+}
+
+// The pill on a grid tile: the people connected to that server, and a
+// pulsing agent mark while an AI agent works on it.
+function updatePeoplePill(connId) {
+  const ref = els.get(connId);
+  if (!ref || !ref.peoplePill) return;
+  const s = live.get(connId);
+  const pill = ref.peoplePill;
+  const people = (s && s.status === 'connected' && s.collab && s.people) || null;
+  const agents = (people && s.agents) || [];
+  // Who besides you has used its mouse or keyboard lately (the server's
+  // --in-use-minutes), agents aside: just having it open doesn't count.
+  const using = people ? (s.inUse || []).filter((u) => u.kind !== 'agent') : [];
+  // The tile's border: the in-use warning glow while someone else is using
+  // it, the agent pulse while an AI agent works on it.
+  if (ref.tile) {
+    ref.tile.classList.toggle('in-use', using.length > 0 && !agents.length);
+    ref.tile.classList.toggle('agent-active', agents.length > 0);
+  }
+  if (!people) { pill.hidden = true; pill.dataset.key = ''; return; }
+  const key = people.join('\u0001') + '|' + agents.join('\u0001') + '|' + using.map(inUseWho).join('\u0001');
+  pill.hidden = false;
+  if (pill.dataset.key === key) return; // unchanged: leave the animation alone
+  pill.dataset.key = key;
+  pill.innerHTML = '<span class="tp-people">' + PEOPLE_SVG + '<b>' + people.length + '</b></span>' +
+    (agents.length ? '<span class="tp-agents">' + AGENT_SVG + (agents.length > 1 ? '<b>' + agents.length + '</b>' : '') +
+      '<i class="agent-pulse"></i></span>' : '');
+  pill.title = (peopleTitle(people, agents) || 'Connected') +
+    (using.length ? '\nUsing it now: ' + using.map(inUseWho).join(', ') : '');
+  pill.classList.toggle('with-agent', agents.length > 0);
+}
+
+// The count on the Collaborate button: how many are connected to this server
+// (people and working agents), shown while there's more than one.
+function showViewers(users, agents) {
+  agents = agents || [];
   const badge = $('viewersCount'), btn = $('collabBtn');
-  const many = users.length >= 2;
+  const total = users.length + agents.length;
+  const many = total >= 2;
   badge.hidden = !many;
-  if (many) badge.textContent = users.length > 99 ? '99+' : String(users.length);
-  btn.title = 'Collaborate — chat, sticky notes and files' +
-    (many ? ' · ' + users.length + ' people connected: ' + users.join(', ') : '');
+  badge.classList.toggle('with-agent', agents.length > 0);
+  if (many) badge.textContent = total > 99 ? '99+' : String(total);
+  btn.title = 'Collaborate — chat, sticky notes and files' + (many ? '\n' + peopleTitle(users, agents) : '');
 }
 
 // Show/hide the collaboration controls based on whether a collabvnc-server hub
@@ -3307,7 +3450,7 @@ function renderChat() {
     const mine = m.author === userName;
     const time = new Date(m.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     return '<div class="chat-msg' + (mine ? ' mine' : '') + '">' +
-      '<div class="meta"><span>' + escapeHtml(m.author) + '</span><span>' + time + '</span></div>' +
+      '<div class="meta"><span' + (/ \(AI\)$/.test(m.author) ? ' class="agent-author">' + AGENT_SVG + escapeHtml(agentName(m.author)) : '>' + escapeHtml(m.author)) + '</span><span>' + time + '</span></div>' +
       '<div class="bubble">' + escapeHtml(m.text) + '</div></div>';
   }).join('');
   list.scrollTop = list.scrollHeight;
@@ -3698,6 +3841,11 @@ function termListen() {
     const conn = findConn(connIdForSid(p.sid));
     toast((conn ? (conn.label || conn.host) + ': ' : '') + p.user + ' ' + p.what);
   });
+  // An AI agent's pointer, or the control it works, on a host.
+  ev.listen('agent-pointer', (e) => {
+    const s = expandedSession();
+    if (s && s.sid === e.payload.sid) agentPointer(e.payload, s.fbW, s.fbH, $('canvasWrap'));
+  });
   // Who's using a host changed (or the server told us as we joined).
   ev.listen('in-use', (e) => {
     const connId = connIdForSid(e.payload.sid);
@@ -3736,6 +3884,7 @@ function inUseUpdate(connId, info) {
   const users = (info.users || []).filter((u) => !(u.kind === 'local' && conn && isLoopback(conn.host)));
   const before = s.inUse; // undefined: first word since connecting
   s.inUse = users;
+  updatePeoplePill(connId);
   if (expandedConn === connId) refreshPresence();
   const fresh = before === undefined
     ? users
@@ -4423,7 +4572,7 @@ function appTourSteps() {
       body: 'Watch and control many remote screens at once, and work on them together with other people. Here’s a one-minute look around.' },
     { title: 'Your CollabNAME',
       body: 'What should others call you? On CollabVNC servers it’s shown in chat, on your notes and in who’s online. Keep this computer’s name or type your own; you can change it later in the bottom bar.',
-      field: { placeholder: 'Your name', value: () => userName || hostName, save: setUserName } },
+      field: { placeholder: 'Your name', value: () => userName || accountName, save: setUserName } },
     { target: '#wsTabs', title: 'Workspaces',
       body: 'Each tab is a workspace: a set of VNC connections that all run live, side by side. Opening a tab connects its screens. Double-click a tab to rename it.' },
     { target: '#wsAddBtn', title: 'New workspace',
@@ -4858,7 +5007,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (findTauriBridge()) {
       log('Tauri bridge ready');
       showVersion();
-      loadHostName();
+      loadAccountName();
       loadThemes();
       loadWorkspaces();
     } else if (++retries < 20) {

@@ -11,8 +11,18 @@
 //! bearer token in `<data-dir>/mcp-token.txt` (`--mcp-token` prints it).
 //! The endpoint is plain HTTP, like the browser client: use it on a trusted
 //! network or a VPN. It never touches the pixel or video streams.
+//!
+//! `--mcp-trace <file>` appends one JSON line per tool call (the tool, its
+//! arguments, how long it took, what came back and how big it was), to see
+//! where agents spend their time and what trips them up.
+//!
+//! Costs nothing while no agent calls it: no threads or timers run (the only
+//! timer, which stops keeping the frame fresh, exists while an agent is
+//! looking at the screen), and nothing here sits on the capture or stream
+//! paths. Tools run on blocking threads, the heavy ones below normal priority.
 
 use crate::clipboard::ClipboardBridge;
+use crate::host;
 use crate::security::Security;
 use crate::{desktop, Hub, MonitorPos};
 use anyhow::{anyhow, Context, Result};
@@ -25,13 +35,26 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{info, warn};
 
 const TOKEN_FILE: &str = "mcp-token.txt";
+/// How long after the last screen tool the frame is still kept current for
+/// the agent. While it is, the capture copies every frame to the CPU, which
+/// a server serving only video otherwise skips; after it, the next screen
+/// tool waits for one fresh copy (a frame or two).
+const KEEP_FRESH: Duration = Duration::from_secs(10);
+
+tokio::task_local! {
+    /// Who's calling: the MCP session (`Mcp-Session-Id`, given out at
+    /// `initialize`), or the connection for a client that doesn't keep one.
+    /// Names the agent in the chat, the audit log and "who's using it" when
+    /// several are connected.
+    static CALLER: String;
+}
 /// Largest request accepted (a write_file of a big text file).
 const MAX_BODY: usize = 64 * 1024 * 1024;
 
@@ -68,6 +91,16 @@ pub struct ScreenParts {
     pub mon_pos: Arc<MonitorPos>,
 }
 
+/// A picture made for a screenshot or zoom, given again while nothing in its
+/// part of the screen changes.
+struct CachedShot {
+    rect: (u32, u32, u32, u32),
+    size_gen: u64,
+    /// The frame's `seq` when it was read.
+    seq: u64,
+    shot: agent::Shot,
+}
+
 /// What the latest screenshot showed: its top-left corner in framebuffer
 /// pixels, framebuffer pixels per screenshot pixel, and which display.
 #[derive(Clone, Copy)]
@@ -79,6 +112,8 @@ struct View {
 }
 
 pub struct Mcp {
+    /// Itself, for the timer that runs while the frame is kept fresh.
+    me: Weak<Mcp>,
     hub: Arc<Hub>,
     security: Arc<Security>,
     token: String,
@@ -87,18 +122,28 @@ pub struct Mcp {
     /// let go of if it goes.
     input: Mutex<Option<InputClient>>,
     /// Keeps the frame up to date for screenshots (capture skips copying it
-    /// while nobody reads it), until the agent stops looking.
+    /// while nobody reads it), until the agent stops looking (KEEP_FRESH).
     viewer: Mutex<Option<(SurfaceViewer, Instant)>>,
     /// What the latest screenshot showed, which the coordinates an agent
     /// gives are in. None before the first.
     view: Mutex<Option<View>>,
-    /// Who's calling (from `initialize`), for the chat and the audit log.
+    /// The agent's pointer as last shown to the people watching: buttons, x, y.
+    last_pointer: Mutex<Option<(u8, u16, u16)>>,
+    /// Who's calling (from `initialize`), by session or connection, for the
+    /// chat and the audit log.
     clients: Mutex<HashMap<String, String>>,
+    /// The latest to connect, for a caller not seen at `initialize`.
+    last_client: Mutex<Option<String>>,
+    /// `--mcp-trace`: one JSON line per tool call.
+    trace: Mutex<Option<std::fs::File>>,
+    /// The latest few pictures made, newest last.
+    shots: Mutex<Vec<CachedShot>>,
 }
 
 impl Mcp {
     pub fn new(hub: Arc<Hub>, security: Arc<Security>, token: String, screen: Option<ScreenParts>) -> Arc<Self> {
-        let me = Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             hub,
             security,
             token,
@@ -106,25 +151,43 @@ impl Mcp {
             input: Mutex::new(None),
             viewer: Mutex::new(None),
             view: Mutex::new(None),
+            last_pointer: Mutex::new(None),
             clients: Mutex::new(HashMap::new()),
-        });
-        // Stop keeping the frame fresh a minute after the last screen tool.
-        let weak = Arc::downgrade(&me);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(15)).await;
-                let Some(m) = weak.upgrade() else { break };
-                let mut v = m.viewer.lock().unwrap();
-                if v.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(60)) {
-                    *v = None;
-                }
-            }
-        });
-        me
+            last_client: Mutex::new(None),
+            trace: Mutex::new(None),
+            shots: Mutex::new(Vec::new()),
+        })
     }
 
+    /// Append a line per tool call to `path` (`--mcp-trace`).
+    pub fn set_trace(&self, path: &Path) -> Result<()> {
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("cannot open the MCP trace {}", path.display()))?;
+        *self.trace.lock().unwrap() = Some(f);
+        Ok(())
+    }
+
+    fn trace_line(&self, line: Value) {
+        use std::io::Write;
+        if let Some(f) = self.trace.lock().unwrap().as_mut() {
+            let _ = writeln!(f, "{}", line);
+        }
+    }
+
+    fn tracing(&self) -> bool {
+        self.trace.lock().unwrap().is_some()
+    }
+
+    /// The calling agent's name.
     fn agent_name(&self) -> String {
-        self.clients.lock().unwrap().values().next().cloned().unwrap_or_else(|| "AI agent".into())
+        let caller = CALLER.try_with(|c| c.clone()).ok();
+        if let Some(name) = caller.and_then(|c| self.clients.lock().unwrap().get(&c).cloned()) {
+            return name;
+        }
+        self.last_client.lock().unwrap().clone().unwrap_or_else(|| "AI agent".into())
     }
 
     /// One HTTP connection: requests until it closes. `buf` holds what
@@ -173,6 +236,31 @@ impl Mcp {
             let e = json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "not JSON" } });
             return (400, "application/json", e.to_string().into_bytes(), vec![]);
         };
+        // The caller: its session, a new one when it starts, or else this
+        // connection.
+        let is_init = |m: &Value| m.get("method").and_then(|x| x.as_str()) == Some("initialize");
+        let starts = match &msg {
+            Value::Array(b) => b.iter().any(is_init),
+            m => is_init(m),
+        };
+        let mut session = None;
+        let caller = match req.headers.get("mcp-session-id") {
+            Some(s) if !s.is_empty() => s.clone(),
+            _ if starts => {
+                let sid = auth::hex(&auth::random_bytes(16));
+                session = Some(sid.clone());
+                sid
+            }
+            _ => peer.to_string(),
+        };
+        let (status, ctype, body, mut extra) = CALLER.scope(caller, self.reply(msg, peer)).await;
+        if let Some(sid) = session {
+            extra.push(("Mcp-Session-Id".into(), sid));
+        }
+        (status, ctype, body, extra)
+    }
+
+    async fn reply(&self, msg: Value, peer: &str) -> (u16, &'static str, Vec<u8>, Vec<(String, String)>) {
         let replies: Vec<Value> = match msg {
             Value::Array(batch) => {
                 let mut out = Vec::new();
@@ -207,7 +295,18 @@ impl Mcp {
                     .map(|n| format!("{} (AI)", n))
                     .unwrap_or_else(|| "AI agent".into());
                 info!("MCP: {} connected from {}", who, peer);
-                self.clients.lock().unwrap().insert(peer.to_string(), who);
+                let caller = CALLER.try_with(|c| c.clone()).unwrap_or_else(|_| peer.to_string());
+                if self.tracing() {
+                    self.trace_line(json!({ "ts": now_ms(), "event": "initialize", "agent": who, "peer": peer }));
+                }
+                {
+                    let mut clients = self.clients.lock().unwrap();
+                    if clients.len() > 1000 {
+                        clients.clear(); // a client that reconnects all day
+                    }
+                    clients.insert(caller, who.clone());
+                }
+                *self.last_client.lock().unwrap() = Some(who);
                 let version = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("2025-06-18");
                 Ok(json!({
                     "protocolVersion": version,
@@ -217,7 +316,7 @@ impl Mcp {
                 }))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": agent::server_tools() })),
+            "tools/list" => Ok(json!({ "tools": tools() })),
             "tools/call" => {
                 let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -260,22 +359,50 @@ impl Mcp {
                     false
                 }
                 None => {
+                    self.shots.lock().unwrap().clear();
                     let others = sc.surface.lock().unwrap().viewers() > 0;
                     *v = Some((SurfaceViewer::new(&sc.surface), Instant::now()));
+                    // Let go of the frame soon after the last screen tool; the
+                    // timer ends with it, so an idle server runs none.
+                    let weak = self.me.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            let Some(m) = weak.upgrade() else { break };
+                            let mut v = m.viewer.lock().unwrap();
+                            match v.as_ref() {
+                                Some((_, at)) if at.elapsed() > KEEP_FRESH => {
+                                    *v = None;
+                                    break;
+                                }
+                                Some(_) => {}
+                                None => break,
+                            }
+                        }
+                    });
                     !others
                 }
             }
         };
         if fresh_start {
-            let seq = sc.surface.lock().unwrap().seq();
-            for _ in 0..30 {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                if sc.surface.lock().unwrap().seq() != seq {
+            // The capture writes the frame in on its next pass, changed or
+            // not: wait for that (a frame or two; at most 1.5 s).
+            let reads = sc.surface.lock().unwrap().reads();
+            for _ in 0..150 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                if sc.surface.lock().unwrap().reads() != reads {
                     break;
                 }
             }
         }
         Ok(sc)
+    }
+
+    /// Keep the frame current a while longer (a long wait_for_screen).
+    fn still_looking(&self) {
+        if let Some((_, at)) = self.viewer.lock().unwrap().as_mut() {
+            *at = Instant::now();
+        }
     }
 
     /// Each display's rectangle in framebuffer pixels (x, y, w, h), left to
@@ -324,12 +451,12 @@ impl Mcp {
             Some(1) => None,
             Some(n) => return Err(anyhow!("there's no display {} (this computer has one)", n)),
         };
-        let (w, h, px) = {
-            let s = sc.surface.lock().unwrap();
-            (s.width as u32, s.height as u32, s.rgba.clone())
+        let (w, h) = {
+            let (w, h) = sc.surface.lock().unwrap().dims();
+            (w as u32, h as u32)
         };
         let r = rect.unwrap_or((0, 0, w, h));
-        let shot = tokio::task::spawn_blocking(move || agent::screenshot_of(&px, w, h, r)).await??;
+        let shot = self.picture(sc, r).await?;
         *self.view.lock().unwrap() = Some(View {
             ox: r.0 as f64,
             oy: r.1 as f64,
@@ -366,6 +493,36 @@ impl Mcp {
             ));
         }
         Ok(vec![image(&shot.jpeg), text(t)])
+    }
+
+    /// A picture of `rect` (framebuffer pixels), scaled to fit. Made without
+    /// copying the frame or holding its lock for more than a short copy (see
+    /// [`render`]), so it doesn't hold up the stream; and while nothing in
+    /// `rect` has changed since the last picture of it, that one again,
+    /// without reading a pixel.
+    async fn picture(&self, sc: &ScreenParts, rect: (u32, u32, u32, u32)) -> Result<agent::Shot> {
+        let (size_gen, hit) = {
+            let s = sc.surface.lock().unwrap();
+            let g = s.size_gen();
+            let shots = self.shots.lock().unwrap();
+            let hit = shots
+                .iter()
+                .find(|c| c.rect == rect && c.size_gen == g && s.changes_since(c.seq, Some(rect)).0 == 0)
+                .map(|c| c.shot.clone());
+            (g, hit)
+        };
+        if let Some(shot) = hit {
+            return Ok(shot);
+        }
+        let surface = sc.surface.clone();
+        let (shot, seq) = tokio::task::spawn_blocking(move || render(&surface, rect, size_gen)).await??;
+        let mut shots = self.shots.lock().unwrap();
+        shots.retain(|c| c.rect != rect);
+        if shots.len() >= 4 {
+            shots.remove(0);
+        }
+        shots.push(CachedShot { rect, size_gen, seq, shot: shot.clone() });
+        Ok(shot)
     }
 
     /// Screenshot coordinates → framebuffer pixels.
@@ -422,15 +579,40 @@ impl Mcp {
         Ok((x0, y0, x1 - x0, y1 - y0))
     }
 
+    /// Screenshot pixels → desktop pixels (windows, controls).
+    fn shot_to_desk(&self, x: f64, y: f64) -> Result<(i32, i32)> {
+        let sc = self.screen()?;
+        let v = self.view()?;
+        let k = sc.mon_pos.scale();
+        let ox = sc.mon_pos.x.load(Ordering::Relaxed) as f64;
+        let oy = sc.mon_pos.y.load(Ordering::Relaxed) as f64;
+        Ok((((v.ox + x * v.scale) / k + ox).round() as i32, ((v.oy + y * v.scale) / k + oy).round() as i32))
+    }
+
+    /// A screenshot length → desktop pixels.
+    fn shot_len_to_desk(&self, n: f64) -> Result<i32> {
+        let sc = self.screen()?;
+        Ok((n * self.view()?.scale / sc.mon_pos.scale()).round() as i32)
+    }
+
+    /// A desktop point → framebuffer pixels, for the mouse.
+    fn desk_to_fb(&self, x: i32, y: i32) -> Result<(u16, u16)> {
+        let sc = self.screen()?;
+        let (w, h) = sc.surface.lock().unwrap().dims();
+        let k = sc.mon_pos.scale();
+        let fx = ((x as f64 - sc.mon_pos.x.load(Ordering::Relaxed) as f64) * k).round();
+        let fy = ((y as f64 - sc.mon_pos.y.load(Ordering::Relaxed) as f64) * k).round();
+        if fx < 0.0 || fy < 0.0 || fx >= w as f64 || fy >= h as f64 {
+            return Err(anyhow!("that control isn't on the shared screen"));
+        }
+        Ok((fx as u16, fy as u16))
+    }
+
     async fn zoom(&self, x: f64, y: f64, w: f64, h: f64) -> Result<Vec<Value>> {
         let sc = self.fresh().await?;
         let v = self.view()?;
         let r = self.map_rect(x, y, w, h)?;
-        let (fw, fh, px) = {
-            let s = sc.surface.lock().unwrap();
-            (s.width as u32, s.height as u32, s.rgba.clone())
-        };
-        let shot = tokio::task::spawn_blocking(move || agent::screenshot_of(&px, fw, fh, r)).await??;
+        let shot = self.picture(sc, r).await?;
         // Screenshot pixels per zoomed pixel.
         let k = shot.scale / v.scale;
         Ok(vec![
@@ -480,6 +662,7 @@ impl Mcp {
         let mut changes = 0u32;
         loop {
             tokio::time::sleep(Duration::from_millis(50)).await;
+            self.still_looking();
             let (n, seq) = {
                 let s = sc.surface.lock().unwrap();
                 (s.changes_since(seen, region).0, s.seq())
@@ -520,6 +703,51 @@ impl Mcp {
         Ok(())
     }
 
+    /// Show the people watching where the agent's pointer is: each move, and
+    /// a press or release of a button. Only as the agent acts; a pointer
+    /// that hasn't moved and kept its buttons isn't sent again.
+    fn show_pointer(&self, buttons: u8, x: u16, y: u16) {
+        let action = {
+            let mut last = self.last_pointer.lock().unwrap();
+            let prev = last.replace((buttons, x, y));
+            let held = |b: u8| b & 0x07;
+            match prev {
+                Some(p) if p == (buttons, x, y) => return,
+                _ if buttons & 0x78 != 0 => "scroll",
+                Some((pb, _, _)) if held(buttons) & !held(pb) != 0 => "press",
+                None if held(buttons) != 0 => "press",
+                Some((pb, _, _)) if held(pb) & !held(buttons) != 0 => "release",
+                _ => "move",
+            }
+        };
+        self.hub.broadcast(&ServerMsg::AgentPointer { agent: self.agent_name(), x, y, action: action.into(), rect: None });
+    }
+
+    /// Show the people watching the control an agent works by name (a
+    /// desktop rectangle), when it's on the shared screen.
+    fn show_element(&self, r: (i32, i32, i32, i32)) {
+        let (Ok((x0, y0)), Ok((x1, y1))) =
+            (self.desk_to_fb(r.0, r.1), self.desk_to_fb(r.0 + r.2 - 1, r.1 + r.3 - 1))
+        else {
+            return;
+        };
+        let (cx, cy) = (x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2);
+        self.hub.broadcast(&ServerMsg::AgentPointer {
+            agent: self.agent_name(),
+            x: cx,
+            y: cy,
+            action: "element".into(),
+            rect: Some((x0, y0, x1 - x0 + 1, y1 - y0 + 1)),
+        });
+    }
+
+    /// The agent is working the computer without the mouse or keyboard
+    /// (use_element): others see it as in use all the same.
+    fn mark_using(&self) {
+        self.hub.usage.agent(&self.agent_name());
+        self.hub.in_use_changed();
+    }
+
     /// The others who have used the computer recently (not this agent).
     fn others_in_use(&self) -> Vec<collabvnc_core::collab_wire::InUser> {
         let me = self.agent_name();
@@ -528,6 +756,7 @@ impl Mcp {
 
     async fn pointer(&self, buttons: u8, x: u16, y: u16, pause_ms: u64) -> Result<()> {
         self.with_input(|i| i.pointer(buttons, x, y))?;
+        self.show_pointer(buttons, x, y);
         if pause_ms > 0 {
             tokio::time::sleep(Duration::from_millis(pause_ms)).await;
         }
@@ -679,7 +908,42 @@ impl Mcp {
         }
     }
 
+    /// A tool call, traced with `--mcp-trace`. Batch steps come through here
+    /// too, each as its own line after the batch's.
     async fn call(&self, name: &str, a: &Value, peer: &str) -> Result<Vec<Value>> {
+        crate::Hub::agent_working(&self.hub, &self.agent_name());
+        if !self.tracing() {
+            return self.call_tool(name, a, peer).await;
+        }
+        let ts = now_ms();
+        let started = Instant::now();
+        let r = self.call_tool(name, a, peer).await;
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let mut line = json!({
+            "ts": ts,
+            "agent": self.agent_name(),
+            "tool": name,
+            "args": trace_args(a),
+            "ms": (ms * 10.0).round() / 10.0,
+            "ok": r.is_ok(),
+        });
+        match &r {
+            Ok(content) => {
+                let said: Vec<&str> = content.iter().filter_map(|c| c.get("text").and_then(|t| t.as_str())).collect();
+                let said = said.join("\n");
+                let images: Vec<&str> = content.iter().filter_map(|c| c.get("data").and_then(|d| d.as_str())).collect();
+                line["text_bytes"] = json!(said.len());
+                line["text"] = json!(crate::clip(&said, 600));
+                line["images"] = json!(images.len());
+                line["image_bytes"] = json!(images.iter().map(|d| d.len() * 3 / 4).sum::<usize>());
+            }
+            Err(e) => line["error"] = json!(crate::clip(&format!("{:#}", e), 600)),
+        }
+        self.trace_line(line);
+        r
+    }
+
+    async fn call_tool(&self, name: &str, a: &Value, peer: &str) -> Result<Vec<Value>> {
         let s = |k: &str| a.get(k).and_then(|v| v.as_str());
         let f = |k: &str| a.get(k).and_then(|v| v.as_f64()).ok_or_else(|| anyhow!("{} is required", k));
         let i = |k: &str| a.get(k).and_then(|v| v.as_i64());
@@ -737,26 +1001,65 @@ impl Mcp {
                 files_on()?;
                 let path = s("path").ok_or_else(|| anyhow!("path is required"))?.to_string();
                 let max = i("max_bytes").unwrap_or(1_000_000).max(1) as u64;
+                let base64 = a.get("base64").and_then(|v| v.as_bool()).unwrap_or(false);
+                let (first, count) = (i("start_line"), i("line_count"));
                 let len = std::fs::metadata(&path).with_context(|| path.clone())?.len();
-                if len > max {
-                    return Err(anyhow!("{} is {} bytes, over the {} byte limit", path, len, max));
+                // A range of lines can come from a file larger than max.
+                if len > max && (base64 || (first.is_none() && count.is_none())) {
+                    return Err(anyhow!(
+                        "{} is {} bytes, over the {} byte limit (start_line and line_count read part of a text file)",
+                        path,
+                        len,
+                        max
+                    ));
                 }
                 let data = tokio::fs::read(&path).await.with_context(|| path.clone())?;
-                Ok(vec![text(match String::from_utf8(data) {
+                if base64 {
+                    return Ok(vec![text(base64::engine::general_purpose::STANDARD.encode(&data))]);
+                }
+                let t = match String::from_utf8(data) {
                     Ok(t) => t,
-                    Err(e) => format!("{} is {} bytes of binary data (not UTF-8 text); not shown.", path, e.as_bytes().len()),
-                })])
+                    Err(e) => {
+                        return Ok(vec![text(format!(
+                            "{} is {} bytes of binary data (not UTF-8 text); base64: true reads it as base64.",
+                            path,
+                            e.as_bytes().len()
+                        ))])
+                    }
+                };
+                if first.is_none() && count.is_none() {
+                    return Ok(vec![text(t)]);
+                }
+                let start = first.unwrap_or(1).max(1) as usize;
+                let n = count.unwrap_or(200).clamp(1, 100_000) as usize;
+                let total = t.lines().count();
+                let mut out = format!("{} lines {}-{} of {}:\n", path, start, (start + n - 1).min(total), total);
+                for (k, l) in t.lines().enumerate().skip(start - 1).take(n) {
+                    out.push_str(&format!("{:>6}  {}\n", k + 1, l));
+                }
+                Ok(vec![text(out)])
             }
             "write_file" => {
                 files_on()?;
                 let path = s("path").ok_or_else(|| anyhow!("path is required"))?;
-                let content = s("content").ok_or_else(|| anyhow!("content is required"))?;
+                let content = a.get("content").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("content is required"))?;
+                let bytes = if a.get("base64").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    base64::engine::general_purpose::STANDARD.decode(content.trim()).map_err(|e| anyhow!("content isn't base64: {}", e))?
+                } else {
+                    content.as_bytes().to_vec()
+                };
                 if let Some(dir) = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) {
                     tokio::fs::create_dir_all(dir).await.with_context(|| dir.display().to_string())?;
                 }
-                tokio::fs::write(path, content).await.with_context(|| path.to_string())?;
+                let append = a.get("append").and_then(|v| v.as_bool()).unwrap_or(false);
+                if append {
+                    let mut f = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await.with_context(|| path.to_string())?;
+                    f.write_all(&bytes).await.with_context(|| path.to_string())?;
+                } else {
+                    tokio::fs::write(path, &bytes).await.with_context(|| path.to_string())?;
+                }
                 self.security.audit(&self.agent_name(), peer, &format!("wrote (MCP): {}", path));
-                Ok(vec![text(format!("wrote {} bytes to {}", content.len(), path))])
+                Ok(vec![text(format!("{} {} bytes to {}", if append { "added" } else { "wrote" }, bytes.len(), path))])
             }
             "read_chat" => {
                 let n = i("count").unwrap_or(20).clamp(1, 500) as usize;
@@ -890,6 +1193,24 @@ impl Mcp {
                 let action = s("action").unwrap_or("focus").to_string();
                 if action != "close" {
                     self.check_input()?;
+                }
+                if action == "move" {
+                    let num = |k: &str| a.get(k).and_then(|v| v.as_f64());
+                    let (x, y) = match (num("x"), num("y")) {
+                        (Some(x), Some(y)) => {
+                            let (dx, dy) = self.shot_to_desk(x, y)?;
+                            (Some(dx), Some(dy))
+                        }
+                        (None, None) => (None, None),
+                        _ => return Err(anyhow!("give both x and y, or neither")),
+                    };
+                    let w = num("width").map(|v| self.shot_len_to_desk(v)).transpose()?;
+                    let h = num("height").map(|v| self.shot_len_to_desk(v)).transpose()?;
+                    if x.is_none() && w.is_none() && h.is_none() {
+                        return Err(anyhow!("move needs x and y and/or width and height (screenshot pixels)"));
+                    }
+                    let done = tokio::task::spawn_blocking(move || desktop::place_window(id, x, y, w, h)).await??;
+                    return self.after(a, done).await;
                 }
                 let done = tokio::task::spawn_blocking(move || desktop::window_action(id, &action)).await??;
                 self.after(a, done).await
@@ -1049,9 +1370,145 @@ impl Mcp {
                     if self.security.required() { "required" } else { "not set" },
                 ))])
             }
+            "use_element" => {
+                let action = s("action").unwrap_or("invoke").to_string();
+                if action != "read" {
+                    self.mark_using();
+                }
+                let (window, index) = (i("window"), i("index").map(|n| n.max(0) as usize));
+                let (query, role, value) =
+                    (s("query").map(str::to_string), s("role").map(str::to_string), a.get("value").map(|v| match v {
+                        Value::String(t) => t.clone(),
+                        other => other.to_string(),
+                    }));
+                let act = action.clone();
+                let job = tokio::task::spawn_blocking(move || {
+                    desktop::use_element(window, query.as_deref(), role.as_deref(), index, &act, value.as_deref())
+                });
+                // Pressing a button that opens a modal dialog can keep the call
+                // waiting until the dialog closes: don't wait for that.
+                let used = match tokio::time::timeout(Duration::from_secs(8), job).await {
+                    Ok(r) => r??,
+                    Err(_) => {
+                        return self
+                            .after(a, "did it; the program is still busy (it may have opened a dialog)".into())
+                            .await
+                    }
+                };
+                if action != "read" || used.click.is_some() {
+                    self.show_element(used.rect);
+                }
+                if let Some((x, y, w, h)) = used.click {
+                    self.check_input()?;
+                    let (fx, fy) = self.desk_to_fb(x + w / 2, y + h / 2)?;
+                    self.pointer(0, fx, fy, 30).await?;
+                    self.pointer(1, fx, fy, 40).await?;
+                    self.pointer(0, fx, fy, 60).await?;
+                }
+                if action == "read" {
+                    return Ok(vec![text(used.text)]);
+                }
+                self.after(a, used.text).await
+            }
+            "session" => self.session(a),
+            name if host::NAMES.contains(&name) => {
+                let allow = host::Allow { commands: self.security.commands, files: self.hub.file_transfer };
+                let (tool, args) = (name.to_string(), a.clone());
+                let done = tokio::task::spawn_blocking(move || {
+                    let _low = LowPriority::new();
+                    host::call(&tool, &args, allow)
+                })
+                .await??;
+                if let Some(did) = &done.did {
+                    let who = self.agent_name();
+                    self.security.audit(&who, peer, &format!("{} (MCP): {}", name, did));
+                    self.hub.broadcast(&ServerMsg::CommandNotice { user: who, what: crate::clip(did, 200) });
+                }
+                Ok(vec![text(done.text)])
+            }
             other => Err(anyhow!("no tool called {}", other)),
         }
     }
+
+    /// The CollabVNC session itself: who's here, and the shared notes.
+    fn session(&self, a: &Value) -> Result<Vec<Value>> {
+        let s = |k: &str| a.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+        match s("action").unwrap_or("info") {
+            "info" => {
+                let people = self.hub.users_vec();
+                let store = self.hub.store.lock().unwrap();
+                let mut t = format!(
+                    "people watching: {}\n",
+                    if people.is_empty() { "nobody".to_string() } else { people.join(", ") }
+                );
+                let agents = self.hub.agents_vec();
+                if !agents.is_empty() {
+                    t.push_str(&format!("agents working: {}\n", agents.join(", ")));
+                }
+                t.push_str(&format!("chat messages: {}\nnotes: {}\n", store.chat.len(), store.notes.len()));
+                Ok(vec![text(t)])
+            }
+            "notes" => {
+                let store = self.hub.store.lock().unwrap();
+                if store.notes.is_empty() {
+                    return Ok(vec![text("No notes.")]);
+                }
+                let t: Vec<String> =
+                    store.notes.iter().map(|n| format!("[{}] {}: {}", n.id, n.author, n.text.replace('\n', " / "))).collect();
+                Ok(vec![text(t.join("\n"))])
+            }
+            "add_note" => {
+                let body = s("text").ok_or_else(|| anyhow!("text is required"))?;
+                let color = match s("color").unwrap_or("yellow").trim_start_matches("note-") {
+                    c @ ("yellow" | "mint" | "sky" | "rose" | "violet") => format!("note-{}", c),
+                    other => return Err(anyhow!("color {:?}: yellow, mint, sky, rose or violet", other)),
+                };
+                // Where on the screen, in screenshot pixels (default: top left).
+                let num = |k: &str| a.get(k).and_then(|v| v.as_f64());
+                let (x, y) = match (num("x"), num("y"), self.screen.is_some()) {
+                    (Some(x), Some(y), true) => {
+                        let (fx, fy) = self.map(x, y)?;
+                        (fx as f32, fy as f32)
+                    }
+                    _ => {
+                        let n = self.hub.store.lock().unwrap().notes.len() as f32;
+                        (40.0 + 24.0 * (n % 10.0), 40.0 + 24.0 * (n % 10.0))
+                    }
+                };
+                let note = self.hub.save_note(collabvnc_core::collab_wire::CollabNote {
+                    id: String::new(),
+                    x,
+                    y,
+                    w: 0.0,
+                    h: 0.0,
+                    color,
+                    text: body.to_string(),
+                    author: self.agent_name(),
+                    created_at: 0,
+                    updated_at: 0,
+                });
+                Ok(vec![text(format!("added note {}", note.id))])
+            }
+            "delete_note" => {
+                let id = s("id").ok_or_else(|| anyhow!("id is required (notes lists them)"))?;
+                if !self.hub.delete_note(id) {
+                    return Err(anyhow!("there's no note {}", id));
+                }
+                Ok(vec![text("deleted")])
+            }
+            other => Err(anyhow!("unknown action {:?}: info, notes, add_note or delete_note", other)),
+        }
+    }
+}
+
+/// Every tool this endpoint has: the shared ones, and what the host can do.
+fn tools() -> Value {
+    let mut list = match agent::server_tools() {
+        Value::Array(v) => v,
+        _ => unreachable!(),
+    };
+    list.extend(host::tools());
+    Value::Array(list)
 }
 
 fn image(jpeg: &[u8]) -> Value {
@@ -1072,6 +1529,143 @@ struct Request {
 
 /// Read one HTTP/1.1 request. `buf` carries bytes between requests. Ok(None)
 /// when the connection closed cleanly.
+/// Rows of the frame copied out per turn of the lock in [`render`]: about
+/// 1 MB on a 4K-wide screen, a fraction of a millisecond.
+const BAND_ROWS: u32 = 64;
+
+/// Make a picture of `rect` (framebuffer pixels) of the frame, scaled to fit.
+/// The rows it needs are copied out a band at a time, each under the lock for
+/// just that copy, and scaled outside it; the whole thing runs at below-normal
+/// priority. So the capture and the stream's encoders, which need the same
+/// lock and the same CPUs, are never held up for long. Returns the frame's
+/// `seq` when reading started (changes after it count as new).
+fn render(surface: &Mutex<Surface>, rect: (u32, u32, u32, u32), size_gen: u64) -> Result<(agent::Shot, u64)> {
+    let low = LowPriority::new();
+    let (rx, ry, rw, rh) = rect;
+    let (fw, fh) = surface.lock().unwrap().dims();
+    if rw == 0 || rh == 0 || rx + rw > fw as u32 || ry + rh > fh as u32 {
+        return Err(anyhow!("no picture yet"));
+    }
+    let (ow, oh, scale) = agent::fit(rw, rh);
+    let ds = agent::Downscaler::new(rw, rh, ow, oh);
+    let mut out = vec![0u8; (ow * oh * 3) as usize];
+    let mut band = Vec::with_capacity(BAND_ROWS as usize * rw as usize * 4 + rw as usize * 8);
+    // Output rows per band: about BAND_ROWS rows in.
+    let per_out = rh.div_ceil(oh).max(1);
+    let out_rows = (BAND_ROWS / per_out).max(1);
+    let mut seq = None;
+    let mut oy = 0;
+    while oy < oh {
+        let oy1 = (oy + out_rows).min(oh);
+        let (y0, y1) = ds.src_rows(oy, oy1);
+        {
+            // At normal priority while holding the lock, so the capture is
+            // never left waiting on a thread the scheduler put aside.
+            let _normal = low.normal();
+            let s = surface.lock().unwrap();
+            if s.size_gen() != size_gen {
+                return Err(anyhow!("the screen changed size while the picture was taken; take it again"));
+            }
+            seq.get_or_insert(s.seq());
+            let stride = s.width as usize * 4;
+            band.clear();
+            for y in y0..y1 {
+                let start = (ry + y) as usize * stride + rx as usize * 4;
+                band.extend_from_slice(&s.rgba[start..start + rw as usize * 4]);
+            }
+        }
+        ds.rows(&band, y0, oy, oy1, &mut out);
+        oy = oy1;
+    }
+    Ok((agent::encode_shot(&out, ow, oh, scale)?, seq.unwrap_or(0)))
+}
+
+/// Runs the current thread below normal priority until dropped (Windows),
+/// so a screenshot or a host tool never takes CPU from the stream.
+struct LowPriority {
+    #[cfg(windows)]
+    was: i32,
+}
+
+impl LowPriority {
+    fn new() -> Self {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{
+                GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+            };
+            // SAFETY: the current thread's pseudo-handle; no pointers.
+            unsafe {
+                let t = GetCurrentThread();
+                let was = GetThreadPriority(t);
+                SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
+                Self { was }
+            }
+        }
+        #[cfg(not(windows))]
+        Self {}
+    }
+}
+
+impl LowPriority {
+    /// Back to the priority it had, until the returned guard is dropped.
+    fn normal(&self) -> NormalPriority {
+        #[cfg(windows)]
+        set_priority(self.was);
+        NormalPriority
+    }
+}
+
+/// See [`LowPriority::normal`].
+struct NormalPriority;
+
+impl Drop for NormalPriority {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        set_priority(windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+impl Drop for LowPriority {
+    fn drop(&mut self) {
+        // The thread goes back to the pool as it came.
+        #[cfg(windows)]
+        set_priority(self.was);
+    }
+}
+
+#[cfg(windows)]
+fn set_priority(p: i32) {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: the current thread's pseudo-handle; no pointers.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), p);
+    }
+}
+
+/// Milliseconds since 1970, for the trace.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// A tool's arguments for the trace: long strings (a file's content, text to
+/// type) cut short, and a batch's steps left out (each is traced itself).
+fn trace_args(a: &Value) -> Value {
+    match a {
+        Value::String(s) if s.chars().count() > 200 => json!(format!("{}... ({} chars)", crate::clip(s, 200), s.chars().count())),
+        Value::Array(v) => Value::Array(v.iter().map(trace_args).collect()),
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, v)| {
+                    let v = if k == "steps" { json!(v.as_array().map(|s| s.len()).unwrap_or(0)) } else { trace_args(v) };
+                    (k.clone(), v)
+                })
+                .collect(),
+        ),
+        v => v.clone(),
+    }
+}
+
 async fn read_request(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Result<Option<Request>> {
     let head_end = loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {

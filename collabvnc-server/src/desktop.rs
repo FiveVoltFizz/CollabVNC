@@ -9,6 +9,7 @@ pub struct WinInfo {
     pub id: i64,
     pub title: String,
     pub exe: String,
+    pub pid: u32,
     pub rect: (i32, i32, i32, i32),
     pub minimized: bool,
     pub maximized: bool,
@@ -26,7 +27,16 @@ pub struct Element {
     pub focused: bool,
 }
 
-pub use imp::{elements, list_windows, window_action};
+/// What [`use_element`] did; `click` when the control can't be worked
+/// without the mouse: its rectangle, to click its middle instead.
+pub struct Used {
+    pub text: String,
+    pub click: Option<(i32, i32, i32, i32)>,
+    /// The control's rectangle on the desktop, to show where the agent is.
+    pub rect: (i32, i32, i32, i32),
+}
+
+pub use imp::{elements, list_windows, place_window, use_element, window_action};
 
 #[cfg(windows)]
 mod imp {
@@ -127,6 +137,11 @@ mod imp {
                 id: h as i64,
                 title: title(h),
                 exe: exe_of(h),
+                pid: {
+                    let mut pid = 0u32;
+                    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+                    pid
+                },
                 rect: frame(h),
                 minimized: unsafe { IsIconic(h) } != 0,
                 maximized: unsafe { IsZoomed(h) } != 0,
@@ -226,6 +241,35 @@ mod imp {
         }
     }
 
+    /// Move and/or resize a window: x, y, w, h of its visible frame on the
+    /// desktop (None keeps that part).
+    pub fn place_window(id: i64, x: Option<i32>, y: Option<i32>, w: Option<i32>, h: Option<i32>) -> Result<String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+        let hw = id as HWND;
+        if unsafe { IsWindow(hw) } == 0 {
+            return Err(anyhow!("there's no window {id} any more; list_windows again"));
+        }
+        unsafe {
+            if IsZoomed(hw) != 0 || IsIconic(hw) != 0 {
+                ShowWindow(hw, SW_RESTORE);
+            }
+        }
+        // The frame sits inside the window's rectangle by its invisible
+        // resize borders: place the rectangle so the frame lands right.
+        let (fx, fy, fw, fh) = frame(hw);
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetWindowRect(hw, &mut r) };
+        let (bl, bt) = (fx - r.left, fy - r.top);
+        let (bw, bh) = ((r.right - r.left) - fw, (r.bottom - r.top) - fh);
+        let (nx, ny) = (x.unwrap_or(fx), y.unwrap_or(fy));
+        let (nw, nh) = (w.unwrap_or(fw).max(50), h.unwrap_or(fh).max(30));
+        if unsafe { SetWindowPos(hw, 0, nx - bl, ny - bt, nw + bw, nh + bh, SWP_NOZORDER | SWP_NOACTIVATE) } == 0 {
+            return Err(anyhow!("Windows wouldn't move \"{}\" (it may run as administrator)", title(hw)));
+        }
+        Ok(format!("moved \"{}\"", title(hw)))
+    }
+
+
     fn role(id: i32) -> &'static str {
         const NAMES: [&str; 41] = [
             "Button", "Calendar", "CheckBox", "ComboBox", "Edit", "Hyperlink", "Image", "ListItem", "List",
@@ -302,6 +346,298 @@ mod imp {
             Ok((name, out))
         }
     }
+
+    /// Choose `want` in a drop-down list that has no editable value: a
+    /// classic one (Win32, WinForms) by its own messages, as if picked from
+    /// the list; any other by opening it and selecting the item.
+    unsafe fn pick_in_combo(
+        uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+        e: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+        want: &str,
+    ) -> Result<String> {
+        use windows::Win32::System::Variant::VARIANT;
+        use windows::Win32::UI::Accessibility::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetDlgCtrlID, GetParent, SendMessageW, CBN_SELCHANGE, CB_FINDSTRINGEXACT, CB_SETCURSEL, WM_COMMAND,
+        };
+        if let Ok(h) = e.CurrentNativeWindowHandle() {
+            let h = h.0 as HWND;
+            if h != 0 {
+                let w: Vec<u16> = want.encode_utf16().chain(std::iter::once(0)).collect();
+                let i = SendMessageW(h, CB_FINDSTRINGEXACT, usize::MAX, w.as_ptr() as isize);
+                if i >= 0 {
+                    SendMessageW(h, CB_SETCURSEL, i as usize, 0);
+                    // Tell the program, as a pick from the list would.
+                    let id = GetDlgCtrlID(h) as usize & 0xffff;
+                    SendMessageW(GetParent(h), WM_COMMAND, id | ((CBN_SELCHANGE as usize) << 16), h);
+                    return Ok(format!("chose {want:?}"));
+                }
+            }
+        }
+        let ec = e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).ok();
+        if let Some(p) = &ec {
+            let _ = p.Expand();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let cond = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ListItemControlTypeId.0))?;
+        let items = e.FindAll(TreeScope_Descendants, &cond)?;
+        let lower = want.to_lowercase();
+        let mut names = Vec::new();
+        for i in 0..items.Length()? {
+            let Ok(item) = items.GetElement(i) else { continue };
+            let name = item.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+            if name.trim().to_lowercase() == lower {
+                if let Ok(s) = item.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                    s.Select()?;
+                } else {
+                    item.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?.Invoke()?;
+                }
+                if let Some(p) = &ec {
+                    let _ = p.Collapse();
+                }
+                return Ok(format!("chose {want:?}"));
+            }
+            names.push(name);
+        }
+        if let Some(p) = &ec {
+            let _ = p.Collapse();
+        }
+        if names.is_empty() {
+            Err(anyhow!("couldn't find {want:?} in it; click it open and pick it from the screenshot"))
+        } else {
+            Err(anyhow!("it has no {want:?}; its choices: {}", names.join(", ")))
+        }
+    }
+
+    /// Work a control without the mouse, through its accessibility
+    /// patterns: press, set a value, toggle, select, expand, focus, read.
+    pub fn use_element(
+        window: Option<i64>,
+        query: Option<&str>,
+        role_want: Option<&str>,
+        index: Option<usize>,
+        action: &str,
+        value: Option<&str>,
+    ) -> Result<super::Used> {
+        use super::Used;
+        use windows::core::BSTR;
+        use windows::Win32::Foundation::HWND as Hwnd;
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+        use windows::Win32::UI::Accessibility::*;
+
+        let q = query.map(str::to_lowercase).filter(|q| !q.is_empty());
+        if q.is_none() && role_want.is_none() {
+            return Err(anyhow!("say which control: query (part of its name, value or id) and/or role"));
+        }
+        let h = match window {
+            Some(id) => id as HWND,
+            None => unsafe { GetForegroundWindow() },
+        };
+        if h == 0 || unsafe { IsWindow(h) } == 0 {
+            return Err(anyhow!("no such window; list_windows for the ids"));
+        }
+        let wname = title(h);
+        struct Cand {
+            e: IUIAutomationElement,
+            role: &'static str,
+            name: String,
+            rect: (i32, i32, i32, i32),
+            exact: bool,
+            offscreen: bool,
+        }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                .context("the accessibility service (UI Automation) isn't available")?;
+            let root = uia.ElementFromHandle(Hwnd(h as *mut _)).context("reading the window's accessibility tree")?;
+            let cache = uia.CreateCacheRequest()?;
+            for p in [
+                UIA_NamePropertyId,
+                UIA_ControlTypePropertyId,
+                UIA_BoundingRectanglePropertyId,
+                UIA_AutomationIdPropertyId,
+                UIA_IsOffscreenPropertyId,
+            ] {
+                cache.AddProperty(p)?;
+            }
+            cache.AddPattern(UIA_ValuePatternId)?;
+            let cond = uia.ControlViewCondition()?;
+            let all = root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache).context("reading the window's controls")?;
+            let mut cands = Vec::new();
+            for i in 0..all.Length()? {
+                let Ok(e) = all.GetElement(i) else { continue };
+                let role = role(e.CachedControlType().map(|t| t.0).unwrap_or(0));
+                if role_want.is_some_and(|r| !role.eq_ignore_ascii_case(r)) {
+                    continue;
+                }
+                let name = e.CachedName().map(|b| b.to_string()).unwrap_or_default();
+                let mut exact = false;
+                if let Some(q) = &q {
+                    let value = e
+                        .GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        .ok()
+                        .and_then(|v| v.CachedValue().ok())
+                        .map(|b| b.to_string())
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    let id = e.CachedAutomationId().map(|b| b.to_string()).unwrap_or_default().to_lowercase();
+                    let n = name.trim().to_lowercase();
+                    exact = n == *q || n.trim_end_matches(['.', ':', '\u{2026}']) == q.as_str() || id == *q;
+                    if !(n.contains(q.as_str()) || value.contains(q.as_str()) || id.contains(q.as_str())) {
+                        continue;
+                    }
+                }
+                let r = e.CachedBoundingRectangle().unwrap_or_default();
+                let offscreen = e.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);
+                cands.push(Cand { e, role, name, rect: (r.left, r.top, r.right - r.left, r.bottom - r.top), exact, offscreen });
+            }
+            // Exact names first, then what's on screen; otherwise in tree order.
+            cands.sort_by_key(|c| (!c.exact, c.offscreen));
+            let pick = match index {
+                Some(n) => n
+                    .checked_sub(1)
+                    .filter(|&i| i < cands.len())
+                    .ok_or_else(|| anyhow!("index {} is out of range: {} controls match", n, cands.len()))?,
+                None if cands.is_empty() => {
+                    return Err(anyhow!("no control in \"{}\" matches; find_elements lists them", crate::clip(&wname, 80)))
+                }
+                None if cands.len() == 1 || (cands[0].exact && !cands[1].exact) => 0,
+                None => {
+                    let mut t = format!("{} controls match; pass index (1 = the first) or a fuller query:\n", cands.len());
+                    for (i, c) in cands.iter().take(12).enumerate() {
+                        t.push_str(&format!(
+                            "  {}. {} \"{}\"{}\n",
+                            i + 1,
+                            c.role,
+                            crate::clip(c.name.trim(), 60),
+                            if c.offscreen { " (off screen)" } else { "" }
+                        ));
+                    }
+                    return Err(anyhow!("{}", t.trim_end()));
+                }
+            };
+            let c = &cands[pick];
+            let e = &c.e;
+            let label = format!("{} \"{}\"", c.role, crate::clip(c.name.trim(), 80));
+            let done = |t: String| -> Result<Used> { Ok(Used { text: t, click: None, rect: c.rect }) };
+            match action {
+                "" | "invoke" | "press" | "click" => {
+                    if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                        p.Invoke().with_context(|| format!("pressing {label}"))?;
+                        return done(format!("pressed {label}"));
+                    }
+                    if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+                        p.Toggle().with_context(|| format!("toggling {label}"))?;
+                        let on = p.CurrentToggleState().map(|s| s == ToggleState_On).unwrap_or(false);
+                        return done(format!("toggled {label}: now {}", if on { "on" } else { "off" }));
+                    }
+                    if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                        p.Select().with_context(|| format!("selecting {label}"))?;
+                        return done(format!("selected {label}"));
+                    }
+                    if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                        let collapsed =
+                            p.CurrentExpandCollapseState().map(|s| s == ExpandCollapseState_Collapsed).unwrap_or(true);
+                        if collapsed { p.Expand() } else { p.Collapse() }.with_context(|| format!("opening {label}"))?;
+                        return done(format!("{} {label}", if collapsed { "expanded" } else { "collapsed" }));
+                    }
+                    if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) {
+                        if p.DoDefaultAction().is_ok() {
+                            return done(format!("did {label}'s default action"));
+                        }
+                    }
+                    if c.offscreen || c.rect.2 <= 0 || c.rect.3 <= 0 {
+                        return Err(anyhow!("{label} can't be pressed without the mouse, and it's off screen"));
+                    }
+                    Ok(Used {
+                        text: format!("clicked {label} (it can only be pressed with the mouse)"),
+                        click: Some(c.rect),
+                        rect: c.rect,
+                    })
+                }
+                "set_value" | "set" => {
+                    let v = value.ok_or_else(|| anyhow!("value is required to set"))?;
+                    if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+                        if p.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(false) {
+                            return Err(anyhow!("{label} is read-only"));
+                        }
+                        p.SetValue(&BSTR::from(v)).with_context(|| format!("setting {label}"))?;
+                        return done(format!("set {label} to {:?}", crate::clip(v, 80)));
+                    }
+                    if c.role == "ComboBox" {
+                        return pick_in_combo(&uia, e, v).map(|t| Used { text: format!("{t} in {label}"), click: None, rect: c.rect });
+                    }
+                    if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) {
+                        if p.SetValue(&windows::core::HSTRING::from(v)).is_ok() {
+                            return done(format!("set {label} to {:?}", crate::clip(v, 80)));
+                        }
+                    }
+                    Err(anyhow!("{label} doesn't take a value; focus it (action focus) and use type_text"))
+                }
+                "toggle" => {
+                    let p = e
+                        .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                        .map_err(|_| anyhow!("{label} isn't something to toggle"))?;
+                    p.Toggle()?;
+                    let on = p.CurrentToggleState().map(|s| s == ToggleState_On).unwrap_or(false);
+                    done(format!("toggled {label}: now {}", if on { "on" } else { "off" }))
+                }
+                "select" => {
+                    let p = e
+                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                        .map_err(|_| anyhow!("{label} isn't something to select"))?;
+                    p.Select()?;
+                    done(format!("selected {label}"))
+                }
+                "expand" | "collapse" => {
+                    let p = e
+                        .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                        .map_err(|_| anyhow!("{label} doesn't open or close"))?;
+                    if action == "expand" { p.Expand() } else { p.Collapse() }?;
+                    done(format!("{}ed {label}", action))
+                }
+                "focus" => {
+                    e.SetFocus().with_context(|| format!("focusing {label}"))?;
+                    done(format!("{label} has the keyboard focus"))
+                }
+                "scroll_into_view" => {
+                    let p = e
+                        .GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+                        .map_err(|_| anyhow!("{label} can't be scrolled to"))?;
+                    p.ScrollIntoView()?;
+                    done(format!("scrolled {label} into view"))
+                }
+                "read" => {
+                    let mut t = format!("{label} in \"{}\"\n", crate::clip(&wname, 80));
+                    if let Ok(v) =
+                        e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| p.CurrentValue())
+                    {
+                        t.push_str(&format!("value: {}\n", v));
+                    }
+                    if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+                        let on = p.CurrentToggleState().map(|s| s == ToggleState_On).unwrap_or(false);
+                        t.push_str(&format!("state: {}\n", if on { "on" } else { "off" }));
+                    }
+                    if let Ok(text) = e
+                        .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                        .and_then(|p| p.DocumentRange())
+                        .and_then(|r| r.GetText(200_000))
+                    {
+                        t.push_str(&format!("text:\n{}\n", text));
+                    }
+                    if let Ok(h) = e.CurrentHelpText() {
+                        if !h.is_empty() {
+                            t.push_str(&format!("help: {}\n", h));
+                        }
+                    }
+                    done(t)
+                }
+                other => Err(anyhow!(
+                    "unknown action {other:?}: invoke, set_value, toggle, select, expand, collapse, focus, scroll_into_view or read"
+                )),
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -319,5 +655,18 @@ mod imp {
     }
     pub fn elements(_window: Option<i64>) -> Result<(String, Vec<Element>)> {
         Err(anyhow!("find_elements works {NOT_HERE}"))
+    }
+    pub fn place_window(_: i64, _: Option<i32>, _: Option<i32>, _: Option<i32>, _: Option<i32>) -> Result<String> {
+        Err(anyhow!("moving windows works {NOT_HERE}"))
+    }
+    pub fn use_element(
+        _: Option<i64>,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: Option<usize>,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<super::Used> {
+        Err(anyhow!("use_element works {NOT_HERE}"))
     }
 }

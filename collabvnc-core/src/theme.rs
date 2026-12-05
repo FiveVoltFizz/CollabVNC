@@ -50,6 +50,8 @@ pub const KEYS: &[(&str, &str)] = &[
     ("green", "connected / success"),
     ("amber", "connecting / warning"),
     ("red", "errors, destructive actions and unread badges"),
+    ("in-use", "a session someone besides you is using: its tile's glowing warning border"),
+    ("agent", "AI agents: their mark and pointer, and the pulsing border of a tile one works on"),
     ("field1", "not used since the flat redesign; still accepted"),
     ("field2", "not used since the flat redesign; still accepted"),
     ("field3", "not used since the flat redesign; still accepted"),
