@@ -38,8 +38,11 @@ RequestExecutionLevel user
 !define APP_NAME     "CollabVNC"
 !define CLIENT_FILE  "CollabVNC.exe"
 !define SERVER_FILE  "collabvnc-server.exe"
-; The command-line tool (scripts, AI agents): installed with the server.
-!define CLI_FILE     "collabvnc.exe"
+; The command-line tool (scripts, AI agents): installed with the server, in
+; its own folder. Windows file names ignore case, so next to the client it
+; would be the same file as CollabVNC.exe and replace it.
+!define CLI_DIR      "bin"
+!define CLI_FILE     "bin\collabvnc.exe"
 !define REG_APP      "Software\CollabVNC"
 !define REG_UNINST   "Software\Microsoft\Windows\CurrentVersion\Uninstall\CollabVNC"
 !define SM_DIR       "$SMPROGRAMS\CollabVNC"
@@ -152,6 +155,7 @@ FunctionEnd
 !macro REMOVE_SERVER
   Delete "$INSTDIR\${SERVER_FILE}"
   Delete "$INSTDIR\${CLI_FILE}"
+  RMDir "$INSTDIR\${CLI_DIR}"
   Delete "${SM_DIR}\CollabVNC Server - AI agents (MCP).lnk"
   Delete "${SM_DIR}\CollabVNC Server.lnk"
   Delete "$SMSTARTUP\CollabVNC Server.lnk"
@@ -191,6 +195,7 @@ SectionGroup /e "CollabVNC server" SecServerGroup
     SectionIn 1 3
     SetOutPath "$INSTDIR"
     File "/oname=${SERVER_FILE}" "${SERVER_EXE}"
+    CreateDirectory "$INSTDIR\${CLI_DIR}"
     File "/oname=${CLI_FILE}" "${CLI_EXE}"
     CreateDirectory "${SERVER_DATA}"
     Call ApplySecurity

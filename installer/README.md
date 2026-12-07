@@ -35,7 +35,8 @@ it is off unless you tick it:
 - **Allow commands and terminals.** This needs one of the other two.
 
 See [SERVER.md](../SERVER.md#password-ai-agents-and-commands). The
-`collabvnc` command-line tool is installed next to the server.
+`collabvnc` command-line tool is installed with the server, as
+`bin\collabvnc.exe` in the install folder.
 
 To remove it, use **Settings → Apps → Installed apps → CollabVNC**, or
 **Start → Uninstall CollabVNC**. It asks whether to delete your settings too.

@@ -204,7 +204,8 @@ over), or the collaboration protocol's `who_is_using` message.
 
 ### The `collabvnc` command-line tool
 
-It's installed next to the server. It takes the password from
+It's installed with the server (on Windows, in the `bin` folder next to
+it). It takes the password from
 `COLLABVNC_PASSWORD`, or asks for it.
 
 ```bash
