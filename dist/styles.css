@@ -37,7 +37,9 @@
 
 :root {
   /* Derived from the theme. */
-  --glass-light: rgba(255, 255, 255, 0.06);
+  /* Hover and fill tints are mixed from the text colour, so they lighten a
+     dark theme and darken a light one. */
+  --glass-light: color-mix(in srgb, var(--text) 6%, transparent);
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   --red-soft: color-mix(in srgb, var(--red) 12%, transparent);
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.5);
@@ -1000,7 +1002,7 @@ body.collab-off #sidebar { display: none !important; }
   font-family: var(--mono);
   font-size: 10px;
   color: var(--text-dim);
-  background: rgba(255, 255, 255, 0.05);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
   border: 1px solid var(--border);
   padding: 2px 7px;
   border-radius: 999px;
@@ -1231,7 +1233,7 @@ body.dock-open .zoom-scroll-h { right: 178px; }
 .zoom-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .zoom-btn { flex-shrink: 0; }
 .zoom-btn.zoom-text { width: auto; padding: 0 8px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.zoom-btn:hover:not(:disabled) { background: var(--surface-hover, rgba(255,255,255,0.08)); color: var(--text); }
+.zoom-btn:hover:not(:disabled) { background: var(--surface-hover, color-mix(in srgb, var(--text) 8%, transparent)); color: var(--text); }
 .zoom-btn.active { background: var(--accent); color: var(--on-accent); }
 .zoom-btn:disabled { opacity: 0.35; cursor: default; }
 .zoom-level {
@@ -1316,7 +1318,7 @@ body.is-fullscreen .portal-frame { display: block; }
 .ft-path {
   flex: 1;
   min-width: 0;
-  background: var(--surface, rgba(255,255,255,0.05));
+  background: var(--surface, color-mix(in srgb, var(--text) 5%, transparent));
   border: 1px solid var(--border);
   border-radius: 8px;
   color: var(--text);
@@ -1336,7 +1338,7 @@ body.is-fullscreen .portal-frame { display: block; }
   cursor: pointer;
   font-size: 13px;
 }
-.ft-row:hover { background: var(--surface-hover, rgba(255,255,255,0.07)); }
+.ft-row:hover { background: var(--surface-hover, color-mix(in srgb, var(--text) 7%, transparent)); }
 .ft-icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
 .ft-row.is-dir .ft-icon { color: var(--accent); }
 .ft-row:not(.is-dir) .ft-icon { color: var(--text-dim); }
@@ -1630,7 +1632,7 @@ body.is-fullscreen .sidebar { position: absolute; }
 .notes-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .notes-footer .btn { flex-shrink: 0; }
 .panel-footer-hint kbd {
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
   border: 1px solid var(--border-strong);
   border-radius: 4px; padding: 1px 5px;
   font-family: var(--mono); font-size: 10.5px; color: var(--text-dim);

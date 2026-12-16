@@ -2879,7 +2879,7 @@ function renderExpandDock() {
     const cv = document.createElement('canvas');
     cv.width = 168; cv.height = 96;
     const ctx = cv.getContext('2d');
-    ctx.fillStyle = 'rgba(255,255,255,0.04)';
+    ctx.fillStyle = themeRgba('text', 0.04);
     ctx.fillRect(0, 0, cv.width, cv.height);
     if (!s || s.status !== 'connected') {
       ctx.fillStyle = themeRgba('text-dim', 0.6);

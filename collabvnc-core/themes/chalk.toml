@@ -1,0 +1,33 @@
+# Chalk: Graphite turned inside out. Light grey and white surfaces, near-black
+# text and a graphite accent. The remote pointer stays dark (with its white
+# outline) so it shows on the remote screen either way.
+name = "Chalk"
+description = "Light grey and white, with a graphite accent"
+
+[colors]
+bg            = "#f4f4f5"
+bg-deep       = "#e7e7ea"
+glass         = "rgba(255, 255, 255, 0.55)"
+glass-strong  = "rgba(255, 255, 255, 0.80)"
+panel         = "#fbfbfc"
+menu          = "#ffffff"
+border        = "rgba(0, 0, 0, 0.10)"
+border-strong = "rgba(0, 0, 0, 0.19)"
+text          = "#18181b"
+text-dim      = "#55555e"
+text-faint    = "#8b8b94"
+accent        = "#27272a"
+accent2       = "#6b6b74"
+on-accent     = "#fafafa"
+glow          = "#3f3f46"
+cursor        = "#52525b"
+cursor2       = "#18181b"
+green         = "#16a34a"
+amber         = "#d97706"
+red           = "#dc2626"
+in-use        = "#b8773f"
+agent         = "#7b6cc4"
+field1        = "rgba(0, 0, 0, 0.045)"
+field2        = "rgba(0, 0, 0, 0.03)"
+field3        = "rgba(0, 0, 0, 0.025)"
+field4        = "rgba(0, 0, 0, 0.02)"

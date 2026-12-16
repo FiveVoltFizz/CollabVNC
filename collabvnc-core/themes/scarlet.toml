@@ -1,0 +1,33 @@
+# Scarlet: oxblood-black surfaces with a scarlet accent and a warm coral
+# second accent. Errors keep the pinker red the other themes use, so they
+# still read apart from the accent.
+name = "Scarlet"
+description = "Oxblood-black, with a scarlet accent"
+
+[colors]
+bg            = "#100809"
+bg-deep       = "#0a0506"
+glass         = "rgba(30, 12, 14, 0.55)"
+glass-strong  = "rgba(36, 15, 18, 0.80)"
+panel         = "#1a0d0f"
+menu          = "#241215"
+border        = "rgba(255, 120, 120, 0.10)"
+border-strong = "rgba(255, 120, 120, 0.22)"
+text          = "#f6e9ea"
+text-dim      = "#c3a0a4"
+text-faint    = "#7f5e62"
+accent        = "#ef3340"
+accent2       = "#ff8a65"
+on-accent     = "#fff5f5"
+glow          = "#ef3340"
+cursor        = "#ef3340"
+cursor2       = "#9f1239"
+green         = "#3ddc97"
+amber         = "#fbbf24"
+red           = "#ff7a8a"
+in-use        = "#d6a26e"
+agent         = "#b9afe6"
+field1        = "rgba(239, 51, 64, 0.20)"
+field2        = "rgba(255, 138, 101, 0.14)"
+field3        = "rgba(190, 18, 60, 0.12)"
+field4        = "rgba(255, 138, 101, 0.10)"
