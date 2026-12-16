@@ -130,6 +130,10 @@ impl VncServer {
 
 const TILE: usize = 64;
 
+/// How long a VNC client can go without asking for an update before it stops
+/// counting as a reader of the surface (see [`SurfaceViewer::set_active`]).
+const IDLE_VIEWER_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
 const ENC_RAW: i32 = 0;
 const ENC_TIGHT: i32 = 7;
 const ENC_DESKTOP_SIZE: i32 = -223;
@@ -225,21 +229,78 @@ pub struct Surface {
 
 /// Counts a client as reading the surface for as long as it's held, so a
 /// capture path that has to copy pixels to the CPU for the surface can skip
-/// that work while nobody reads them.
-pub struct SurfaceViewer(Arc<Mutex<Surface>>);
+/// that work while nobody reads them. A client that's connected but not
+/// asking for updates (the desktop client pauses a session's tiles while it
+/// shows that session as H.264 video) can stop counting with
+/// [`SurfaceViewer::set_active`].
+pub struct SurfaceViewer {
+    surface: Arc<Mutex<Surface>>,
+    active: bool,
+}
 
 impl SurfaceViewer {
     pub fn new(surface: &Arc<Mutex<Surface>>) -> Self {
         surface.lock().unwrap().viewers += 1;
-        Self(surface.clone())
+        Self { surface: surface.clone(), active: true }
+    }
+
+    /// Count this client as reading (`true`) or not. When it starts reading
+    /// again, the capture brings the surface up to date on its next frame or
+    /// idle tick, and the client's incremental update carries the difference.
+    pub fn set_active(&mut self, active: bool) {
+        if active == self.active {
+            return;
+        }
+        self.active = active;
+        if let Ok(mut s) = self.surface.lock() {
+            if active {
+                s.viewers += 1;
+            } else {
+                s.viewers = s.viewers.saturating_sub(1);
+            }
+        }
     }
 }
 
 impl Drop for SurfaceViewer {
     fn drop(&mut self) {
-        if let Ok(mut s) = self.0.lock() {
-            s.viewers = s.viewers.saturating_sub(1);
+        if self.active {
+            if let Ok(mut s) = self.surface.lock() {
+                s.viewers = s.viewers.saturating_sub(1);
+            }
         }
+    }
+}
+
+/// A BGRA pixel (as a little-endian word) in the surface's RGBA order, opaque.
+#[inline(always)]
+fn bgra_to_rgba(v: u32) -> u32 {
+    (v & 0x0000_ff00) | ((v >> 16) & 0xff) | ((v & 0xff) << 16) | 0xff00_0000
+}
+
+/// Whether a BGRA source row differs from an RGBA surface row of the same
+/// length. Branch-free over the row so it vectorises (NEON, SSE/AVX): a
+/// 64-pixel tile row is a handful of instructions instead of 64 byte-by-byte
+/// comparisons with an early exit each.
+#[inline]
+fn row_differs(src: &[u8], dst: &[u8]) -> bool {
+    let mut acc = 0u32;
+    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact(4)) {
+        let s = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+        let d = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+        acc |= bgra_to_rgba(s) ^ d;
+    }
+    // Colour only: the surface's alpha is always opaque once written, and a
+    // fresh (zeroed) surface counts as matching a black frame.
+    acc & 0x00ff_ffff != 0
+}
+
+/// Copy a BGRA row into an RGBA row of the same length, alpha forced opaque.
+#[inline]
+fn copy_row(src: &[u8], dst: &mut [u8]) {
+    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let v = bgra_to_rgba(u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+        d.copy_from_slice(&v.to_le_bytes());
     }
 }
 
@@ -330,50 +391,48 @@ impl Surface {
         let dst_stride = w * 4;
         let next_seq = self.seq.wrapping_add(1).max(1);
         let mut any = false;
+        let cols = self.cols;
+        // Which tiles of the current band have changed.
+        let mut changed = vec![false; cols];
 
+        // A band of tiles at a time, walked row by row: both buffers are read
+        // front to back, which the prefetcher keeps up with. Walking tile by
+        // tile instead jumps between 64 rows of two large buffers and costs
+        // about three times as long at 5K.
         for trow in 0..self.rows {
             let y0 = trow * TILE;
             let y1 = (y0 + TILE).min(h);
-            for tcol in 0..self.cols {
-                let x0 = tcol * TILE;
-                let x1 = (x0 + TILE).min(w);
+            changed.fill(false);
 
-                // Pass 1: detect change (read-only).
-                let mut changed = false;
-                'detect: for y in y0..y1 {
-                    let mut s = y * stride + x0 * 4;
-                    let mut d = y * dst_stride + x0 * 4;
-                    for _ in x0..x1 {
-                        if self.rgba[d] != src[s + 2]
-                            || self.rgba[d + 1] != src[s + 1]
-                            || self.rgba[d + 2] != src[s]
-                        {
-                            changed = true;
-                            break 'detect;
-                        }
-                        s += 4;
-                        d += 4;
+            // Pass 1: detect change (read-only). A tile already known to have
+            // changed isn't compared again.
+            for y in y0..y1 {
+                let src_row = &src[y * stride..][..w * 4];
+                let dst_row = &self.rgba[y * dst_stride..][..w * 4];
+                for (tcol, flag) in changed.iter_mut().enumerate() {
+                    if !*flag {
+                        let (a, b) = (tcol * TILE * 4, ((tcol + 1) * TILE).min(w) * 4);
+                        *flag = row_differs(&src_row[a..b], &dst_row[a..b]);
                     }
-                }
-
-                // Pass 2: copy only if changed.
-                if changed {
-                    for y in y0..y1 {
-                        let mut s = y * stride + x0 * 4;
-                        let mut d = y * dst_stride + x0 * 4;
-                        for _ in x0..x1 {
-                            self.rgba[d] = src[s + 2];
-                            self.rgba[d + 1] = src[s + 1];
-                            self.rgba[d + 2] = src[s];
-                            self.rgba[d + 3] = 255;
-                            s += 4;
-                            d += 4;
-                        }
-                    }
-                    self.tile_seq[trow * self.cols + tcol] = next_seq;
-                    any = true;
                 }
             }
+            if !changed.contains(&true) {
+                continue;
+            }
+
+            // Pass 2: copy the changed tiles, again row by row.
+            for y in y0..y1 {
+                let src_row = &src[y * stride..][..w * 4];
+                let dst_row = &mut self.rgba[y * dst_stride..][..w * 4];
+                for (tcol, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
+                    let (a, b) = (tcol * TILE * 4, ((tcol + 1) * TILE).min(w) * 4);
+                    copy_row(&src_row[a..b], &mut dst_row[a..b]);
+                }
+            }
+            for (tcol, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
+                self.tile_seq[trow * cols + tcol] = next_seq;
+            }
+            any = true;
         }
 
         if any {
@@ -606,7 +665,7 @@ async fn handle_client(
     // --- Security: "None" (type 1), or a login when the server has a password ---
     rfb_security(&mut reader, &mut wh, &gate, peer_ip).await?;
     // Counted as watching only once in: a refused login never starts capture.
-    let _viewer = SurfaceViewer::new(&surface);
+    let mut viewer = SurfaceViewer::new(&surface);
 
     // --- ClientInit (shared-desktop flag) ---
     let mut shared = [0u8; 1];
@@ -649,7 +708,24 @@ async fn handle_client(
     // only forward subsequent changes.
     let mut last_clip = clip_rx.borrow().clone();
 
-    while let Some(incremental) = req_rx.recv().await {
+    loop {
+        // A client that stops asking for updates (the desktop client pauses a
+        // session's tiles while it shows it as H.264 video) stops counting as
+        // a reader, so the capture can skip the CPU copy and diff. Clients that
+        // are watching re-ask as soon as an update lands, far inside this.
+        let incremental = match tokio::time::timeout(IDLE_VIEWER_AFTER, req_rx.recv()).await {
+            Ok(Some(i)) => i,
+            Ok(None) => break,
+            Err(_) => {
+                viewer.set_active(false);
+                let next = req_rx.recv().await;
+                viewer.set_active(true);
+                match next {
+                    Some(i) => i,
+                    None => break,
+                }
+            }
+        };
         // Forward a host clipboard change as ServerCutText.
         if send_clip_if_changed(&mut wh, &clip_rx, &mut last_clip).await.is_err() {
             break;
@@ -1095,5 +1171,43 @@ mod surface_tests {
         assert_eq!(s.changes_since(before, None), (1, Some((128, 64, 64, 64))));
         assert_eq!(s.changes_since(before, Some((0, 0, 64, 64))).0, 0);
         assert_eq!(s.changes_since(s.seq(), None).0, 0);
+    }
+
+    /// The word-at-a-time diff and copy match a plain per-byte reading: every
+    /// changed tile, and only those, is re-stamped and holds the new colours.
+    #[test]
+    fn update_matches_a_per_byte_reference() {
+        let (w, h, stride) = (200usize, 130usize, 208 * 4); // ragged edge tiles, padded rows
+        let mut seed = 0x1234_5678u32;
+        let mut rand = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut a = vec![0u8; stride * h];
+        a.iter_mut().for_each(|b| *b = rand() as u8);
+        let mut s = Surface::new(w as u16, h as u16);
+        s.update_bgra(&a, stride, w as u16, h as u16);
+
+        let mut b = a.clone();
+        let edits = [(5, 3), (199, 129), (64, 64), (130, 70)];
+        for (x, y) in edits {
+            b[y * stride + x * 4 + 1] ^= 0x40; // green
+        }
+        b[10 * stride + 10 * 4 + 3] ^= 0xff; // alpha only: not a change
+        let before = s.seq();
+        assert!(s.update_bgra(&b, stride, w as u16, h as u16));
+        let (cols, _) = (s.cols, s.rows);
+        for (x, y) in edits {
+            assert!(s.tile_seq[(y / TILE) * cols + x / TILE] > before, "tile at {x},{y}");
+        }
+        assert_eq!(s.changes_since(before, None).0, edits.len());
+        for y in 0..h {
+            for x in 0..w {
+                let (si, di) = (y * stride + x * 4, (y * w + x) * 4);
+                assert_eq!(&s.rgba[di..di + 3], &[b[si + 2], b[si + 1], b[si]], "{x},{y}");
+            }
+        }
     }
 }

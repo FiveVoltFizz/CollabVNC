@@ -219,10 +219,34 @@ one's scale, so a standard display beside a Retina one is scaled up rather than
 the Retina one losing detail. The desktop map and input stay in points; input
 divides by the scale, so clicks still land exactly.
 
+Full resolution stops at about 4K: 3840×2160 pixels' worth, and no side
+longer than 4096. That's roughly the most hardware H.264 takes at both ends,
+the Mac's encoder and many PCs' decoders, and past it viewers would fall back
+to the much slower tiles. A 5K display, or a Retina laptop beside an external
+screen, is scaled down to fit by ScreenCaptureKit on the GPU, and the log says
+so (`scaled down from @2x …`). A single Retina laptop screen fits at full
+resolution.
+
 Full resolution is four times the pixels of point size, so it needs more
-bandwidth. To trade sharpness for bandwidth, set `COLLABVNC_SCALE` to the
-pixels per point you want, e.g. `COLLABVNC_SCALE=1` for the old point-sized
-framebuffer.
+bandwidth. To choose the scale yourself, set `COLLABVNC_SCALE` to the pixels
+per point you want: `COLLABVNC_SCALE=1` for the old point-sized framebuffer
+(fastest), or `COLLABVNC_SCALE=2` to keep a large Retina setup at full
+resolution if every viewer's decoder copes with it.
+
+### Performance
+
+- **Video viewers cost the CPU almost nothing.** The H.264 stream goes from
+  ScreenCaptureKit to the media engine without the CPU touching a pixel. The
+  CPU copy and comparison the tile and VNC paths need only run while
+  something reads them: a browser or VNC viewer, an agent's screen tools, or a
+  desktop-client grid tile. A session the desktop client is showing as video
+  pauses its tiles, and its connection stops counting after a second.
+- **If a session is slow**, check the server log for the `capturing … px`
+  line and any `hardware video encoder: … fall back to tiles` error, and the
+  desktop client's debug log (Ctrl+Shift+D) for `H.264 video stream active`.
+  If the PC's hardware decoder rejects the stream, the client retries with its
+  software decoder and says so; `COLLABVNC_SCALE=1` is the quickest test of
+  whether size is the problem.
 
 ### Desktops (Spaces)
 

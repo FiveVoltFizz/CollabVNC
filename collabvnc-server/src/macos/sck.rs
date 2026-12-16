@@ -11,9 +11,10 @@
 //!   3. hands it to a separate thread that updates the shared `Surface` the
 //!      VNC and browser-tile paths diff and compress, by locking the same buffer
 //!      for reading. On Apple silicon that's unified memory, not a copy. It has
-//!      its own thread because that per-pixel diff costs 15–30 ms on a large
-//!      composite, and in line with the encode it would cap the hardware video
-//!      at the CPU's pace.
+//!      its own thread because that diff still costs several milliseconds on a
+//!      large frame, and in line with the encode it would cap the hardware
+//!      video at the CPU's pace. It only runs while something reads the
+//!      surface (`SurfaceFeed`): video viewers alone never pay for it.
 //!
 //! ScreenCaptureKit only delivers a frame when something changed, so a static
 //! screen costs nothing. The flip side is that a viewer joining a static
@@ -314,6 +315,12 @@ enum End {
 /// VNC and tile path's per-pixel diffing never holds up the hardware video.
 /// Latest wins: a frame the thread hasn't reached yet is replaced by a newer
 /// one rather than queued, so it can't fall behind.
+///
+/// The copy only happens while something reads the surface: a VNC or
+/// browser-tile client that's asking for updates, or an agent looking at the
+/// screen. A server serving only H.264 video, which on a Retina Mac is the
+/// common case, skips it entirely. The thread keeps the newest frame, so a
+/// reader that turns up on a still screen gets it within a tick.
 struct SurfaceFeed {
     slot: Arc<(Mutex<Option<Frame>>, Condvar)>,
 }
@@ -322,16 +329,39 @@ impl SurfaceFeed {
     fn spawn(surface: Arc<Mutex<Surface>>, frame_tx: watch::Sender<u64>) -> Self {
         let slot = Arc::new((Mutex::new(None::<Frame>), Condvar::new()));
         let theirs = slot.clone();
-        let spawned = std::thread::Builder::new().name("sck-surface".into()).spawn(move || loop {
-            let frame = {
-                let (lock, ready) = &*theirs;
-                let mut next = lock.lock().unwrap();
-                while next.is_none() {
-                    next = ready.wait(next).unwrap();
+        let spawned = std::thread::Builder::new().name("sck-surface".into()).spawn(move || {
+            // The newest frame, whether it's in the surface yet, and whether
+            // anyone was reading last time round.
+            let mut last: Option<Frame> = None;
+            let mut copied = false;
+            let mut was_read = false;
+            loop {
+                {
+                    let (lock, ready) = &*theirs;
+                    let mut next = lock.lock().unwrap();
+                    if next.is_none() {
+                        // Wake now and then even on a still screen, to notice
+                        // a reader turning up.
+                        next = ready.wait_timeout(next, IDLE_TICK).unwrap().0;
+                    }
+                    if let Some(f) = next.take() {
+                        last = Some(f);
+                        copied = false;
+                    }
                 }
-                next.take().expect("checked above")
-            };
-            update_surface(&surface, &frame_tx, &frame.buffer);
+                let read = surface.lock().unwrap().viewers() > 0;
+                // Copy a frame the surface hasn't had, and copy again for a
+                // reader that just arrived: writing the frame in (changed or
+                // not) is how it learns the surface is current.
+                let fresh_reader = read && !was_read;
+                was_read = read;
+                if read && (!copied || fresh_reader) {
+                    if let Some(frame) = &last {
+                        update_surface(&surface, &frame_tx, &frame.buffer);
+                        copied = true;
+                    }
+                }
+            }
         });
         if let Err(e) = spawned {
             error!("could not start the surface thread: {}", e);
@@ -426,6 +456,16 @@ impl Pump {
             plan.y,
             if compositor.is_some() { format!(" ({} displays, Metal composite)", chosen.len()) } else { String::new() }
         );
+        if let Some(native) = plan.capped_from {
+            info!(
+                "  scaled down from @{}x ({}x{} px) to stay within ~4K, the most hardware H.264 \
+                 encoders and decoders take; COLLABVNC_SCALE={} keeps full resolution",
+                native,
+                (plan.w as f64 * native).round(),
+                (plan.h as f64 * native).round(),
+                native
+            );
+        }
 
         let mut latest: Vec<Option<CFRetained<CVPixelBuffer>>> = vec![None; chosen.len()];
         loop {

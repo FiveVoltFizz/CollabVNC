@@ -26,8 +26,9 @@ use objc2_core_media::{
 use objc2_core_video::CVPixelBuffer;
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
-    kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
-    kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, kVTCompressionPropertyKey_ProfileLevel,
+    kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxFrameDelayCount,
+    kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
+    kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kVTCompressionPropertyKey_ProfileLevel,
     kVTCompressionPropertyKey_RealTime,
     kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
     kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_Baseline_AutoLevel,
@@ -120,6 +121,12 @@ impl HwEncoder {
             set(&session, kVTCompressionPropertyKey_ExpectedFrameRate, &CFNumber::new_f64(fps as f64));
             set(&session, kVTCompressionPropertyKey_MaxKeyFrameInterval, &CFNumber::new_i32(fps.max(1) as i32 * 2));
             set(&session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, &CFNumber::new_f64(2.0));
+            // Hand each frame back as soon as it's encoded, never holding one
+            // to look ahead, and spend the media engine's time on speed: a
+            // remote desktop wants the frame now more than a few percent
+            // fewer bits. Either may be refused on older systems; that's fine.
+            set(&session, kVTCompressionPropertyKey_MaxFrameDelayCount, &CFNumber::new_i32(0));
+            set(&session, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, CFBoolean::new(true));
             // Low-latency rate control only accepts the constrained profiles.
             // Constrained High compresses best; Baseline is the oldest fallback.
             let profiles: [(&CFString, &'static str); 3] = [

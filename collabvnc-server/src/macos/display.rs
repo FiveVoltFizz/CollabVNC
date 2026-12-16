@@ -10,8 +10,9 @@
 //! work in. Capture is in pixels: each display also reports its backing scale
 //! (2 on Retina), and the framebuffer is the captured region at the largest
 //! scale among its displays (`Plan`), so a Retina screen is served at full
-//! resolution instead of being downsampled to its point size. Input divides by
-//! that scale to get back to points.
+//! resolution instead of being downsampled to its point size, up to about 4K
+//! (`MAX_PIXELS`); past that, ScreenCaptureKit scales it down on the GPU.
+//! Input divides by that scale to get back to points.
 
 use anyhow::{bail, Result};
 use objc2_core_graphics::{
@@ -62,24 +63,58 @@ pub struct Plan {
     pub w: u32,
     pub h: u32,
     /// Framebuffer pixels per point: the sharpest display's backing scale, so
-    /// none of them is downsampled. A standard display beside a Retina one is
-    /// scaled up to match rather than the Retina one losing detail.
-    /// `COLLABVNC_SCALE` overrides it, e.g. 1 for point size to save bandwidth.
+    /// none of them is downsampled (a standard display beside a Retina one is
+    /// scaled up to match), unless that makes the frame bigger than
+    /// [`MAX_PIXELS`] or [`MAX_SIDE`]; then the largest scale that fits.
+    /// `COLLABVNC_SCALE` overrides it, e.g. 1 for point size to save
+    /// bandwidth, or 2 to keep a large Retina setup at full resolution.
     pub scale: f64,
+    /// The scale the displays would have needed for full detail, when it was
+    /// lowered to fit; for the log.
+    pub capped_from: Option<f64>,
     /// The framebuffer size in pixels, even in both dimensions.
     pub fb_w: u32,
     pub fb_h: u32,
 }
 
+/// The most pixels the framebuffer gets without `COLLABVNC_SCALE`: 4K UHD.
+/// Hardware H.264 tops out about here, on both ends: VideoToolbox's encoder
+/// fails above roughly 4096×2304, and so do many PCs' decoders (level 5.1/5.2
+/// allows 8.9 million pixels a frame). A 5K display, or a Retina laptop beside
+/// an external screen, would be past it at full resolution. It also keeps the
+/// pixels to diff and the bits to send to roughly what a 4K Windows host has.
+pub const MAX_PIXELS: f64 = 3840.0 * 2160.0;
+/// The longest side the framebuffer gets without `COLLABVNC_SCALE`, for wide
+/// or tall display arrangements. 4096 is the common hardware-decoder limit.
+pub const MAX_SIDE: f64 = 4096.0;
+
 impl Plan {
     pub fn of(ds: &[Disp]) -> Self {
-        let (x, y, w, h) = bounds(ds);
-        let scale = std::env::var("COLLABVNC_SCALE")
+        let forced = std::env::var("COLLABVNC_SCALE")
             .ok()
             .and_then(|s| s.parse::<f64>().ok())
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .unwrap_or_else(|| ds.iter().map(|d| d.scale).fold(1.0, f64::max));
-        Self { x, y, w, h, scale, fb_w: px(w, scale) & !1, fb_h: px(h, scale) & !1 }
+            .filter(|s| s.is_finite() && *s > 0.0);
+        Self::with(ds, forced)
+    }
+
+    fn with(ds: &[Disp], forced: Option<f64>) -> Self {
+        let (x, y, w, h) = bounds(ds);
+        let native = ds.iter().map(|d| d.scale).fold(1.0, f64::max);
+        let (scale, capped_from) = match forced {
+            Some(s) => (s, None),
+            None => {
+                let (wf, hf) = (w as f64, h as f64);
+                let fit = (MAX_PIXELS / (wf * hf)).sqrt().min(MAX_SIDE / wf).min(MAX_SIDE / hf);
+                if native > fit {
+                    // Rounded down to a hundredth so the log reads cleanly
+                    // and the frame stays inside the limit.
+                    ((fit * 100.0).floor() / 100.0, Some(native))
+                } else {
+                    (native, None)
+                }
+            }
+        };
+        Self { x, y, w, h, scale, capped_from, fb_w: px(w, scale) & !1, fb_h: px(h, scale) & !1 }
     }
 
     /// Where display `d` lands in the framebuffer, in pixels.
@@ -189,4 +224,40 @@ pub fn layout() -> Vec<(i32, i32, u16, u16)> {
         .into_iter()
         .map(|d| (d.x, d.y, d.w.min(u16::MAX as u32) as u16, d.h.min(u16::MAX as u32) as u16))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn disp(x: i32, y: i32, w: u32, h: u32, scale: f64) -> Disp {
+        Disp { id: 0, x, y, w, h, scale }
+    }
+
+    #[test]
+    fn a_retina_laptop_keeps_full_resolution() {
+        let p = Plan::with(&[disp(0, 0, 1512, 982, 2.0)], None);
+        assert_eq!((p.scale, p.fb_w, p.fb_h, p.capped_from), (2.0, 3024, 1964, None));
+    }
+
+    #[test]
+    fn a_5k_display_is_scaled_to_4k() {
+        let p = Plan::with(&[disp(0, 0, 2560, 1440, 2.0)], None);
+        assert_eq!((p.scale, p.fb_w, p.fb_h, p.capped_from), (1.5, 3840, 2160, Some(2.0)));
+    }
+
+    #[test]
+    fn a_wide_arrangement_fits_the_longest_side() {
+        // A Retina laptop beside a standard 1440p screen: 4072 points wide.
+        let p = Plan::with(&[disp(0, 0, 1512, 982, 2.0), disp(1512, 0, 2560, 1440, 1.0)], None);
+        assert!(p.fb_w as f64 <= MAX_SIDE && p.fb_h as f64 <= MAX_SIDE, "{p:?}");
+        assert!(p.fb_w as f64 * p.fb_h as f64 <= MAX_PIXELS, "{p:?}");
+        assert_eq!(p.capped_from, Some(2.0));
+    }
+
+    #[test]
+    fn collabvnc_scale_wins() {
+        let p = Plan::with(&[disp(0, 0, 2560, 1440, 2.0)], Some(2.0));
+        assert_eq!((p.scale, p.fb_w, p.fb_h, p.capped_from), (2.0, 5120, 2880, None));
+    }
 }

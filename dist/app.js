@@ -1807,6 +1807,9 @@ let videoDecoder = null;
 let videoActive = false;   // true once a stream is up (suppresses frame:// for the expanded tile)
 let videoStarted = false;  // true once the first keyframe has been decoded
 let videoTs = 0;
+// Connections whose stream this PC's hardware decoder rejected: they decode
+// in software from then on (until the app restarts).
+const videoSoftwareOnly = new Set();
 
 /// Attempt to stream H.264 for the expanded session via WebCodecs. Returns
 /// silently and leaves the frame:// path running if anything is unavailable.
@@ -1848,10 +1851,11 @@ function startVideo(conn, s) {
       // decoder. Software is kept only as the fallback when no hardware decoder
       // accepts this stream.
       let decConfig = { codec: cfg.codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' };
-      let hwDecode = true;
+      let hwDecode = !videoSoftwareOnly.has(conn.id);
+      if (!hwDecode) decConfig = { codec: cfg.codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-software' };
       try {
         let sup = await VideoDecoder.isConfigSupported(decConfig);
-        if (!sup || !sup.supported) {
+        if (hwDecode && (!sup || !sup.supported)) {
           hwDecode = false;
           decConfig = { codec: cfg.codec, optimizeForLatency: true };
           sup = await VideoDecoder.isConfigSupported(decConfig);
@@ -1860,7 +1864,22 @@ function startVideo(conn, s) {
       } catch (_) { stopVideo(); return; }
       decoder = new VideoDecoder({
         output: (frame) => { drawVideoFrame(frame); },
-        error: (e) => { log('video decode error: ' + e); stopVideo(); },
+        error: (e) => {
+          if (ws !== videoWS) return;
+          // The support check can't know the frame size, so a hardware decoder
+          // can accept the codec and then fail on the first frame: typically a
+          // stream past what it handles (many stop near 4096x2304). Try the
+          // software decoder once before giving up on video.
+          if (hwDecode && expandedConn === conn.id) {
+            log('video decode error with the hardware decoder (' + e + ') — the stream (' +
+                (s.fbW || '?') + 'x' + (s.fbH || '?') + ') may be larger than it supports; retrying in software');
+            videoSoftwareOnly.add(conn.id);
+            startVideo(conn, s);
+            return;
+          }
+          log('video decode error: ' + e + ' — frame:// fallback');
+          stopVideo();
+        },
       });
       try { decoder.configure(decConfig); } catch (e) { log('configure failed: ' + e); stopVideo(); return; }
       videoDecoder = decoder;
