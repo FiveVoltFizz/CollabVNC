@@ -34,7 +34,154 @@ const DEFAULT_CODEC: &str = "avc1.42E033";
 /// within 2–50 Mbit/s. Screen content is mostly static and compresses well;
 /// this is generous for a LAN and leaves headroom for scrolling and video.
 pub fn auto_kbps(width: u32, height: u32, fps: u32) -> u32 {
-    let bps = width as f64 * height as f64 * fps.max(1) as f64 * 0.1;
+    kbps_at(width, height, fps, 0.1)
+}
+
+// ---------------------------------------------------------------------------
+// The picture setting: frame rate against sharpness, one slider for the host.
+// ---------------------------------------------------------------------------
+
+/// One step of the picture setting. Lower steps send fewer, sharper frames;
+/// higher steps more frames, each with fewer bits. All viewers share the one
+/// encoder, so the setting is the host's, and any viewer can change it.
+pub struct Preset {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Frame-rate cap for capture and encoding (the display's refresh rate
+    /// is the real ceiling).
+    pub fps: u32,
+    /// Bits per pixel per frame for the H.264 bitrate.
+    pub bits_per_pixel: f64,
+    /// JPEG quality for VNC and browser tiles (lossless mode ignores it).
+    pub jpeg: u8,
+    pub hint: &'static str,
+}
+
+/// From sharpest to fastest. "Balanced" is what the server always did.
+pub const PRESETS: [Preset; 5] = [
+    Preset { id: "sharpest", label: "Sharpest", fps: 15, bits_per_pixel: 0.40, jpeg: 95,
+             hint: "15 fps, every frame crisp: reading text and still work" },
+    Preset { id: "sharp", label: "Sharp", fps: 30, bits_per_pixel: 0.20, jpeg: 90,
+             hint: "30 fps, sharp detail" },
+    Preset { id: "balanced", label: "Balanced", fps: 60, bits_per_pixel: 0.10, jpeg: 80,
+             hint: "60 fps, normal sharpness" },
+    Preset { id: "smooth", label: "Smooth", fps: 60, bits_per_pixel: 0.06, jpeg: 65,
+             hint: "60 fps, lighter frames: less delay on slower networks" },
+    Preset { id: "fastest", label: "Fastest", fps: 120, bits_per_pixel: 0.04, jpeg: 50,
+             hint: "Up to 120 fps on fast displays, softer picture" },
+];
+
+pub const DEFAULT_PRESET: usize = 2;
+
+/// Find a preset by id, label or step number (0 = sharpest).
+pub fn preset_index(name: &str) -> Option<usize> {
+    let n = name.trim().to_ascii_lowercase();
+    n.parse::<usize>()
+        .ok()
+        .filter(|&i| i < PRESETS.len())
+        .or_else(|| PRESETS.iter().position(|p| p.id == n || p.label.eq_ignore_ascii_case(&n)))
+}
+
+/// The picture setting as it stands, read by the capture threads.
+pub struct VideoTuning {
+    preset: AtomicUsize,
+    /// Bumped on every change: capture threads restart their pipeline with
+    /// the new rate and bitrate when it moves.
+    generation: AtomicUsize,
+    /// `--fps` when given: no step goes faster.
+    fps_cap: Option<u32>,
+    /// Where the choice is kept between runs.
+    file: Option<std::path::PathBuf>,
+    /// Whether tile JPEG quality follows the setting (not when `--quality`
+    /// or `--lossless` said otherwise).
+    tiles_follow: bool,
+}
+
+static TUNING: std::sync::OnceLock<VideoTuning> = std::sync::OnceLock::new();
+
+/// Set the picture setting up, once, at startup. `initial` (from a flag)
+/// wins over the one saved in `file`, which wins over Balanced.
+pub fn init_tuning(
+    initial: Option<usize>,
+    fps_cap: Option<u32>,
+    file: Option<std::path::PathBuf>,
+    tiles_follow: bool,
+) -> &'static VideoTuning {
+    let saved = file
+        .as_ref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|s| preset_index(&s));
+    let preset = initial.or(saved).unwrap_or(DEFAULT_PRESET);
+    let t = TUNING.get_or_init(|| VideoTuning {
+        preset: AtomicUsize::new(preset),
+        generation: AtomicUsize::new(0),
+        fps_cap,
+        file,
+        tiles_follow,
+    });
+    if t.tiles_follow {
+        collabvnc_vnc::set_jpeg_quality(PRESETS[t.preset()].jpeg);
+    }
+    t
+}
+
+/// The picture setting. Balanced, uncapped, until `init_tuning` runs.
+pub fn tuning() -> &'static VideoTuning {
+    TUNING.get_or_init(|| VideoTuning {
+        preset: AtomicUsize::new(DEFAULT_PRESET),
+        generation: AtomicUsize::new(0),
+        fps_cap: None,
+        file: None,
+        tiles_follow: false,
+    })
+}
+
+impl VideoTuning {
+    pub fn preset(&self) -> usize {
+        self.preset.load(Ordering::Relaxed).min(PRESETS.len() - 1)
+    }
+
+    pub fn generation(&self) -> usize {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    /// Switch to step `index`. False when it's out of range or already set.
+    pub fn set(&self, index: usize) -> bool {
+        if index >= PRESETS.len() || self.preset.swap(index, Ordering::Relaxed) == index {
+            return false;
+        }
+        if self.tiles_follow {
+            collabvnc_vnc::set_jpeg_quality(PRESETS[index].jpeg);
+        }
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        if let Some(f) = &self.file {
+            if let Err(e) = std::fs::write(f, PRESETS[index].id) {
+                warn!("couldn't save the picture setting to {}: {}", f.display(), e);
+            }
+        }
+        true
+    }
+
+    /// The frame-rate cap for capture and encoding now.
+    pub fn fps(&self) -> u32 {
+        self.fps_of(self.preset())
+    }
+
+    /// Step `index`'s frame-rate cap, within `--fps`.
+    pub fn fps_of(&self, index: usize) -> u32 {
+        let fps = PRESETS[index.min(PRESETS.len() - 1)].fps;
+        self.fps_cap.map_or(fps, |cap| fps.min(cap.max(1)))
+    }
+
+    /// The H.264 bitrate for a `width`×`height` stream at `fps`, in kbit/s.
+    pub fn kbps(&self, width: u32, height: u32, fps: u32) -> u32 {
+        kbps_at(width, height, fps, PRESETS[self.preset()].bits_per_pixel)
+    }
+}
+
+/// `bits_per_pixel` per frame, within 2–50 Mbit/s.
+pub fn kbps_at(width: u32, height: u32, fps: u32, bits_per_pixel: f64) -> u32 {
+    let bps = width as f64 * height as f64 * fps.max(1) as f64 * bits_per_pixel;
     (bps / 1000.0).clamp(2_000.0, 50_000.0) as u32
 }
 
@@ -220,6 +367,23 @@ async fn serve_viewer(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn presets_run_from_sharp_to_fast() {
+        use super::*;
+        // Frame rate never falls and bits per frame never rise along the slider.
+        for w in PRESETS.windows(2) {
+            assert!(w[1].fps >= w[0].fps && w[1].bits_per_pixel <= w[0].bits_per_pixel);
+            assert!(w[1].jpeg <= w[0].jpeg);
+        }
+        // Balanced is what the server did before there was a setting.
+        let b = &PRESETS[DEFAULT_PRESET];
+        assert_eq!((b.fps, b.jpeg), (60, 80));
+        assert_eq!(kbps_at(1920, 1080, 60, b.bits_per_pixel), auto_kbps(1920, 1080, 60));
+        assert_eq!(preset_index("Smooth"), Some(3));
+        assert_eq!(preset_index("0"), Some(0));
+        assert_eq!(preset_index("9"), None);
+    }
+
     #[test]
     fn auto_bitrate_scales_and_clamps() {
         // MacBook-class display at 60 fps: well inside the range.

@@ -1127,6 +1127,8 @@ async function connectConn(connId) {
     // The server's password, when it has one, admits the video socket too.
     s.ticket = res.ticket || '';
     s.commands = !!res.commands;
+    // The server shares its sound on this port (none: it doesn't).
+    s.audioPort = res.audio_port || 0;
     s.encrypted = !!res.encrypted;
     if (res.collab_error) collabProblem(connId, conn, res);
     // Server pushes (terminal output, command notices, who's using the host).
@@ -1768,6 +1770,11 @@ function openExpand(connId) {
       ', canvas ' + bigCanvas.width + 'x' + bigCanvas.height +
       ', browserDecode=' + !!s.browserDecode + ', video=' + (videoDisabled ? 'off' : 'on'));
   startVideo(conn, s);
+  // The host's sound, on its own socket, if it was on last time.
+  if (s.audioPort && audioOn.has(conn.id)) startAudio(conn, s);
+  else updateAudioUI();
+  // The host's picture setting (frame rate against sharpness).
+  pictureLoad(s);
 }
 
 function closeExpand() {
@@ -1781,6 +1788,8 @@ function closeExpand() {
   expandedConn = null;
   if (isFullscreen()) { setOsFullscreen(false).catch(() => {}); applyFullscreenUI(false); }
   stopVideo();
+  stopAudio();
+  pictureApply(null);
   stopChatPolling();
   setNoteMode(false);
   setDrawMode(false);
@@ -1934,6 +1943,315 @@ function stopVideo() {
   // Force the frame:// path to repaint the canvas if we fell back.
   const s = expandedSession();
   if (s) s.lastFrame = 0;
+}
+
+// ---------- Audio: the host's sound, on its own socket ----------
+//
+// The server sends its sound (with `--audio`) on a WebSocket of its own,
+// default :5903, separate from VNC, the tiles and the H.264 video, so audio
+// can't hold up a frame and a frame can't hold up audio. Protocol: an optional
+// `{"type":"auth","ticket":...}` from us, then a `config` text message
+// (codec, sampleRate, channels), then binary packets of
+// [u64 capture µs, LE][16-bit LE interleaved samples].
+//
+// Playback schedules each packet as an AudioBuffer right after the last one,
+// about 80 ms ahead of the clock (the jitter buffer). It runs dry → silence
+// and refill; it gets more than 300 ms ahead (clocks drifting, a backlog) →
+// packets are dropped until it's back. Works in plain http:// pages too,
+// unlike AudioWorklet and WebCodecs.
+class AudioStream {
+  constructor(url, ticket, opts) {
+    this.url = url;
+    this.ticket = ticket || '';
+    this.onState = (opts && opts.onState) || (() => {});
+    this.log = (opts && opts.log) || (() => {});
+    this.volume = (opts && opts.volume != null) ? opts.volume : 1;
+    this.ws = null;
+    this.ctx = null;
+    this.gain = null;
+    this.cfg = null;
+    this.nextTime = 0;
+    this.closed = false;
+  }
+
+  static LEAD = 0.08;     // seconds of sound kept queued
+  static MAX_LEAD = 0.3;  // beyond this, drop packets to catch up
+
+  // Call from a click (or another user gesture): browsers only let a page
+  // start sound in answer to one.
+  start() {
+    this.closed = false;
+    this.ensureContext(48000);
+    let ws;
+    try { ws = new WebSocket(this.url); } catch (e) { this.fail('cannot open ' + this.url); return; }
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    this.onState('connecting');
+    ws.onopen = () => {
+      if (this.ticket) ws.send(JSON.stringify({ type: 'auth', ticket: this.ticket }));
+      this.onState('on');
+    };
+    ws.onmessage = (ev) => {
+      if (ws !== this.ws) return;
+      if (typeof ev.data === 'string') {
+        let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+        if (m.type === 'auth_failed') { this.fail('the server refused the login'); return; }
+        if (m.type !== 'config') return;
+        if (m.codec !== 'pcm_s16le') { this.fail('unsupported audio codec ' + m.codec); return; }
+        this.cfg = { rate: m.sampleRate, ch: Math.max(1, m.channels | 0) };
+        this.ensureContext(m.sampleRate);
+        this.log('audio stream: ' + m.sampleRate + ' Hz, ' + this.cfg.ch + ' ch');
+        return;
+      }
+      this.play(ev.data);
+    };
+    ws.onerror = () => { if (ws === this.ws) this.fail('no audio stream at ' + this.url); };
+    ws.onclose = () => { if (ws === this.ws && !this.closed) this.fail('audio stream closed'); };
+  }
+
+  ensureContext(rate) {
+    if (this.ctx && this.ctx.sampleRate === rate) { this.resume(); return; }
+    if (this.ctx) { try { this.ctx.close(); } catch (_) {} }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { this.fail('this browser has no Web Audio'); return; }
+    try {
+      this.ctx = new AC({ sampleRate: rate, latencyHint: 'interactive' });
+    } catch (_) {
+      this.ctx = new AC({ latencyHint: 'interactive' }); // resamples each buffer
+    }
+    this.gain = this.ctx.createGain();
+    this.gain.gain.value = this.volume;
+    this.gain.connect(this.ctx.destination);
+    this.nextTime = 0;
+    this.resume();
+  }
+
+  // Browsers (Safari and the Mac app's WebKit most strictly) only start
+  // sound in answer to a click or key. When playback began without one (a
+  // remembered "sound on" when a session reopens), start at the next one.
+  resume() {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'suspended') return;
+    ctx.resume().catch(() => {});
+    if (this.waitingForGesture) return;
+    this.waitingForGesture = true;
+    const kick = () => {
+      this.waitingForGesture = false;
+      document.removeEventListener('pointerdown', kick, true);
+      document.removeEventListener('keydown', kick, true);
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    };
+    document.addEventListener('pointerdown', kick, true);
+    document.addEventListener('keydown', kick, true);
+  }
+
+  play(buf) {
+    const ctx = this.ctx, cfg = this.cfg;
+    if (!ctx || !cfg || buf.byteLength <= 8) return;
+    const ch = cfg.ch;
+    const frames = Math.floor((buf.byteLength - 8) / (2 * ch));
+    if (!frames) return;
+    const now = ctx.currentTime;
+    if (this.nextTime < now + 0.005) {
+      this.nextTime = now + AudioStream.LEAD; // first packet, or ran dry: refill
+    } else if (this.nextTime > now + AudioStream.MAX_LEAD) {
+      return; // too far ahead: drop this one
+    }
+    const pcm = new Int16Array(buf, 8, frames * ch);
+    const ab = ctx.createBuffer(ch, frames, cfg.rate);
+    for (let c = 0; c < ch; c++) {
+      const out = ab.getChannelData(c);
+      for (let i = 0, j = c; i < frames; i++, j += ch) out[i] = pcm[j] / 32768;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = ab;
+    src.connect(this.gain);
+    src.start(this.nextTime);
+    this.nextTime += ab.duration;
+  }
+
+  setVolume(v) {
+    this.volume = v;
+    if (this.gain) this.gain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
+  }
+
+  fail(why) {
+    this.log('audio: ' + why);
+    this.stop();
+    this.onState('error', why);
+  }
+
+  stop() {
+    this.closed = true;
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) { try { ws.close(); } catch (_) {} }
+    if (this.ctx) { try { this.ctx.close(); } catch (_) {} this.ctx = null; }
+    this.cfg = null;
+    this.onState('off');
+  }
+}
+
+// The expanded session's audio, while its sound is on. Which connections
+// have sound on is remembered, so reopening one picks it back up.
+let audioStream = null;
+const audioOn = new Set(JSON.parse(localStorage.getItem('collabvnc.audioOn') || '[]'));
+let audioVolume = parseFloat(localStorage.getItem('collabvnc.audioVol') || '1');
+if (!(audioVolume >= 0 && audioVolume <= 1)) audioVolume = 1;
+
+function saveAudioOn() { localStorage.setItem('collabvnc.audioOn', JSON.stringify([...audioOn])); }
+
+function updateAudioUI() {
+  const s = expandedSession();
+  const avail = !!(s && s.audioPort);
+  const on = avail && !!audioStream;
+  const btn = $('audioBtn'), vol = $('audioVol');
+  btn.hidden = !avail;
+  btn.classList.toggle('active', on);
+  btn.title = on ? "Mute this computer's sound" : "Hear this computer's sound";
+  vol.hidden = !on;
+  vol.value = String(Math.round(audioVolume * 100));
+}
+
+/// Start the host's sound for the expanded session. Returns false when it
+/// can't (no audio from this server, or it's this computer).
+function startAudio(conn, s) {
+  stopAudio();
+  if (!conn || !s || !s.audioPort) return false;
+  if (isLoopback(conn.host)) {
+    toast("This is this computer: its sound would loop back into itself, so it isn't played here");
+    return false;
+  }
+  const host = conn.host.includes(':') && !conn.host.startsWith('[') ? '[' + conn.host + ']' : conn.host;
+  const a = new AudioStream('ws://' + host + ':' + s.audioPort, s.ticket, {
+    volume: audioVolume,
+    log,
+    onState: (st, why) => {
+      if (a !== audioStream) return;
+      if (st === 'error') {
+        audioStream = null;
+        toast("Couldn't play this computer's sound: " + why, 'error');
+      }
+      updateAudioUI();
+    },
+  });
+  audioStream = a;
+  a.start();
+  updateAudioUI();
+  return true;
+}
+
+function stopAudio() {
+  const a = audioStream;
+  audioStream = null;
+  if (a) a.stop();
+  updateAudioUI();
+}
+
+function toggleAudio() {
+  const conn = findConn(expandedConn);
+  const s = expandedSession();
+  if (!conn || !s) return;
+  if (audioStream) {
+    stopAudio();
+    audioOn.delete(conn.id);
+  } else if (startAudio(conn, s)) {
+    audioOn.add(conn.id);
+  }
+  saveAudioOn();
+}
+
+function setAudioVolume(v) {
+  audioVolume = Math.max(0, Math.min(1, v));
+  localStorage.setItem('collabvnc.audioVol', String(audioVolume));
+  if (audioStream) audioStream.setVolume(audioVolume);
+}
+
+// ---------- Picture setting: frame rate against sharpness ----------
+//
+// The host's server offers a few steps, from sharpest (fewer frames, each
+// crisp) to fastest (more frames, each lighter), in its `video_settings`
+// message. All viewers share the one encoder, so the setting is the host's:
+// moving the slider changes the picture for everyone, and everyone's slider
+// follows. Servers without it send nothing and the button stays hidden.
+const picture = { settings: null, send: null, me: () => '' };
+
+function pictureApply(settings, announce) {
+  const s = settings && Array.isArray(settings.presets) && settings.presets.length ? settings : null;
+  picture.settings = s;
+  $(PICTURE_IDS.btn).hidden = !s;
+  if (!s) { pictureClose(); return; }
+  const range = $(PICTURE_IDS.range);
+  range.max = String(s.presets.length - 1);
+  range.value = String(s.current);
+  pictureShow(s.current);
+  const p = s.presets[s.current];
+  $(PICTURE_IDS.btn).title = 'Picture: ' + (p ? p.label : '') + ' — sharper or smoother';
+  if (announce && s.by && s.by !== picture.me() && p) toast(s.by + ' set the picture to ' + p.label);
+}
+
+/// Show step `i`'s name and what it means, while dragging too.
+function pictureShow(i) {
+  const s = picture.settings;
+  const p = s && s.presets[i];
+  if (!p) return;
+  $(PICTURE_IDS.label).textContent = p.label;
+  $(PICTURE_IDS.hint).textContent = p.hint;
+}
+
+function pictureOpen() {
+  const pop = $(PICTURE_IDS.pop), btn = $(PICTURE_IDS.btn);
+  if (!picture.settings) return;
+  pop.hidden = false;
+  // Next to the button, wherever the toolbar is docked, kept on screen.
+  const b = btn.getBoundingClientRect(), r = pop.getBoundingClientRect();
+  let x = b.left + b.width / 2 - r.width / 2;
+  let y = b.bottom + 8;
+  if (y + r.height > innerHeight - 8) y = b.top - r.height - 8;
+  if (y < 8) { y = Math.max(8, b.top); x = b.right + 8; if (x + r.width > innerWidth - 8) x = b.left - r.width - 8; }
+  pop.style.left = Math.round(Math.max(8, Math.min(x, innerWidth - r.width - 8))) + 'px';
+  pop.style.top = Math.round(Math.max(8, Math.min(y, innerHeight - r.height - 8))) + 'px';
+  btn.classList.add('active');
+  $(PICTURE_IDS.range).focus();
+}
+
+function pictureClose() {
+  const pop = $(PICTURE_IDS.pop);
+  if (pop) pop.hidden = true;
+  const btn = $(PICTURE_IDS.btn);
+  if (btn) btn.classList.remove('active');
+}
+
+function pictureInit() {
+  const btn = $(PICTURE_IDS.btn), pop = $(PICTURE_IDS.pop), range = $(PICTURE_IDS.range);
+  btn.addEventListener('click', (e) => { e.stopPropagation(); if (pop.hidden) pictureOpen(); else pictureClose(); });
+  range.addEventListener('input', () => pictureShow(parseInt(range.value, 10)));
+  // Sent on release, not on every step of a drag: each change restarts the
+  // host's encoder.
+  range.addEventListener('change', () => {
+    const i = parseInt(range.value, 10);
+    if (picture.settings && i !== picture.settings.current && picture.send) picture.send(i);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!pop.hidden && !pop.contains(e.target) && !btn.contains(e.target)) pictureClose();
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !pop.hidden) { pictureClose(); e.stopPropagation(); } }, true);
+}
+
+const PICTURE_IDS = { btn: 'pictureBtn', pop: 'picturePop', range: 'pictureRange', label: 'pictureLabel', hint: 'pictureHint' };
+picture.me = () => userName || 'Guest';
+picture.send = (index) => {
+  const s = expandedSession();
+  if (s) invoke('set_video_preset', { sid: s.sid, index }).catch((e) => toast("Couldn't change the picture: " + e, 'error'));
+};
+
+/// The expanded session's picture setting, from its server.
+function pictureLoad(s) {
+  pictureApply(null);
+  if (!s || !s.collab) return;
+  invoke('video_settings', { sid: s.sid })
+    .then((v) => { if (expandedSession() === s) pictureApply(v); })
+    .catch(() => {});
 }
 
 // ---------- Input forwarding (expanded only) ----------
@@ -3855,6 +4173,11 @@ function termListen() {
       '. Press Enter for a new one.]\x1b[0m\r\n');
   });
   // Someone ran a command or opened a terminal on a host: everyone hears.
+  // Someone changed a host's picture setting: the open slider follows.
+  ev.listen('video-settings', (e) => {
+    const s = expandedSession();
+    if (s && s.sid === e.payload.sid) pictureApply(e.payload, true);
+  });
   ev.listen('command-notice', (e) => {
     const p = e.payload;
     const conn = findConn(connIdForSid(p.sid));
@@ -4908,6 +5231,9 @@ document.addEventListener('DOMContentLoaded', () => {
   $('deskPrevBtn').addEventListener('click', () => switchDesktop(-1));
   $('deskNextBtn').addEventListener('click', () => switchDesktop(1));
   $('oskBtn').addEventListener('click', () => setOsk(!oskOn));
+  $('audioBtn').addEventListener('click', toggleAudio);
+  pictureInit();
+  $('audioVol').addEventListener('input', (e) => setAudioVolume(e.target.value / 100));
   $('monitorSelect').addEventListener('change', (e) => {
     const s = expandedSession();
     if (s) invoke('select_monitor', { sid: s.sid, index: parseInt(e.target.value, 10) || 0 }).catch(() => {});

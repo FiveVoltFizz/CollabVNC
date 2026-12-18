@@ -1235,6 +1235,22 @@ body.dock-open .zoom-scroll-h { right: 178px; }
 .zoom-btn.zoom-text { width: auto; padding: 0 8px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .zoom-btn:hover:not(:disabled) { background: var(--surface-hover, color-mix(in srgb, var(--text) 8%, transparent)); color: var(--text); }
 .zoom-btn.active { background: var(--accent); color: var(--on-accent); }
+/* Sound: a muted speaker while off, waves while on */
+#audioBtn .ic-on, #audioBtn.active .ic-off { display: none; }
+#audioBtn.active .ic-on { display: inline; }
+.audio-vol { width: 72px; margin: 0 4px; accent-color: var(--accent); flex-shrink: 0; }
+.picture-pop {
+  position: fixed; z-index: 200; width: 248px;
+  background: var(--menu); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: var(--radius);
+  box-shadow: var(--shadow-md, var(--shadow)); padding: 10px 12px 11px; font-size: 12.5px;
+}
+.picture-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; color: var(--text-dim); }
+.picture-head strong { color: var(--text); font-weight: 600; }
+.picture-pop input[type=range] { width: 100%; margin: 2px 0; accent-color: var(--accent); }
+.picture-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-dim); }
+.picture-hint { margin-top: 8px; min-height: 2.6em; line-height: 1.3; }
+.picture-note { margin-top: 6px; font-size: 11px; color: var(--text-dim); }
 .zoom-btn:disabled { opacity: 0.35; cursor: default; }
 .zoom-level {
   width: 42px; /* "800%"; fixed so zooming doesn't move the buttons beside it */

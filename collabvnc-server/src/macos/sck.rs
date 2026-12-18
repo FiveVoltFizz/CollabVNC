@@ -152,7 +152,7 @@ unsafe impl<T> Send for SendBox<T> {}
 
 /// The displays ScreenCaptureKit is willing to capture. Fails — with
 /// ScreenCaptureKit's own message — when Screen Recording isn't granted.
-fn shareable_displays() -> Result<Vec<Retained<SCDisplay>>, String> {
+pub(super) fn shareable_displays() -> Result<Vec<Retained<SCDisplay>>, String> {
     let (tx, rx) = mpsc::channel();
     let handler = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
         // SAFETY: the pointers are valid (or null) for the duration of the call.
@@ -174,7 +174,7 @@ fn shareable_displays() -> Result<Vec<Retained<SCDisplay>>, String> {
 
 /// Run an Objective-C call that reports completion through a handler, and
 /// wait for it. `None` is success; `Some` is the error message.
-fn wait_completion(start: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Option<String> {
+pub(super) fn wait_completion(start: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Option<String> {
     let (tx, rx) = mpsc::channel();
     let handler = RcBlock::new(move |error: *mut NSError| {
         // SAFETY: valid or null for the duration of the call.
@@ -394,6 +394,11 @@ struct Pump {
 impl Pump {
     /// Capture `target` until the target changes or capture fails.
     fn run(&mut self, target: usize, monitor: &AtomicUsize) -> End {
+        // The picture setting: its frame rate for this run. A change restarts
+        // the streams and the encoder at the new rate and bitrate.
+        let tuning = crate::video::tuning();
+        let generation = tuning.generation();
+        self.fps = tuning.fps().max(1);
         let chosen: Vec<Disp> = display::chosen(display::displays(), target);
         if chosen.is_empty() {
             return End::Failed("no displays found".into());
@@ -472,6 +477,11 @@ impl Pump {
             if monitor.load(Ordering::Relaxed) != target {
                 return End::TargetChanged;
             }
+            if tuning.generation() != generation {
+                self.encoder = None;
+                self.encoder_failed = None;
+                return End::TargetChanged;
+            }
             match rx.recv_timeout(IDLE_TICK) {
                 Ok(first) => {
                     // Take everything that's queued and process the newest of
@@ -542,7 +552,9 @@ impl Pump {
             self.encoder = None;
         }
         if self.encoder.is_none() && self.encoder_failed != Some((w, h)) {
-            match HwEncoder::new(w, h, self.fps, self.video_kbps, sink.clone()) {
+            // `--video-kbps` when given, otherwise the picture setting's.
+            let kbps = if self.video_kbps > 0 { self.video_kbps } else { crate::video::tuning().kbps(w, h, self.fps) };
+            match HwEncoder::new(w, h, self.fps, kbps, sink.clone()) {
                 Ok(e) => {
                     self.encoder = Some(e);
                     self.encoder_failed = None;

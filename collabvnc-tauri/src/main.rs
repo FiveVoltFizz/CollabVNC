@@ -188,6 +188,8 @@ fn main() {
             delete_note,
             list_monitors,
             select_monitor,
+            video_settings,
+            set_video_preset,
             list_chat,
             send_chat,
             list_strokes,

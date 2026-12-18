@@ -453,6 +453,24 @@ pub struct ServeOpts {
     pub jpeg_quality: Option<u8>,
 }
 
+/// The JPEG quality every connection uses from now on, in place of
+/// `ServeOpts::jpeg_quality`: the host's picture setting, changed while it
+/// runs. 0 leaves `ServeOpts` in charge. Lossless (`None`) stays lossless.
+static JPEG_QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_jpeg_quality(quality: u8) {
+    JPEG_QUALITY.store(quality.min(100), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The quality to encode with: `opts`, unless the picture setting says otherwise.
+fn jpeg_quality(opts: ServeOpts) -> Option<u8> {
+    let q = opts.jpeg_quality?;
+    match JPEG_QUALITY.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => Some(q),
+        set => Some(set),
+    }
+}
+
 impl Default for ServeOpts {
     fn default() -> Self {
         Self {
@@ -1029,12 +1047,13 @@ pub fn encode_web_update(snap: &UpdateSnapshot, opts: ServeOpts) -> Vec<u8> {
         }
 
         let area = t.w as usize * t.h as usize;
-        let use_jpeg = !opts.raw && opts.jpeg_quality.is_some() && area >= JPEG_MIN_AREA;
+        let quality = jpeg_quality(opts);
+        let use_jpeg = !opts.raw && quality.is_some() && area >= JPEG_MIN_AREA;
 
         if solid {
             push_web_tile(&mut body, TILE_FILL, t.x, t.y, t.w, t.h, &[fr, fg, fb]);
         } else if use_jpeg {
-            let q = opts.jpeg_quality.unwrap();
+            let q = quality.unwrap();
             match encode_jpeg(&rgb, t.w, t.h, q) {
                 Some(jbuf) => push_web_tile(&mut body, TILE_JPEG, t.x, t.y, t.w, t.h, &jbuf),
                 None => push_web_tile(&mut body, TILE_RGB24, t.x, t.y, t.w, t.h, &rgb),
@@ -1122,7 +1141,7 @@ fn encode_tile(out: &mut Vec<u8>, t: &DirtyTile, opts: ServeOpts) {
 
     // JPEG for rich, reasonably large rectangles — the path to video framerates.
     let area = t.w as usize * t.h as usize;
-    if let Some(quality) = opts.jpeg_quality {
+    if let Some(quality) = jpeg_quality(opts) {
         if area >= JPEG_MIN_AREA {
             if let Some(jbuf) = encode_jpeg(&rgb, t.w, t.h, quality) {
                 // Tight "JPEG": control byte 0x90 (comp nibble = 0x09), then a

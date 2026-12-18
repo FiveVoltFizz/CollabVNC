@@ -141,6 +141,11 @@ struct Pump {
 impl Pump {
     fn run(&mut self, target: usize, monitor: &AtomicUsize) -> End {
         let fail = |why: String| End::Failed { why, had_frames: false };
+        // The picture setting: its frame rate for this run. A change restarts
+        // the run, and the encoder with it, at the new rate and bitrate.
+        let tuning = crate::video::tuning();
+        let generation = tuning.generation();
+        self.fps = tuning.fps().max(1);
         let all = match gpu::outputs() {
             Ok(v) if !v.is_empty() => v,
             Ok(_) => return fail("no displays found".into()),
@@ -223,6 +228,11 @@ impl Pump {
         let (mut frames, mut stat_at) = (0u32, Instant::now());
         loop {
             if monitor.load(Ordering::Relaxed) != target {
+                return End::TargetChanged;
+            }
+            if tuning.generation() != generation {
+                self.encoder = None;
+                self.encoder_failed = None;
                 return End::TargetChanged;
             }
             // Cap the rate at `fps`.
@@ -312,7 +322,9 @@ impl Pump {
             if self.encoder_failed == Some((w, h)) {
                 return;
             }
-            match MfEncoder::new(&s.gpu, w, h, self.fps, self.video_kbps, sink.clone()) {
+            // `--video-kbps` when given, otherwise the picture setting's.
+            let kbps = if self.video_kbps > 0 { self.video_kbps } else { crate::video::tuning().kbps(w, h, self.fps) };
+            match MfEncoder::new(&s.gpu, w, h, self.fps, kbps, sink.clone()) {
                 Ok(e) => {
                     self.encoder = Some(e);
                     self.encoder_failed = None;

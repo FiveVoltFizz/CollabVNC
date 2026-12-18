@@ -58,6 +58,17 @@ pub struct CollabStroke {
 }
 
 /// One display's rectangle on the host's virtual desktop, in desktop
+/// One step of the host's picture setting (frame rate against sharpness),
+/// as the server describes it, from sharpest to fastest.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct VideoPresetInfo {
+    pub id: String,
+    pub label: String,
+    /// The frame-rate cap at this step.
+    pub fps: u32,
+    pub hint: String,
+}
+
 /// coordinates (which may be negative — the primary display sits at 0,0).
 /// Clients use these to draw the real shape of a multi-monitor arrangement.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -103,6 +114,11 @@ pub enum ClientMsg {
     /// display, or 65535 (== capture::UNIFIED) for the entire virtual desktop.
     /// This is a GLOBAL switch — it changes the view for every connected client.
     MonitorSelect { index: u32 },
+
+    /// Change the host's picture setting to step `index` of the presets its
+    /// `VideoSettings` listed. Like MonitorSelect, it's the host's: it changes
+    /// the picture for every connected client.
+    SetVideoPreset { index: u32 },
 
     // ---- File transfer (client ⇄ host filesystem) ----
     /// List a directory on the host. `path` empty → host home directory.
@@ -299,6 +315,22 @@ pub enum ServerMsg {
         /// doesn't track it.
         #[serde(default)]
         in_use_secs: u64,
+        /// The port of the audio stream (a WebSocket, see the server's
+        /// `audio.rs`), when the server shares its sound. Older servers
+        /// leave it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio_port: Option<u16>,
+    },
+
+    /// The host's picture setting: the steps it offers, from sharpest to
+    /// fastest, and the one in use. Sent after Features, and to everyone when
+    /// someone changes it (`by` names them). Older servers don't send it, and
+    /// clients then show no setting.
+    VideoSettings {
+        presets: Vec<VideoPresetInfo>,
+        current: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
 
     // ---- Commands (to the requesting client only) ----

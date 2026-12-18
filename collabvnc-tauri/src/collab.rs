@@ -30,6 +30,8 @@ pub struct Features {
     pub login: bool,
     pub commands: bool,
     pub file_transfer: bool,
+    /// The audio stream's port, when the server shares its sound.
+    pub audio_port: Option<u16>,
 }
 
 /// Client-side state of one in-progress file transfer.
@@ -105,6 +107,9 @@ pub struct CollabClient {
     /// left out), and how recent counts, in seconds. None until the server
     /// says; older servers never do.
     pub in_use: Arc<Mutex<Option<InUse>>>,
+    /// The host's picture setting as the server last described it
+    /// (`presets`, `current`, `by`). None from servers without one.
+    pub video: Arc<Mutex<Option<serde_json::Value>>>,
     /// When this client last told the server its person used the screen.
     last_activity: Mutex<Option<Instant>>,
     tx: mpsc::UnboundedSender<ClientMsg>,
@@ -162,6 +167,7 @@ impl CollabClient {
         let listings: Arc<Mutex<HashMap<String, Listing>>> = Arc::new(Mutex::new(HashMap::new()));
         let features: Arc<Mutex<Option<Features>>> = Arc::new(Mutex::new(None));
         let in_use: Arc<Mutex<Option<InUse>>> = Arc::new(Mutex::new(None));
+        let video: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
 
         // Writer task: serialize outgoing messages.
         let (tx, mut rx) = mpsc::unbounded_channel::<ClientMsg>();
@@ -192,6 +198,7 @@ impl CollabClient {
         let listings_r = listings.clone();
         let features_r = features.clone();
         let in_use_r = in_use.clone();
+        let video_r = video.clone();
         // This connection's id, to leave ourselves out of "who's using it".
         let mut my_id: Option<u64> = None;
         let b64 = base64::engine::general_purpose::STANDARD;
@@ -285,8 +292,8 @@ impl CollabClient {
                         }
                     }
 
-                    ServerMsg::Features { login, commands, file_transfer, client_id, .. } => {
-                        *features_r.lock().unwrap() = Some(Features { login, commands, file_transfer });
+                    ServerMsg::Features { login, commands, file_transfer, client_id, audio_port, .. } => {
+                        *features_r.lock().unwrap() = Some(Features { login, commands, file_transfer, audio_port });
                         my_id = client_id;
                     }
                     ServerMsg::InUse { users, window_secs } => {
@@ -303,6 +310,13 @@ impl CollabClient {
                     }
                     ServerMsg::TermExit { term_id, code, error } => {
                         events("term-exit", serde_json::json!({ "term_id": term_id, "code": code, "error": error }));
+                    }
+                    // The host's picture setting: kept, and handed to the
+                    // page so every open slider follows a change.
+                    ServerMsg::VideoSettings { presets, current, by } => {
+                        let v = serde_json::json!({ "presets": presets, "current": current, "by": by });
+                        *video_r.lock().unwrap() = Some(v.clone());
+                        events("video-settings", v);
                     }
                     ServerMsg::CommandNotice { user, what } => {
                         events("command-notice", serde_json::json!({ "user": user, "what": what }));
@@ -345,6 +359,7 @@ impl CollabClient {
             ticket,
             tls,
             in_use,
+            video,
             last_activity: Mutex::new(None),
             tx,
         })
@@ -366,7 +381,7 @@ impl CollabClient {
         self.features
             .lock()
             .unwrap()
-            .unwrap_or(Features { login: false, commands: false, file_transfer: true })
+            .unwrap_or(Features { login: false, commands: false, file_transfer: true, audio_port: None })
     }
 
     pub fn is_connected(&self) -> bool {

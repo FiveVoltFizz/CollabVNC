@@ -138,6 +138,16 @@
     <button class="zoom-btn" id="oskBtn" title="On-screen keyboard" aria-label="On-screen keyboard">
       <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 9.5h0M9 9.5h0M12 9.5h0M15 9.5h0M18 9.5h0M8 14h8"/></svg>
     </button>
+    <!-- The host's sound, when its server shares it (--audio) -->
+    <button class="zoom-btn" id="audioBtn" title="Hear this computer's sound" aria-label="Sound" hidden>
+      <svg class="ic-off" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+      <svg class="ic-on" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+    </button>
+    <input type="range" class="audio-vol" id="audioVol" min="0" max="100" step="1" title="Volume" aria-label="Volume" hidden>
+    <!-- The host's picture setting, when its server offers one -->
+    <button class="zoom-btn" id="pictureBtn" title="Picture — sharper or smoother" aria-label="Picture setting" hidden>
+      <svg viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4.5-5"/><path d="M6.5 11.5l1 .6M12 7v1.2M17.5 11.5l-1 .6"/></svg>
+    </button>
     <span class="zoom-sep"></span>
 
     <!-- The session -->
@@ -332,6 +342,14 @@
   </div>
 </div>
 
+<!-- The host's picture setting: frame rate against sharpness (see app.js) -->
+<div class="picture-pop" id="picturePop" role="dialog" aria-label="Picture setting" hidden>
+  <div class="picture-head"><span>Picture</span><strong id="pictureLabel"></strong></div>
+  <input type="range" id="pictureRange" min="0" max="4" step="1" aria-label="Sharper or smoother">
+  <div class="picture-ends"><span>Sharper</span><span>Smoother</span></div>
+  <div class="picture-hint" id="pictureHint"></div>
+  <div class="picture-note">Changes the picture for everyone viewing this computer.</div>
+</div>
 <div class="toast-region" id="toastRegion"></div>
 
 <div class="debug-drawer glass-strong" id="debugDrawer" hidden>

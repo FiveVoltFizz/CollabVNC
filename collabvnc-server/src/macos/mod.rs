@@ -6,6 +6,8 @@
 //!   composite  Metal: several displays blitted into one frame on the GPU
 //!   encode     VideoToolbox H.264 on the media engine, straight from the
 //!              pixel buffer — no readback, no CPU colour conversion
+//!   audio      the computer's sound (`--audio`), from a ScreenCaptureKit
+//!              stream of its own that the screen capture never sees
 //!
 //! The video path never touches pixels on the CPU. The VNC and browser-tile
 //! paths still need CPU pixels (they diff and compress tiles); they read the
@@ -14,6 +16,7 @@
 //! Exposes the same API as the Windows `capture` module, which `main.rs` uses
 //! under the same name.
 
+pub mod audio;
 mod composite;
 mod display;
 mod encode;

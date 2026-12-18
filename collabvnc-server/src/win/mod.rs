@@ -26,6 +26,7 @@ mod convert;
 mod dupl;
 mod gpu;
 mod mfenc;
+pub mod audio;
 mod pump;
 pub mod selftest;
 

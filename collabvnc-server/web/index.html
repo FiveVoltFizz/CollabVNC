@@ -138,6 +138,22 @@
   #viewbar .vbtn { -webkit-tap-highlight-color: transparent; }
   #viewbar .vbtn:focus { outline: none; }
   #viewbar .vbtn.active { background: var(--accent); color: var(--on-accent); }
+  /* Sound: a muted speaker while off, waves while on */
+  #vbAudio .ic-on, #vbAudio.active .ic-off { display: none; }
+  #vbAudio.active .ic-on { display: inline; }
+  .picture-pop {
+    position: fixed; z-index: 200; width: 248px;
+    background: var(--menu); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: var(--radius);
+    box-shadow: var(--shadow-md, var(--shadow)); padding: 10px 12px 11px; font-size: 12.5px;
+  }
+  .picture-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; color: var(--text-dim); }
+  .picture-head strong { color: var(--text); font-weight: 600; }
+  .picture-pop input[type=range] { width: 100%; margin: 2px 0; accent-color: var(--accent); }
+  .picture-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-dim); }
+  .picture-hint { margin-top: 8px; min-height: 2.6em; line-height: 1.3; }
+  .picture-note { margin-top: 6px; font-size: 11px; color: var(--text-dim); }
+  #viewbar .audio-vol { width: 72px; margin: 0 4px; accent-color: var(--accent); flex-shrink: 0; align-self: center; }
   /* Latching modifiers in the viewbar: armed is a translucent fill, locked is
      solid with a dot — same language as the on-screen keyboard. */
   #viewbar .vbtn.mod-btn { position: relative; }
@@ -660,6 +676,9 @@
       <button class="vbtn" id="vbMap" title="Desktop map — where your view sits on the host's screens (hold Ctrl+Alt+Shift)" aria-label="Desktop map"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="12" height="9" rx="1.5"/><rect x="16" y="7" width="6" height="7" rx="1.5"/><path d="M6 18h5M18 17v1"/></svg></button>
       <button class="vbtn" id="vbMouse" title="Touch mode"></button>
       <button class="vbtn" id="vbKbd" title="On-screen keyboard (type on touch devices)" aria-label="On-screen keyboard"><svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 9.5h0M9 9.5h0M12 9.5h0M15 9.5h0M18 9.5h0M8 14h8"/></svg></button>
+      <button class="vbtn" id="vbAudio" hidden title="Hear the host's sound" aria-label="Sound"><svg class="ic-off" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg><svg class="ic-on" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg></button>
+      <input type="range" class="audio-vol" id="vbAudioVol" min="0" max="100" step="1" title="Volume" aria-label="Volume" hidden>
+      <button class="vbtn" id="vbPicture" hidden title="Picture — sharper or smoother" aria-label="Picture setting"><svg viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4.5-5"/><path d="M6.5 11.5l1 .6M12 7v1.2M17.5 11.5l-1 .6"/></svg></button>
       <button class="vbtn" id="vbCad" title="Send Ctrl+Alt+Del to the host"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.4-3 8.3-7 9-4-.7-7-4.6-7-9V6z"/><path d="M9.5 11.5l1.8 1.8 3.2-3.6"/></svg><span class="vb-label">Ctrl+Alt+Del</span></button>
       <!-- Mac hosts only: step between the host's desktops (Spaces) -->
       <span class="vb-desk hidden" id="vbDesk">
@@ -757,6 +776,14 @@
     <input type="range" id="drawWidth" min="2" max="14" value="4" title="Pen width">
     <button class="btn" id="clearDrawBtn" title="Clear everyone's ink">Clear</button>
     <button class="btn" id="drawDoneBtn" title="Stop drawing (Esc)">Done</button>
+  </div>
+  <!-- The host's picture setting: frame rate against sharpness (see app.js) -->
+  <div class="picture-pop" id="picturePop" role="dialog" aria-label="Picture setting" hidden>
+    <div class="picture-head"><span>Picture</span><strong id="pictureLabel"></strong></div>
+    <input type="range" id="pictureRange" min="0" max="4" step="1" aria-label="Sharper or smoother">
+    <div class="picture-ends"><span>Sharper</span><span>Smoother</span></div>
+    <div class="picture-hint" id="pictureHint"></div>
+    <div class="picture-note">Changes the picture for everyone viewing this computer.</div>
   </div>
   <div id="toasts"></div>
 

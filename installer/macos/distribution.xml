@@ -16,6 +16,7 @@
             <line choice="password"/>
             <line choice="mcp"/>
             <line choice="commands"/>
+            <line choice="audio"/>
         </line>
     </choices-outline>
 
@@ -46,10 +47,19 @@
             description="Lets people who logged in with the password, and AI agents, run commands and open terminals on this Mac as you. Every command is logged. Needs a password or AI agents.">
         <pkg-ref id="com.collabvnc.pkg.opt.commands"/>
     </choice>
+    <!-- Sound comes through ScreenCaptureKit, which has it from macOS 13. -->
+    <choice id="audio" title="Share this Mac's sound" start_selected="false"
+            enabled="audioSupported()"
+            description="Viewers can hear what this Mac plays, on its own port (5903), once they turn on the speaker in their client. Sound is only captured while someone listens. Needs macOS 13 or later.">
+        <pkg-ref id="com.collabvnc.pkg.opt.audio"/>
+    </choice>
 
     <script><![CDATA[
 function serverSupported() {
     return system.compareVersions(system.version.ProductVersion, '12.3') >= 0;
+}
+function audioSupported() {
+    return system.compareVersions(system.version.ProductVersion, '13.0') >= 0;
 }
 ]]></script>
 
@@ -58,4 +68,5 @@ function serverSupported() {
     <pkg-ref id="com.collabvnc.pkg.opt.password" version="@VERSION@" onConclusion="none">opt-password.pkg</pkg-ref>
     <pkg-ref id="com.collabvnc.pkg.opt.mcp" version="@VERSION@" onConclusion="none">opt-mcp.pkg</pkg-ref>
     <pkg-ref id="com.collabvnc.pkg.opt.commands" version="@VERSION@" onConclusion="none">opt-commands.pkg</pkg-ref>
+    <pkg-ref id="com.collabvnc.pkg.opt.audio" version="@VERSION@" onConclusion="none">opt-audio.pkg</pkg-ref>
 </installer-gui-script>

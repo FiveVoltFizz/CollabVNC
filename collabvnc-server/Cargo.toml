@@ -84,9 +84,11 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "std", "CGDirectDisplay", "CGError", "CGGeometry", "CGWindow",
 ] }
 objc2-core-media = { version = "0.3", default-features = false, features = [
-    "std", "objc2-core-video",
+    "std", "objc2-core-video", "objc2-core-audio-types",
     "CMAttachment", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime",
 ] }
+# The audio stream's sample format and buffers (macos/audio.rs).
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-video = { version = "0.3", default-features = false, features = [
     "std", "objc2-metal",
     "CVBase", "CVBuffer", "CVImageBuffer", "CVMetalTexture", "CVMetalTextureCache",
@@ -118,6 +120,11 @@ features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    # The audio stream (win/audio.rs): WASAPI loopback, and the device's name.
+    "Win32_Media_Audio",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Ole",

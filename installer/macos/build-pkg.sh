@@ -76,7 +76,8 @@ cat > "$WORK/server-scripts/preinstall" <<'PRE'
 #!/bin/sh
 rm -f "/Applications/CollabVNC Server/.require-password" \
       "/Applications/CollabVNC Server/.mcp" \
-      "/Applications/CollabVNC Server/.allow-commands"
+      "/Applications/CollabVNC Server/.allow-commands" \
+      "/Applications/CollabVNC Server/.audio"
 exit 0
 PRE
 chmod 755 "$WORK/server-scripts/preinstall"
@@ -85,7 +86,7 @@ pkgbuild --root "$WORK/server-root" --scripts "$WORK/server-scripts" \
     "$WORK/packages/server.pkg"
 
 # ---- The server's options: each a marker file next to the start script ----
-for opt in password:.require-password mcp:.mcp commands:.allow-commands; do
+for opt in password:.require-password mcp:.mcp commands:.allow-commands audio:.audio; do
     name="${opt%%:*}"
     marker="${opt#*:}"
     root="$WORK/opt-$name-root/Applications/CollabVNC Server"

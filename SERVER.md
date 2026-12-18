@@ -256,6 +256,45 @@ then `[1-byte keyframe flag][Annex-B access unit]` binary frames. Flags:
 `--video-listen`, `--video-kbps` (default: from the size and frame rate,
 2–50 Mbit/s), `--no-video`.
 
+### Picture setting: sharper or smoother
+
+One slider for the host, from sharpest to fastest. It's on the view bar
+(the gauge button) in the desktop client and the browser client. Every viewer
+shares the one encoder, so it's the host's setting: anyone connected can move
+it, the picture changes for everyone, and everyone's slider follows. The
+server keeps the last choice in `video-preset.txt` in its data folder.
+
+| Step | Frame rate | H.264 bits per pixel per frame | Tile JPEG quality |
+|---|---|---|---|
+| Sharpest | 15 fps | 0.40 | 95 |
+| Sharp | 30 fps | 0.20 | 90 |
+| **Balanced** (default) | 60 fps | 0.10 | 80 |
+| Smooth | 60 fps | 0.06 | 65 |
+| Fastest | up to 120 fps | 0.04 | 50 |
+
+Lower steps send fewer frames with more bits in each, so text and detail are
+crisp. Higher steps send more frames with fewer bits, for motion and slower
+networks. Balanced is exactly what the server did before the setting existed.
+The display's refresh rate is the real ceiling: Fastest gives 120 fps only on
+a 120 Hz display. Measured on a 60 Hz 1080p desktop with a full-screen
+animation: Sharpest 15 fps at 66 KB a frame, Balanced 57 fps at 14 KB,
+Fastest 60 fps at 10 KB.
+
+A change restarts the capture and encoder at the new rate and bitrate (a
+fraction of a second), with a fresh keyframe. Tile JPEG quality follows the
+setting too, so the browser client and the grid previews get sharper or
+lighter with it.
+
+- `--video-preset <sharpest|sharp|balanced|smooth|fastest>`: the step to
+  start with (otherwise the saved one, otherwise Balanced).
+- `--fps <n>` caps every step; `--video-kbps <n>` fixes the bitrate whatever
+  the step; `--quality` or `--lossless` keep tile quality where they put it.
+- Software OpenH264 (Linux, `--features video`) still uses `--video-fps`.
+
+Protocol: the server sends `{"type":"video_settings","presets":[{"id","label","fps","hint"}...],"current":2}`
+on the collaboration channel after `features`, and again, with `"by"`, when
+someone changes it; a client sends `{"type":"set_video_preset","index":3}`.
+
 ### Windows: GPU capture → hardware encode, built in
 
 On by default, no build features needed. Nothing in the video path touches a
@@ -315,6 +354,73 @@ RGBA→I420 and encodes with OpenH264 in software.
   output at lower framerates. Flat UI regions always use lossless fill, so only
   busy/photographic areas are lossy. JPEG tiles keep full-resolution colour
   (4:4:4) at every quality, so coloured text and UI edges don't smear.
+
+## Audio stream: `--audio`
+
+Off unless you turn it on. With `--audio` the server shares this computer's
+sound (whatever its speakers or headphones are playing) on a WebSocket of its
+own, default port **5903** (`--audio-listen`). Viewers turn it on with the
+speaker button on the view bar, in the desktop client and in the browser; it's
+off for each viewer until they do.
+
+```powershell
+collabvnc-server --audio                 # stereo, port 5903
+collabvnc-server --audio --audio-mono    # one channel: half the bandwidth
+collabvnc-server --audio --audio-listen 0.0.0.0:6003
+```
+
+The installers offer it too: "Share this Mac's sound" in the macOS
+installer's server options.
+
+**It can't slow the picture down.** Audio has its own listener, its own
+broadcast channel and its own capture thread ("audio-capture"), on the CPU.
+It shares no lock, queue, thread or GPU work with VNC, the browser tiles or
+the H.264 video, so a slow audio listener only loses old sound and a busy
+video stream can't make audio stutter. Measured on a 1080p desktop with a
+full-screen animation: video stayed at about 58 fps, with the same frame
+timing (99th-percentile gap 22 ms), with and without a listener.
+
+- **Only while someone listens:** with no listeners, nothing is captured and
+  the output device isn't held. A listener who mutes stops the packets too.
+- **Capture, Windows:** WASAPI loopback of the default output device, at its
+  own sample rate (usually 48 kHz). It follows the default device when that
+  changes. Surround sound is mixed down to stereo.
+- **Capture, macOS 13 and later:** a ScreenCaptureKit stream of its own,
+  audio only, separate from the screen streams, so the video's capture,
+  compositing and encoding settings are untouched. It takes everything the
+  Mac plays except the server's own sound, at 48 kHz. It uses the Screen
+  Recording permission the screen capture already needs ("Screen & System
+  Audio Recording" on macOS 15). On macOS 12 the server says sound needs 13
+  and carries on without it.
+- **Elsewhere:** not yet; `--audio` says so and the speaker stays hidden.
+- **Bandwidth:** 16-bit PCM: about 1.5 Mbit/s stereo at 48 kHz, 0.77 Mbit/s
+  with `--audio-mono`, per listener, and nothing during silence. Fine on a LAN
+  or Tailscale; a compressed codec (Opus) can come later behind the same
+  `codec` field.
+- **Who's listening:** everyone in the session is told when someone starts or
+  stops listening, and it's written to `audit.log`.
+- **Login:** with a server password, a listener needs the ticket its login
+  gave it, as for video. Without one, anyone who can reach the port can
+  listen; the server warns about that when it starts.
+- **Not on the computer itself:** clients don't play a host's sound when the
+  host is this same computer (`localhost`), where it would loop back into
+  itself.
+
+Clients learn the port from the collaboration channel's `features` message
+(`audio_port`); a server without `--audio` leaves it out and the speaker
+button stays hidden.
+
+Wire protocol (per WebSocket connection):
+
+1. With a server password, the client sends `{"type":"auth","ticket":"..."}` first.
+2. Text: `{"type":"config","codec":"pcm_s16le","sampleRate":48000,"channels":2}`,
+   once the format is known and again whenever it changes.
+3. Binary: `[u64 capture time in µs, little-endian][interleaved 16-bit LE samples]`,
+   20 ms per packet. Every packet stands alone, so a listener can join at any time.
+4. The client may send `{"type":"pause"}` / `{"type":"resume"}`.
+
+The players keep about 80 ms queued to smooth over network jitter, and drop
+packets if they get more than 300 ms behind.
 
 ## Verify (on Windows — sandbox has no Rust toolchain)
 

@@ -30,6 +30,13 @@ A modern, sleek web-based remote desktop application with real-time collaboratio
 - **Zero-copy**: Frames stay on the GPU from capture to encode
 - **Idles for Free**: Encoding runs only while someone watches; the CPU copy for tiles only while a tile viewer is connected
 - **Self-test**: `collabvnc-server --hw-selftest` proves it on your hardware (see SERVER.md)
+- **Picture Setting**: One slider from Sharpest (15 fps, crisp frames) to Fastest (up to 120 fps, lighter frames), shared by everyone viewing the host
+
+### 🔊 Sound (`--audio`)
+- **The Host's Sound**: Hear what the host computer is playing, with a speaker button and volume on the view bar
+- **Its Own Port**: A separate WebSocket (5903) that never shares anything with the picture, so video doesn't slow down
+- **Only When Wanted**: Off on the server unless turned on, off for each viewer until they click, and captured only while someone listens
+- **Windows and macOS 13+ hosts**; every client plays it, the Mac app included (see SERVER.md)
 
 ### 🗺️ Desktop Map (hold Ctrl+Alt+Shift)
 - **Whole-desktop Overlay**: See the host's full monitor arrangement at a glance

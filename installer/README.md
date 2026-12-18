@@ -56,12 +56,14 @@ One package for Apple silicon and Intel Macs.
    xattr -dr com.apple.quarantine /Applications/CollabVNC.app
    ```
 
-The **CollabVNC server** item on the **Installation Type** step has three
+The **CollabVNC server** item on the **Installation Type** step has four
 options under it, all off unless ticked:
 
 - **Require a password.** The start script asks you to choose it the first time.
 - **Let AI agents connect (MCP).** The start script shows the address and token.
 - **Allow commands and terminals.**
+- **Share this Mac's sound** (macOS 13 or later). Viewers hear it once they
+  turn on the speaker in their client.
 
 Installing again with a different set replaces the options, but a password,
 once set, stays: remove it with `collabvnc-server --clear-password`.

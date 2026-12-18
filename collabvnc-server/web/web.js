@@ -215,7 +215,7 @@ function connect() {
         });
         return;
       }
-      if (m.t === 'auth_ok') { loginAccepted(); setStatus('Connected', true); return; }
+      if (m.t === 'auth_ok') { webTicket = m.ticket || ''; loginAccepted(); setStatus('Connected', true); return; }
       if (m.t === 'auth_fail') { loginRefused(m.reason); return; }
       if (m.t === 'hello') {
         if (m.v) {
@@ -951,7 +951,9 @@ function handleCollab(line) {
     case 'features':
       setCommandsAllowed(!!m.commands);
       myClientId = m.client_id == null ? null : m.client_id;
+      setAudioPort(m.audio_port || 0);
       return;
+    case 'video_settings': pictureApply(m, true); return;
     case 'in_use': inUseUpdate(m.users || []); return;
     case 'term_output': if (term && m.term_id === termId) term.write(b64ToBytes(m.data)); return;
     case 'term_exit':
@@ -1573,6 +1575,288 @@ function activateTab(name) {
   syncPanelButtons();
   applyScale();
 }
+
+// ---------- Audio: the host's sound, on its own socket ----------
+//
+// The server sends its sound (with `--audio`) on a WebSocket of its own,
+// default :5903, separate from VNC, the tiles and the H.264 video, so audio
+// can't hold up a frame and a frame can't hold up audio. Protocol: an optional
+// `{"type":"auth","ticket":...}` from us, then a `config` text message
+// (codec, sampleRate, channels), then binary packets of
+// [u64 capture µs, LE][16-bit LE interleaved samples].
+//
+// Playback schedules each packet as an AudioBuffer right after the last one,
+// about 80 ms ahead of the clock (the jitter buffer). It runs dry → silence
+// and refill; it gets more than 300 ms ahead (clocks drifting, a backlog) →
+// packets are dropped until it's back. Works in plain http:// pages too,
+// unlike AudioWorklet and WebCodecs.
+class AudioStream {
+  constructor(url, ticket, opts) {
+    this.url = url;
+    this.ticket = ticket || '';
+    this.onState = (opts && opts.onState) || (() => {});
+    this.log = (opts && opts.log) || (() => {});
+    this.volume = (opts && opts.volume != null) ? opts.volume : 1;
+    this.ws = null;
+    this.ctx = null;
+    this.gain = null;
+    this.cfg = null;
+    this.nextTime = 0;
+    this.closed = false;
+  }
+
+  static LEAD = 0.08;     // seconds of sound kept queued
+  static MAX_LEAD = 0.3;  // beyond this, drop packets to catch up
+
+  // Call from a click (or another user gesture): browsers only let a page
+  // start sound in answer to one.
+  start() {
+    this.closed = false;
+    this.ensureContext(48000);
+    let ws;
+    try { ws = new WebSocket(this.url); } catch (e) { this.fail('cannot open ' + this.url); return; }
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    this.onState('connecting');
+    ws.onopen = () => {
+      if (this.ticket) ws.send(JSON.stringify({ type: 'auth', ticket: this.ticket }));
+      this.onState('on');
+    };
+    ws.onmessage = (ev) => {
+      if (ws !== this.ws) return;
+      if (typeof ev.data === 'string') {
+        let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+        if (m.type === 'auth_failed') { this.fail('the server refused the login'); return; }
+        if (m.type !== 'config') return;
+        if (m.codec !== 'pcm_s16le') { this.fail('unsupported audio codec ' + m.codec); return; }
+        this.cfg = { rate: m.sampleRate, ch: Math.max(1, m.channels | 0) };
+        this.ensureContext(m.sampleRate);
+        this.log('audio stream: ' + m.sampleRate + ' Hz, ' + this.cfg.ch + ' ch');
+        return;
+      }
+      this.play(ev.data);
+    };
+    ws.onerror = () => { if (ws === this.ws) this.fail('no audio stream at ' + this.url); };
+    ws.onclose = () => { if (ws === this.ws && !this.closed) this.fail('audio stream closed'); };
+  }
+
+  ensureContext(rate) {
+    if (this.ctx && this.ctx.sampleRate === rate) { this.resume(); return; }
+    if (this.ctx) { try { this.ctx.close(); } catch (_) {} }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { this.fail('this browser has no Web Audio'); return; }
+    try {
+      this.ctx = new AC({ sampleRate: rate, latencyHint: 'interactive' });
+    } catch (_) {
+      this.ctx = new AC({ latencyHint: 'interactive' }); // resamples each buffer
+    }
+    this.gain = this.ctx.createGain();
+    this.gain.gain.value = this.volume;
+    this.gain.connect(this.ctx.destination);
+    this.nextTime = 0;
+    this.resume();
+  }
+
+  // Browsers (Safari and the Mac app's WebKit most strictly) only start
+  // sound in answer to a click or key. When playback began without one (a
+  // remembered "sound on" when a session reopens), start at the next one.
+  resume() {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'suspended') return;
+    ctx.resume().catch(() => {});
+    if (this.waitingForGesture) return;
+    this.waitingForGesture = true;
+    const kick = () => {
+      this.waitingForGesture = false;
+      document.removeEventListener('pointerdown', kick, true);
+      document.removeEventListener('keydown', kick, true);
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    };
+    document.addEventListener('pointerdown', kick, true);
+    document.addEventListener('keydown', kick, true);
+  }
+
+  play(buf) {
+    const ctx = this.ctx, cfg = this.cfg;
+    if (!ctx || !cfg || buf.byteLength <= 8) return;
+    const ch = cfg.ch;
+    const frames = Math.floor((buf.byteLength - 8) / (2 * ch));
+    if (!frames) return;
+    const now = ctx.currentTime;
+    if (this.nextTime < now + 0.005) {
+      this.nextTime = now + AudioStream.LEAD; // first packet, or ran dry: refill
+    } else if (this.nextTime > now + AudioStream.MAX_LEAD) {
+      return; // too far ahead: drop this one
+    }
+    const pcm = new Int16Array(buf, 8, frames * ch);
+    const ab = ctx.createBuffer(ch, frames, cfg.rate);
+    for (let c = 0; c < ch; c++) {
+      const out = ab.getChannelData(c);
+      for (let i = 0, j = c; i < frames; i++, j += ch) out[i] = pcm[j] / 32768;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = ab;
+    src.connect(this.gain);
+    src.start(this.nextTime);
+    this.nextTime += ab.duration;
+  }
+
+  setVolume(v) {
+    this.volume = v;
+    if (this.gain) this.gain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
+  }
+
+  fail(why) {
+    this.log('audio: ' + why);
+    this.stop();
+    this.onState('error', why);
+  }
+
+  stop() {
+    this.closed = true;
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) { try { ws.close(); } catch (_) {} }
+    if (this.ctx) { try { this.ctx.close(); } catch (_) {} this.ctx = null; }
+    this.cfg = null;
+    this.onState('off');
+  }
+}
+
+// This page's audio, while the host's sound is on. The port comes from the
+// server's `features` message; the ticket from the login, when there is one.
+let audioStream = null, audioPort = 0, webTicket = '';
+let audioVolume = parseFloat(localStorage.getItem('collabvnc.audioVol') || '1');
+if (!(audioVolume >= 0 && audioVolume <= 1)) audioVolume = 1;
+
+function setAudioPort(port) {
+  audioPort = port || 0;
+  if (!audioPort) stopAudio();
+  updateAudioUI();
+}
+
+function updateAudioUI() {
+  const btn = $('vbAudio'), vol = $('vbAudioVol');
+  btn.hidden = !audioPort;
+  btn.classList.toggle('active', !!audioStream);
+  btn.title = audioStream ? "Mute the host's sound" : "Hear the host's sound";
+  vol.hidden = !audioStream;
+  vol.value = String(Math.round(audioVolume * 100));
+}
+
+function startAudio() {
+  stopAudio();
+  if (!audioPort) return;
+  if (/^(localhost|127\.|\[?::1\]?$)/i.test(location.hostname)) {
+    toast("This is the host itself: its sound would loop back into itself, so it isn't played here");
+    return;
+  }
+  const a = new AudioStream('ws://' + location.hostname + ':' + audioPort, webTicket, {
+    volume: audioVolume,
+    log: (m) => console.log(m),
+    onState: (st, why) => {
+      if (a !== audioStream) return;
+      if (st === 'error') {
+        audioStream = null;
+        toast("Couldn't play the host's sound: " + why, 'error');
+      }
+      updateAudioUI();
+    },
+  });
+  audioStream = a;
+  a.start();
+  updateAudioUI();
+}
+
+function stopAudio() {
+  const a = audioStream;
+  audioStream = null;
+  if (a) a.stop();
+  updateAudioUI();
+}
+
+$('vbAudio').addEventListener('click', () => { if (audioStream) stopAudio(); else startAudio(); });
+$('vbAudioVol').addEventListener('input', (e) => {
+  audioVolume = Math.max(0, Math.min(1, e.target.value / 100));
+  localStorage.setItem('collabvnc.audioVol', String(audioVolume));
+  if (audioStream) audioStream.setVolume(audioVolume);
+});
+
+// ---------- Picture setting: frame rate against sharpness ----------
+//
+// The host's server offers a few steps, from sharpest (fewer frames, each
+// crisp) to fastest (more frames, each lighter), in its `video_settings`
+// message. All viewers share the one encoder, so the setting is the host's:
+// moving the slider changes the picture for everyone, and everyone's slider
+// follows. Servers without it send nothing and the button stays hidden.
+const picture = { settings: null, send: null, me: () => '' };
+
+function pictureApply(settings, announce) {
+  const s = settings && Array.isArray(settings.presets) && settings.presets.length ? settings : null;
+  picture.settings = s;
+  $(PICTURE_IDS.btn).hidden = !s;
+  if (!s) { pictureClose(); return; }
+  const range = $(PICTURE_IDS.range);
+  range.max = String(s.presets.length - 1);
+  range.value = String(s.current);
+  pictureShow(s.current);
+  const p = s.presets[s.current];
+  $(PICTURE_IDS.btn).title = 'Picture: ' + (p ? p.label : '') + ' — sharper or smoother';
+  if (announce && s.by && s.by !== picture.me() && p) toast(s.by + ' set the picture to ' + p.label);
+}
+
+/// Show step `i`'s name and what it means, while dragging too.
+function pictureShow(i) {
+  const s = picture.settings;
+  const p = s && s.presets[i];
+  if (!p) return;
+  $(PICTURE_IDS.label).textContent = p.label;
+  $(PICTURE_IDS.hint).textContent = p.hint;
+}
+
+function pictureOpen() {
+  const pop = $(PICTURE_IDS.pop), btn = $(PICTURE_IDS.btn);
+  if (!picture.settings) return;
+  pop.hidden = false;
+  // Next to the button, wherever the toolbar is docked, kept on screen.
+  const b = btn.getBoundingClientRect(), r = pop.getBoundingClientRect();
+  let x = b.left + b.width / 2 - r.width / 2;
+  let y = b.bottom + 8;
+  if (y + r.height > innerHeight - 8) y = b.top - r.height - 8;
+  if (y < 8) { y = Math.max(8, b.top); x = b.right + 8; if (x + r.width > innerWidth - 8) x = b.left - r.width - 8; }
+  pop.style.left = Math.round(Math.max(8, Math.min(x, innerWidth - r.width - 8))) + 'px';
+  pop.style.top = Math.round(Math.max(8, Math.min(y, innerHeight - r.height - 8))) + 'px';
+  btn.classList.add('active');
+  $(PICTURE_IDS.range).focus();
+}
+
+function pictureClose() {
+  const pop = $(PICTURE_IDS.pop);
+  if (pop) pop.hidden = true;
+  const btn = $(PICTURE_IDS.btn);
+  if (btn) btn.classList.remove('active');
+}
+
+function pictureInit() {
+  const btn = $(PICTURE_IDS.btn), pop = $(PICTURE_IDS.pop), range = $(PICTURE_IDS.range);
+  btn.addEventListener('click', (e) => { e.stopPropagation(); if (pop.hidden) pictureOpen(); else pictureClose(); });
+  range.addEventListener('input', () => pictureShow(parseInt(range.value, 10)));
+  // Sent on release, not on every step of a drag: each change restarts the
+  // host's encoder.
+  range.addEventListener('change', () => {
+    const i = parseInt(range.value, 10);
+    if (picture.settings && i !== picture.settings.current && picture.send) picture.send(i);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!pop.hidden && !pop.contains(e.target) && !btn.contains(e.target)) pictureClose();
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !pop.hidden) { pictureClose(); e.stopPropagation(); } }, true);
+}
+
+const PICTURE_IDS = { btn: 'vbPicture', pop: 'picturePop', range: 'pictureRange', label: 'pictureLabel', hint: 'pictureHint' };
+picture.me = () => myName();
+picture.send = (index) => sendC({ type: 'set_video_preset', index });
+pictureInit();
 
 // ---------- Terminal on the host (when the host allows commands) ----------
 let term = null, termFit = null, termId = '', termAlive = false;

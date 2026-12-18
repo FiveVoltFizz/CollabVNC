@@ -108,6 +108,9 @@ pub struct ConnectResult {
     pub commands: bool,
     /// Admits the page's video socket (empty without a server password).
     pub ticket: String,
+    /// The server's audio stream port, when it shares its sound. The page
+    /// opens that socket itself, like the video one, with the same ticket.
+    pub audio_port: Option<u16>,
 }
 
 #[derive(Clone, Serialize)]
@@ -326,6 +329,7 @@ pub async fn connect_vnc(
     let encrypted = collab.as_ref().is_some_and(|c| c.tls);
     let commands = collab.as_ref().is_some_and(|c| c.features().commands);
     let ticket = collab.as_ref().map(|c| c.ticket.clone()).unwrap_or_default();
+    let audio_port = collab.as_ref().and_then(|c| c.features().audio_port);
 
     state.sessions.lock().unwrap().insert(
         sid,
@@ -353,6 +357,7 @@ pub async fn connect_vnc(
         encrypted,
         commands,
         ticket,
+        audio_port,
     })
 }
 
@@ -625,6 +630,22 @@ pub async fn list_monitors(sid: u32, state: State<'_, AppState>) -> Result<Monit
     } else {
         Ok(MonitorInfo::default())
     }
+}
+
+/// The host's picture setting (frame rate against sharpness): its steps and
+/// the one in use, or null when the server has none.
+#[tauri::command]
+pub async fn video_settings(sid: u32, state: State<'_, AppState>) -> Result<Option<serde_json::Value>, String> {
+    Ok(collab_of(&state, sid).and_then(|c| c.video.lock().unwrap().clone()))
+}
+
+/// Change the host's picture setting to step `index`. Like the display, it's
+/// the host's: everyone's picture changes.
+#[tauri::command]
+pub async fn set_video_preset(sid: u32, index: u32, state: State<'_, AppState>) -> Result<(), String> {
+    let c = collab_of(&state, sid).ok_or("This session has no collaboration channel")?;
+    c.send(ClientMsg::SetVideoPreset { index });
+    Ok(())
 }
 
 /// Switch the host's captured display (65535 = entire desktop). Global switch.

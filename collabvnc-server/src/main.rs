@@ -51,13 +51,17 @@ mod web;
 mod video;
 #[cfg(all(feature = "video", not(target_os = "macos")))]
 mod video_sw;
+// The audio stream: the computer's sound on its own WebSocket (`--audio`).
+// Captured on Windows and macOS.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod audio;
 
 use anyhow::{Context, Result};
 use base64::Engine;
 use collabvnc_core::auth;
 use collabvnc_core::collab_conn::BoxIo;
 use collabvnc_core::collab_wire::{
-    ClientMsg, CollabChatMsg, CollabNote, CollabStroke, FileEntry, MonitorRect, ServerMsg,
+    ClientMsg, CollabChatMsg, CollabNote, CollabStroke, FileEntry, MonitorRect, ServerMsg, VideoPresetInfo,
 };
 use collabvnc_vnc::{serve_vnc, InputSink, NullInput, ServeOpts, Surface};
 use serde::{Deserialize, Serialize};
@@ -168,6 +172,8 @@ struct Hub {
     usage: Arc<usage::Usage>,
     /// AI agents working through MCP, and when each last called a tool.
     agents: Mutex<HashMap<String, std::time::Instant>>,
+    /// The audio stream's port, once it's listening; 0 while there's none.
+    audio_port: AtomicU32,
 }
 
 /// An agent counts as working (shown with the people connected) until it has
@@ -228,6 +234,7 @@ impl Hub {
             security,
             usage,
             agents: Mutex::new(HashMap::new()),
+            audio_port: AtomicU32::new(0),
         }
     }
 
@@ -313,6 +320,24 @@ impl Hub {
     /// desktop), plus the desktop's geometry: every display's rectangle and the
     /// rectangle the framebuffer currently covers. Clients draw those as a map
     /// of the host desktop with the shared region marked.
+    fn video_settings_msg(&self, by: Option<String>) -> ServerMsg {
+        let t = video::tuning();
+        ServerMsg::VideoSettings {
+            presets: video::PRESETS
+                .iter()
+                .enumerate()
+                .map(|(i, p)| VideoPresetInfo {
+                    id: p.id.into(),
+                    label: p.label.into(),
+                    fps: t.fps_of(i),
+                    hint: p.hint.into(),
+                })
+                .collect(),
+            current: t.preset() as u32,
+            by,
+        }
+    }
+
     fn monitors_msg(&self) -> ServerMsg {
         ServerMsg::Monitors {
             count: self.monitor_count as u32,
@@ -534,7 +559,15 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
         file_transfer: hub.file_transfer,
         client_id: Some(cid),
         in_use_secs: hub.usage.window_secs(),
+        audio_port: match hub.audio_port.load(Ordering::Relaxed) {
+            0 => None,
+            p => Some(p as u16),
+        },
     }));
+    // The picture setting, where this server captures its own screen.
+    if hub.monitor_count > 0 {
+        let _ = ptx.send(to_line(&hub.video_settings_msg(None)));
+    }
     // Who's using the computer right now, so a newcomer knows before touching it.
     if hub.usage.enabled() {
         let _ = ptx.send(to_line(&ServerMsg::InUse { users: hub.usage.snapshot(), window_secs: hub.usage.window_secs() }));
@@ -628,6 +661,16 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
             }
             ClientMsg::Sync => {
                 let _ = ptx.send(hub.sync_line());
+            }
+            ClientMsg::SetVideoPreset { index } => {
+                // The host's setting, for everyone: the capture threads pick
+                // it up and restart the encoder at the new rate and bitrate.
+                if hub.monitor_count > 0 && video::tuning().set(index as usize) {
+                    let who = hub.name_of(cid);
+                    let p = &video::PRESETS[index as usize];
+                    info!("{} set the picture to {} (up to {} fps)", who, p.label, video::tuning().fps());
+                    hub.broadcast(&hub.video_settings_msg(Some(who)));
+                }
             }
             ClientMsg::MonitorSelect { index } => {
                 // Only meaningful when this server does its own capture.
@@ -940,6 +983,12 @@ struct Args {
     data_dir: PathBuf,
     /// Capture frame-rate cap (capture mode only).
     fps: u32,
+    /// `--fps` was given: it caps every step of the picture setting.
+    fps_explicit: bool,
+    /// `--quality` was given: tile JPEG quality stays there.
+    quality_explicit: bool,
+    /// `--video-preset`: the picture setting to start with.
+    video_preset: Option<String>,
     /// Which display to capture (0-based index; capture mode only).
     monitor: usize,
     /// Rotate rotated-display capture counter-clockwise instead of clockwise.
@@ -968,6 +1017,13 @@ struct Args {
     /// Disable the H.264 video stream even when built with feature `video`.
     #[allow(dead_code)]
     no_video: bool,
+    /// Share this computer's sound on its own WebSocket (off unless asked).
+    audio: bool,
+    /// The audio stream's listen address.
+    audio_listen: String,
+    /// Mix the sound down to one channel: half the bandwidth.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    audio_mono: bool,
     /// HTTP port serving the browser web client.
     web_port: u16,
     /// WebSocket port for the web client's pixel/input stream.
@@ -1002,6 +1058,9 @@ fn parse_args() -> Result<Args> {
         listen_collab: "0.0.0.0:5901".to_string(),
         data_dir: PathBuf::from("./collabvnc-data"),
         fps: 60,
+        fps_explicit: false,
+        quality_explicit: false,
+        video_preset: None,
         monitor: capture::UNIFIED, // default: entire virtual desktop
         rotate_ccw: false,
         view_only: false,
@@ -1012,6 +1071,9 @@ fn parse_args() -> Result<Args> {
         video_fps: 30,
         video_kbps: 0,
         no_video: false,
+        audio: false,
+        audio_listen: "0.0.0.0:5903".to_string(),
+        audio_mono: false,
         web_port: 8080,
         web_ws_port: 8081,
         no_web: false,
@@ -1034,6 +1096,7 @@ fn parse_args() -> Result<Args> {
                 args.data_dir = PathBuf::from(it.next().context("--data-dir needs a value")?)
             }
             "--fps" => {
+                args.fps_explicit = true;
                 args.fps = it
                     .next()
                     .context("--fps needs a value")?
@@ -1070,6 +1133,22 @@ fn parse_args() -> Result<Args> {
                     .context("--video-kbps must be a number")?
             }
             "--no-video" => args.no_video = true,
+            "--video-preset" => {
+                let v = it.next().context("--video-preset needs a value")?;
+                if video::preset_index(&v).is_none() {
+                    anyhow::bail!(
+                        "--video-preset: {} isn't one of {}",
+                        v,
+                        video::PRESETS.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")
+                    );
+                }
+                args.video_preset = Some(v);
+            }
+            "--audio" => args.audio = true,
+            "--audio-listen" => {
+                args.audio_listen = it.next().context("--audio-listen needs a value")?
+            }
+            "--audio-mono" => args.audio_mono = true,
             "--web-port" => {
                 args.web_port = it
                     .next()
@@ -1110,6 +1189,7 @@ fn parse_args() -> Result<Args> {
             }
             "--cpu-capture" => args.cpu_capture = true,
             "--quality" => {
+                args.quality_explicit = true;
                 args.quality = it
                     .next()
                     .context("--quality needs a value")?
@@ -1139,6 +1219,13 @@ fn parse_args() -> Result<Args> {
                      \x20 --video-fps <n>     video encode frame-rate cap (default 30; macOS uses --fps)\n\
                      \x20 --video-kbps <n>    video bitrate in kbit/s (default 0 = auto from size and rate)\n\
                      \x20 --no-video          disable the H.264 video stream\n\
+                     \x20 --video-preset <p>  picture setting to start with: sharpest (15 fps), sharp (30),\n\
+                     \x20                     balanced (60, default), smooth (60, lighter), fastest (up to 120).\n\
+                     \x20                     Viewers can change it while it runs; the last choice is kept\n\
+                     \x20 --audio             share this computer's sound with viewers, on its own port\n\
+                     \x20                     (Windows, macOS 13+; off by default; viewers turn it on with the speaker)\n\
+                     \x20 --audio-listen <a>  audio stream address (default 0.0.0.0:5903)\n\
+                     \x20 --audio-mono        send the sound as one channel (half the bandwidth)\n\
                      \x20 --web-port <n>      browser web client HTTP port (default 8080)\n\
                      \x20 --web-ws-port <n>   web client WebSocket port    (default 8081)\n\
                      \x20 --no-web            disable the browser web client\n\
@@ -1267,6 +1354,46 @@ async fn start_video(args: &Args, security: &Arc<security::Security>) -> Option<
     }
 }
 
+/// Share the computer's sound on its own WebSocket, when `--audio` asks.
+/// Nothing is bound and no thread starts otherwise.
+async fn start_audio(args: &Args, security: &Arc<security::Security>, hub: &Arc<Hub>) {
+    if !args.audio {
+        return;
+    }
+    if !cfg!(any(windows, target_os = "macos")) {
+        warn!("--audio: sharing sound isn't available on this platform yet");
+        return;
+    }
+    // Everyone in the session hears about who is listening, and it's audited.
+    let notice_hub = hub.clone();
+    let notice: audio::ListenerNotice = Arc::new(move |ip: String, started: bool| {
+        let what = if started { "started listening to this computer's sound" } else { "stopped listening" };
+        notice_hub.security.audit("audio", &ip, what);
+        notice_hub.broadcast(&ServerMsg::CommandNotice { user: format!("Someone at {}", ip), what: what.into() });
+    });
+    match audio::start_server(&args.audio_listen, security.clone(), notice).await {
+        Ok(sink) => {
+            let port = args.audio_listen.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(0);
+            hub.audio_port.store(port as u32, Ordering::Relaxed);
+            #[cfg(windows)]
+            win::audio::spawn_capture(sink, args.audio_mono);
+            #[cfg(target_os = "macos")]
+            macos::audio::spawn_capture(sink, args.audio_mono);
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let _ = sink;
+            info!(
+                "Audio stream: ws://{} (16-bit PCM, {}; captured only while someone listens)",
+                args.audio_listen,
+                if args.audio_mono { "mono" } else { "stereo" }
+            );
+            if !security.required() {
+                warn!("Audio: anyone who can reach this computer can listen to it (set a password with --set-password)");
+            }
+        }
+        Err(e) => error!("audio stream disabled: {:#}", e),
+    }
+}
+
 /// No encoder in this build (not macOS or Windows, `video` feature off).
 #[cfg(not(any(feature = "video", target_os = "macos", windows)))]
 async fn start_video(_args: &Args, _security: &Arc<security::Security>) -> Option<video::VideoSink> {
@@ -1314,6 +1441,17 @@ async fn main() -> Result<()> {
         None
     };
     let security = Arc::new(security::Security::load(&args.data_dir, args.allow_commands)?);
+    // The picture setting (frame rate against sharpness), kept between runs.
+    let tuning = video::init_tuning(
+        args.video_preset.as_deref().and_then(video::preset_index),
+        args.fps_explicit.then_some(args.fps),
+        Some(args.data_dir.join("video-preset.txt")),
+        !args.quality_explicit && !args.lossless && !args.raw,
+    );
+    if args.upstream.is_none() {
+        let p = &video::PRESETS[tuning.preset()];
+        info!("Picture: {} (up to {} fps); viewers can change it", p.label, tuning.fps());
+    }
     if security.required() {
         info!("Login: ON. Every viewer needs the password, once, when it connects");
     } else {
@@ -1414,6 +1552,10 @@ async fn main() -> Result<()> {
         // capture thread feeds the hardware encoder directly, so it needs the
         // sink up front.
         let video_sink = start_video(&args, &security).await;
+
+        // The audio stream: its own socket and capture thread, sharing
+        // nothing with the screen or the video above.
+        start_audio(&args, &security, &hub).await;
 
         // Windows: the GPU pipeline, falling back to `scrap` on the CPU when
         // it can't start. `gpu_video` says whether it's feeding the video.
