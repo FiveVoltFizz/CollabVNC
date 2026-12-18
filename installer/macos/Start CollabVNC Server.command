@@ -10,7 +10,8 @@
 #   .require-password  ask for a password the first time (then it's kept)
 #   .mcp               let AI agents connect (MCP)
 #   .allow-commands    allow commands and terminals
-#   .audio             share this Mac's sound (macOS 13 or later)
+#   .audio             offer this Mac's sound (macOS 13 or later); without it
+#                      the server runs with --no-audio
 DATA="$HOME/Library/Application Support/CollabVNC/Server"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SERVER="$HERE/collabvnc-server"
@@ -35,8 +36,9 @@ if [ -f "$HERE/.allow-commands" ]; then
     set -- "$@" --allow-commands
 fi
 if [ -f "$HERE/.audio" ]; then
-    set -- "$@" --audio
-    echo "Sharing this Mac's sound with viewers who turn it on (port 5903)."
+    echo "Offering this Mac's sound to viewers who turn it on (port 5903)."
     echo
+else
+    set -- "$@" --no-audio
 fi
 exec "$SERVER" "$@"

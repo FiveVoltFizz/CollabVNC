@@ -32,10 +32,10 @@ A modern, sleek web-based remote desktop application with real-time collaboratio
 - **Self-test**: `collabvnc-server --hw-selftest` proves it on your hardware (see SERVER.md)
 - **Picture Setting**: One slider from Sharpest (15 fps, crisp frames) to Fastest (up to 120 fps, lighter frames), shared by everyone viewing the host
 
-### 🔊 Sound (`--audio`)
+### 🔊 Sound
 - **The Host's Sound**: Hear what the host computer is playing, with a speaker button and volume on the view bar
 - **Its Own Port**: A separate WebSocket (5903) that never shares anything with the picture, so video doesn't slow down
-- **Only When Wanted**: Off on the server unless turned on, off for each viewer until they click, and captured only while someone listens
+- **Only When Wanted**: Offered by the server (`--no-audio` to stop), off for each viewer until they click, and captured only while someone listens
 - **Windows and macOS 13+ hosts**; every client plays it, the Mac app included (see SERVER.md)
 
 ### 🗺️ Desktop Map (hold Ctrl+Alt+Shift)

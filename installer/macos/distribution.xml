@@ -48,9 +48,9 @@
         <pkg-ref id="com.collabvnc.pkg.opt.commands"/>
     </choice>
     <!-- Sound comes through ScreenCaptureKit, which has it from macOS 13. -->
-    <choice id="audio" title="Share this Mac's sound" start_selected="false"
+    <choice id="audio" title="Share this Mac's sound" start_selected="audioSupported()"
             enabled="audioSupported()"
-            description="Viewers can hear what this Mac plays, on its own port (5903), once they turn on the speaker in their client. Sound is only captured while someone listens. Needs macOS 13 or later.">
+            description="Offers what this Mac plays on its own port (5903). Viewers start with it off and hear it only after turning on the speaker in their client; sound is only captured while someone listens. Untick to keep this Mac's sound private. Needs macOS 13 or later.">
         <pkg-ref id="com.collabvnc.pkg.opt.audio"/>
     </choice>
 

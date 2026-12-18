@@ -1019,6 +1019,8 @@ struct Args {
     no_video: bool,
     /// Share this computer's sound on its own WebSocket (off unless asked).
     audio: bool,
+    /// `--audio` was given (so say so where sound can't be shared).
+    audio_explicit: bool,
     /// The audio stream's listen address.
     audio_listen: String,
     /// Mix the sound down to one channel: half the bandwidth.
@@ -1071,7 +1073,8 @@ fn parse_args() -> Result<Args> {
         video_fps: 30,
         video_kbps: 0,
         no_video: false,
-        audio: false,
+        audio: true,
+        audio_explicit: false,
         audio_listen: "0.0.0.0:5903".to_string(),
         audio_mono: false,
         web_port: 8080,
@@ -1144,7 +1147,11 @@ fn parse_args() -> Result<Args> {
                 }
                 args.video_preset = Some(v);
             }
-            "--audio" => args.audio = true,
+            "--audio" => {
+                args.audio = true;
+                args.audio_explicit = true;
+            }
+            "--no-audio" => args.audio = false,
             "--audio-listen" => {
                 args.audio_listen = it.next().context("--audio-listen needs a value")?
             }
@@ -1222,8 +1229,9 @@ fn parse_args() -> Result<Args> {
                      \x20 --video-preset <p>  picture setting to start with: sharpest (15 fps), sharp (30),\n\
                      \x20                     balanced (60, default), smooth (60, lighter), fastest (up to 120).\n\
                      \x20                     Viewers can change it while it runs; the last choice is kept\n\
-                     \x20 --audio             share this computer's sound with viewers, on its own port\n\
-                     \x20                     (Windows, macOS 13+; off by default; viewers turn it on with the speaker)\n\
+                     \x20 --no-audio          don't offer this computer's sound. By default it's offered on its\n\
+                     \x20                     own port (Windows, macOS 13+), captured only while a viewer listens;\n\
+                     \x20                     each viewer turns it on with the speaker button\n\
                      \x20 --audio-listen <a>  audio stream address (default 0.0.0.0:5903)\n\
                      \x20 --audio-mono        send the sound as one channel (half the bandwidth)\n\
                      \x20 --web-port <n>      browser web client HTTP port (default 8080)\n\
@@ -1354,14 +1362,16 @@ async fn start_video(args: &Args, security: &Arc<security::Security>) -> Option<
     }
 }
 
-/// Share the computer's sound on its own WebSocket, when `--audio` asks.
-/// Nothing is bound and no thread starts otherwise.
+/// Offer the computer's sound on its own WebSocket (unless `--no-audio`).
+/// Viewers start with it off; it's captured only while one listens.
 async fn start_audio(args: &Args, security: &Arc<security::Security>, hub: &Arc<Hub>) {
     if !args.audio {
         return;
     }
     if !cfg!(any(windows, target_os = "macos")) {
-        warn!("--audio: sharing sound isn't available on this platform yet");
+        if args.audio_explicit {
+            warn!("--audio: sharing sound isn't available on this platform yet");
+        }
         return;
     }
     // Everyone in the session hears about who is listening, and it's audited.
@@ -1382,7 +1392,7 @@ async fn start_audio(args: &Args, security: &Arc<security::Security>, hub: &Arc<
             #[cfg(not(any(windows, target_os = "macos")))]
             let _ = sink;
             info!(
-                "Audio stream: ws://{} (16-bit PCM, {}; captured only while someone listens)",
+                "Audio stream: ws://{} (16-bit PCM, {}; captured only while someone listens; --no-audio turns it off)",
                 args.audio_listen,
                 if args.audio_mono { "mono" } else { "stereo" }
             );

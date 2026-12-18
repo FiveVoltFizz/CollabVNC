@@ -355,22 +355,25 @@ RGBA→I420 and encodes with OpenH264 in software.
   busy/photographic areas are lossy. JPEG tiles keep full-resolution colour
   (4:4:4) at every quality, so coloured text and UI edges don't smear.
 
-## Audio stream: `--audio`
+## Audio stream (on offer by default; `--no-audio` to stop)
 
-Off unless you turn it on. With `--audio` the server shares this computer's
-sound (whatever its speakers or headphones are playing) on a WebSocket of its
-own, default port **5903** (`--audio-listen`). Viewers turn it on with the
-speaker button on the view bar, in the desktop client and in the browser; it's
-off for each viewer until they do.
+The server offers this computer's sound (whatever its speakers or headphones
+are playing) on a WebSocket of its own, default port **5903**
+(`--audio-listen`). It's off in every client: each viewer turns it on with the
+speaker button on the view bar, in the desktop client and in the browser, and
+nothing is captured until one does. `--no-audio` stops offering it: no port,
+no speaker button.
 
 ```powershell
-collabvnc-server --audio                 # stereo, port 5903
-collabvnc-server --audio --audio-mono    # one channel: half the bandwidth
-collabvnc-server --audio --audio-listen 0.0.0.0:6003
+collabvnc-server                         # sound on offer: stereo, port 5903
+collabvnc-server --audio-mono            # one channel: half the bandwidth
+collabvnc-server --audio-listen 0.0.0.0:6003
+collabvnc-server --no-audio              # don't offer this computer's sound
 ```
 
-The installers offer it too: "Share this Mac's sound" in the macOS
-installer's server options.
+In the macOS installer, "Share this Mac's sound" is ticked; untick it to
+start the server with `--no-audio`. (`--audio` is still accepted and changes
+nothing.)
 
 **It can't slow the picture down.** Audio has its own listener, its own
 broadcast channel and its own capture thread ("audio-capture"), on the CPU.
@@ -392,7 +395,8 @@ timing (99th-percentile gap 22 ms), with and without a listener.
   Recording permission the screen capture already needs ("Screen & System
   Audio Recording" on macOS 15). On macOS 12 the server says sound needs 13
   and carries on without it.
-- **Elsewhere:** not yet; `--audio` says so and the speaker stays hidden.
+- **Elsewhere:** not yet; the speaker stays hidden (and an explicit `--audio`
+  says so).
 - **Bandwidth:** 16-bit PCM: about 1.5 Mbit/s stereo at 48 kHz, 0.77 Mbit/s
   with `--audio-mono`, per listener, and nothing during silence. Fine on a LAN
   or Tailscale; a compressed codec (Opus) can come later behind the same
@@ -407,7 +411,7 @@ timing (99th-percentile gap 22 ms), with and without a listener.
   itself.
 
 Clients learn the port from the collaboration channel's `features` message
-(`audio_port`); a server without `--audio` leaves it out and the speaker
+(`audio_port`); a server with `--no-audio` leaves it out and the speaker
 button stays hidden.
 
 Wire protocol (per WebSocket connection):

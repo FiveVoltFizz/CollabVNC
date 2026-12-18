@@ -260,7 +260,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecClient} "The desktop app for viewing and controlling other computers, alone or together. Installs Microsoft's WebView2 runtime too if this PC doesn't have it."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "A CollabVNC shortcut on the desktop."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecServerGroup} "Shares this computer's screen, with chat, notes and drawing for everyone connected."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "Shares this computer's screen (ports 5900-5902, sound on 5903 with --audio, browser client on 8080). Runs in its own window; close it to stop sharing. Windows Firewall asks to allow it the first time. Includes the collabvnc command-line tool. The next pages offer a password, AI agents and commands."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "Shares this computer's screen (ports 5900-5902, sound offered on 5903 (viewers turn it on; --no-audio to stop offering it), browser client on 8080). Runs in its own window; close it to stop sharing. Windows Firewall asks to allow it the first time. Includes the collabvnc command-line tool. The next pages offer a password, AI agents and commands."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup} "Starts the server, minimised, every time you sign in to Windows."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
