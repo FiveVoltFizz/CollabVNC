@@ -1959,6 +1959,102 @@ function stopVideo() {
 // and refill; it gets more than 300 ms ahead (clocks drifting, a backlog) →
 // packets are dropped until it's back. Works in plain http:// pages too,
 // unlike AudioWorklet and WebCodecs.
+// ---------- The host's sound, through the app ----------
+//
+// A WebSocket the page opens itself doesn't get out of the Mac app's WebKit
+// view to another computer, while the app's own connections do. So in the
+// app the audio stream is opened by Rust (audio_bridge.rs), which hands each
+// message to the page as an `audio-bridge` event. BridgeSocket looks enough
+// like a WebSocket for AudioStream to use it unchanged.
+class BridgeSocket {
+  static open = new Map();     // id → socket
+  static early = new Map();    // id → events that came before its id was known
+  static listening = null;
+
+  static listen() {
+    if (!BridgeSocket.listening) {
+      const ev = window.__TAURI__ && window.__TAURI__.event;
+      BridgeSocket.listening = ev
+        ? ev.listen('audio-bridge', (e) => {
+            const p = e.payload || {};
+            const s = BridgeSocket.open.get(p.id);
+            if (s) { s.deliver(p); return; }
+            const q = BridgeSocket.early.get(p.id) || [];
+            if (q.length < 64) q.push(p);
+            BridgeSocket.early.set(p.id, q);
+          })
+        : Promise.reject(new Error('no app events'));
+    }
+    return BridgeSocket.listening;
+  }
+
+  static available() { return IN_APP && !!(window.__TAURI__ && window.__TAURI__.event) && (!!_invoke || findTauriBridge()); }
+
+  constructor(url) {
+    this.url = url;
+    this.id = 0;
+    this.readyState = 0; // CONNECTING
+    this.binaryType = 'arraybuffer';
+    this.onopen = this.onmessage = this.onerror = this.onclose = null;
+    BridgeSocket.listen()
+      .then(() => invoke('audio_open', { url }))
+      .then((id) => {
+        this.id = id;
+        if (this.readyState === 3) { invoke('audio_close', { id }).catch(() => {}); return; }
+        BridgeSocket.open.set(id, this);
+        const q = BridgeSocket.early.get(id) || [];
+        BridgeSocket.early.delete(id);
+        q.forEach((p) => this.deliver(p));
+      })
+      .catch((e) => this.deliver({ kind: 'error', data: String((e && e.message) || e) }));
+  }
+
+  deliver(p) {
+    if (this.readyState === 3) return;
+    switch (p.kind) {
+      case 'open':
+        this.readyState = 1;
+        if (this.onopen) this.onopen({});
+        break;
+      case 'text':
+        if (this.onmessage) this.onmessage({ data: p.data });
+        break;
+      case 'bin': {
+        const s = atob(p.data || '');
+        const b = new Uint8Array(s.length);
+        for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+        if (this.onmessage) this.onmessage({ data: b.buffer });
+        break;
+      }
+      case 'error':
+        this.finish();
+        if (this.onerror) this.onerror({ message: p.data || '' });
+        if (this.onclose) this.onclose({});
+        break;
+      case 'close':
+        this.finish();
+        if (this.onclose) this.onclose({});
+        break;
+    }
+  }
+
+  finish() {
+    this.readyState = 3;
+    if (this.id) BridgeSocket.open.delete(this.id);
+  }
+
+  send(text) {
+    if (this.readyState === 1 && this.id) invoke('audio_send', { id: this.id, text: String(text) }).catch(() => {});
+  }
+
+  close() {
+    if (this.readyState === 3) return;
+    const id = this.id;
+    this.finish();
+    if (id) invoke('audio_close', { id }).catch(() => {});
+  }
+}
+
 class AudioStream {
   constructor(url, ticket, opts) {
     this.url = url;
@@ -1966,6 +2062,8 @@ class AudioStream {
     this.onState = (opts && opts.onState) || (() => {});
     this.log = (opts && opts.log) || (() => {});
     this.volume = (opts && opts.volume != null) ? opts.volume : 1;
+    // Opens the stream: a WebSocket, or the app's stand-in for one.
+    this.socket = (opts && opts.socket) || ((url) => new WebSocket(url));
     this.ws = null;
     this.ctx = null;
     this.gain = null;
@@ -1983,7 +2081,7 @@ class AudioStream {
     this.closed = false;
     this.ensureContext(48000);
     let ws;
-    try { ws = new WebSocket(this.url); } catch (e) { this.fail('cannot open ' + this.url); return; }
+    try { ws = this.socket(this.url); } catch (e) { this.fail('cannot open ' + this.url); return; }
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     this.onState('connecting');
@@ -2005,7 +2103,9 @@ class AudioStream {
       }
       this.play(ev.data);
     };
-    ws.onerror = () => { if (ws === this.ws) this.fail('no audio stream at ' + this.url); };
+    ws.onerror = (e) => {
+      if (ws === this.ws) this.fail('no audio stream at ' + this.url + (e && e.message ? ' (' + e.message + ')' : ''));
+    };
     ws.onclose = () => { if (ws === this.ws && !this.closed) this.fail('audio stream closed'); };
   }
 
@@ -2126,6 +2226,8 @@ function startAudio(conn, s) {
   const a = new AudioStream('ws://' + host + ':' + s.audioPort, s.ticket, {
     volume: audioVolume,
     log,
+    // In the app, Rust opens the stream (see BridgeSocket).
+    socket: BridgeSocket.available() ? (url) => new BridgeSocket(url) : undefined,
     onState: (st, why) => {
       if (a !== audioStream) return;
       if (st === 'error') {

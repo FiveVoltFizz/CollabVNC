@@ -1597,6 +1597,8 @@ class AudioStream {
     this.onState = (opts && opts.onState) || (() => {});
     this.log = (opts && opts.log) || (() => {});
     this.volume = (opts && opts.volume != null) ? opts.volume : 1;
+    // Opens the stream: a WebSocket, or the app's stand-in for one.
+    this.socket = (opts && opts.socket) || ((url) => new WebSocket(url));
     this.ws = null;
     this.ctx = null;
     this.gain = null;
@@ -1614,7 +1616,7 @@ class AudioStream {
     this.closed = false;
     this.ensureContext(48000);
     let ws;
-    try { ws = new WebSocket(this.url); } catch (e) { this.fail('cannot open ' + this.url); return; }
+    try { ws = this.socket(this.url); } catch (e) { this.fail('cannot open ' + this.url); return; }
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     this.onState('connecting');
@@ -1636,7 +1638,9 @@ class AudioStream {
       }
       this.play(ev.data);
     };
-    ws.onerror = () => { if (ws === this.ws) this.fail('no audio stream at ' + this.url); };
+    ws.onerror = (e) => {
+      if (ws === this.ws) this.fail('no audio stream at ' + this.url + (e && e.message ? ' (' + e.message + ')' : ''));
+    };
     ws.onclose = () => { if (ws === this.ws && !this.closed) this.fail('audio stream closed'); };
   }
 
