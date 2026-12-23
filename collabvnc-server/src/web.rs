@@ -31,6 +31,8 @@ use tracing::{info, warn};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const WEB_JS: &str = include_str!("../web/web.js");
+// The module registry (Settings → Modules), shared with the desktop app.
+const MODULES_JS: &str = include_str!("../../dist/modules.js");
 // The app icon (tab / bookmark / home-screen) and the logo mark the page draws
 // as a mask in its theme colour.
 const FAVICON_ICO: &[u8] = include_bytes!("../web/favicon.ico");
@@ -198,6 +200,7 @@ async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>,
                 .into_bytes(),
         ),
         "/web.js" => ("application/javascript", WEB_JS.as_bytes().to_vec()),
+        "/modules.js" => ("application/javascript", MODULES_JS.as_bytes().to_vec()),
         "/themes.json" => ("application/json", themes.json.clone().into_bytes()),
         "/favicon.ico" => ("image/x-icon", FAVICON_ICO.to_vec()),
         "/icon.png" => ("image/png", ICON_PNG.to_vec()),

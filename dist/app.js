@@ -96,11 +96,16 @@ function onThemeChanged() {
   syncWindowFrame();
 }
 
-// Troubleshooting switch (persisted): hardware H.264 decode via WebCodecs can
-// crash the WebView2 GPU process on some GPUs/drivers — the kind of failure
-// that only appears on certain machines. When set, the expanded view skips the
-// video pipeline and stays on the frame:// transport. Toggle from the ⋯ menu.
-let videoDisabled = localStorage.getItem('collabvnc.noVideo') === '1';
+// The HD video module (Settings): hardware H.264 decode via WebCodecs can crash
+// the WebView2 GPU process on some GPUs/drivers, the kind of failure that only
+// appears on certain machines. Off, the expanded view skips the video pipeline
+// and stays on the frame:// transport. It used to be a ⋯ menu switch of its
+// own ('collabvnc.noVideo'); a viewer who had it set keeps video off.
+if (localStorage.getItem('collabvnc.noVideo') === '1') {
+  CollabModules.setEnabled('video', false);
+  localStorage.removeItem('collabvnc.noVideo');
+}
+function videoDisabled() { return !CollabModules.enabled('video'); }
 
 function toast(msg, kind, ms) {
   const t = document.createElement('div');
@@ -253,10 +258,17 @@ let zoom = 1, panX = 0, panY = 0;
 let fitView = true; // true = fit/fill-to-window (re-fills on resize); false = manual zoom
 let panMode = false;
 let panning = null; // { startX, startY, baseX, baseY } while dragging the view
-// `zoom` is the scale relative to the server's NATIVE resolution: 1.0 = 100%
-// = one server pixel per screen pixel. "Fit to window" is whatever scale the
-// canvas is actually displayed at (often < 100%), tracked via fitScale().
+// `zoom` is CSS px per server pixel. What the user sees as a percentage is per
+// DEVICE pixel (zoomPct): 100% = one server pixel on one real screen pixel, so
+// on a Retina display 100% is zoom 0.5. Counting CSS px instead drew a 1080p
+// host twice its true size, stretched and blurry, at "100%". "Fit to window" is
+// whatever scale the canvas is actually displayed at, tracked via fitScale().
 const ZOOM_MAX = 8;
+// The lowest percentage that can be typed in (the buttons stop at fit or 100%).
+const ZOOM_PCT_MIN = 10, ZOOM_PCT_MAX = 800;
+function pxRatio() { return window.devicePixelRatio || 1; }
+function zoomPct(z = zoom) { return z * pxRatio() * 100; }
+function zoomFromPct(pct) { return pct / 100 / pxRatio(); }
 
 // Expanded-view layout: true = "collaboration view" (screen scaled with the
 // chat/notes/files sidebar docked beside it), false = fill the whole window.
@@ -1058,15 +1070,8 @@ function openAppMenu() {
     if (expandedConn) runTour(sessionTourSteps().filter((s) => !collabOff || !s.collab));
     else runTour(appTourSteps());
   });
+  mk('Settings…', openSettings);
   mk('Debug log', () => { $('debugDrawer').hidden = !$('debugDrawer').hidden; });
-  mk((videoDisabled ? '☑' : '☐') + ' Disable H.264 video (fixes some crashes)', () => {
-    videoDisabled = !videoDisabled;
-    localStorage.setItem('collabvnc.noVideo', videoDisabled ? '1' : '0');
-    if (videoDisabled) stopVideo();
-    toast(videoDisabled
-      ? 'H.264 video disabled. Re-open a session full-size to test.'
-      : 'H.264 video re-enabled.', 'success');
-  });
 
   document.body.appendChild(menuEl);
   const mr = menuEl.getBoundingClientRect();
@@ -1728,11 +1733,8 @@ function openExpand(connId) {
   refreshMonitors();
   // A plain VNC server has no collab hub: show none of the collab UI, from the
   // first frame (connect found out whether there is one).
+  // It sets up the Terminal tab too (servers that allow commands).
   setCollabAvailable(!!s.collab);
-  // The Terminal tab, for servers that allow commands.
-  $('termTab').hidden = !s.commands;
-  const activeTab = document.querySelector('.sidebar-tabs .tab.active');
-  if (activeTab && activeTab.dataset.tab === 'term') activateSidebarTab(s.commands ? 'term' : 'chat');
   annoStrokes = [];
   curStroke = null;
   setDrawMode(false);
@@ -1768,7 +1770,7 @@ function openExpand(connId) {
   // Try the low-latency H.264 pipeline; frame:// keeps running as fallback.
   log('expand sid ' + s.sid + ': fb ' + s.fbW + 'x' + s.fbH +
       ', canvas ' + bigCanvas.width + 'x' + bigCanvas.height +
-      ', browserDecode=' + !!s.browserDecode + ', video=' + (videoDisabled ? 'off' : 'on'));
+      ', browserDecode=' + !!s.browserDecode + ', video=' + (videoDisabled() ? 'off' : 'on'));
   startVideo(conn, s);
   // The host's sound, on its own socket, if it was on last time.
   if (s.audioPort && audioOn.has(conn.id)) startAudio(conn, s);
@@ -1824,8 +1826,8 @@ const videoSoftwareOnly = new Set();
 /// silently and leaves the frame:// path running if anything is unavailable.
 function startVideo(conn, s) {
   stopVideo();
-  if (videoDisabled) {
-    log('H.264 video disabled (troubleshooting) — using frame:// transport');
+  if (videoDisabled()) {
+    log('HD video module is off — using frame:// transport');
     return;
   }
   if (typeof window.VideoDecoder === 'undefined' || typeof window.EncodedVideoChunk === 'undefined') {
@@ -2203,7 +2205,7 @@ function saveAudioOn() { localStorage.setItem('collabvnc.audioOn', JSON.stringif
 
 function updateAudioUI() {
   const s = expandedSession();
-  const avail = !!(s && s.audioPort);
+  const avail = !!(s && s.audioPort) && CollabModules.enabled('audio');
   const on = avail && !!audioStream;
   const btn = $('audioBtn'), vol = $('audioVol');
   btn.hidden = !avail;
@@ -2217,7 +2219,7 @@ function updateAudioUI() {
 /// can't (no audio from this server, or it's this computer).
 function startAudio(conn, s) {
   stopAudio();
-  if (!conn || !s || !s.audioPort) return false;
+  if (!conn || !s || !s.audioPort || !CollabModules.enabled('audio')) return false;
   if (isLoopback(conn.host)) {
     toast("This is this computer: its sound would loop back into itself, so it isn't played here");
     return false;
@@ -2776,8 +2778,9 @@ function fitScale() {
   const disp = bigCanvas.offsetWidth;
   return disp > 0 ? disp / bigCanvas.width : 1;
 }
-// Smallest allowed zoom: you can't zoom out past "fit".
-function zoomMin() { return Math.min(1, fitScale()); }
+// Smallest zoom the buttons and the wheel go to: "fit", or true 100% when that's
+// smaller (a small host on a Retina display fits at more than 100%).
+function zoomMin() { return Math.min(1, fitScale(), zoomFromPct(100)); }
 // The actual CSS transform multiplier applied on top of the fitted layout.
 function transformScale() { return zoom / fitScale(); }
 
@@ -2819,7 +2822,10 @@ function applyTransform() {
   const t = transformScale();
   wrap.style.transform = `translate(${panX}px, ${panY}px) scale(${t})`;
   const lvl = $('zoomLevel');
-  if (lvl) lvl.textContent = Math.round(zoom * 100) + '%';
+  if (lvl && document.activeElement !== lvl) lvl.value = Math.round(zoomPct()) + '%';
+  // At exactly 100% each server pixel lands on one screen pixel: sample it
+  // nearest-neighbour, so a half-pixel offset can't soften it.
+  bigCanvas.classList.toggle('pixel-exact', Math.abs(zoomPct() - 100) < 0.2);
   // Fit to window is lit while the view is fitted; a manual zoom turns it off.
   updateViewButtons();
   // Pan only matters when the view is larger than the stage (transform > 1).
@@ -2929,10 +2935,11 @@ function wireZoomScrollbar(thumbId, scrollId, horizontal) {
   });
 }
 
-/// Set zoom (native-relative), keeping the screen point (cx, cy) fixed (focal).
-function setZoom(next, cx, cy) {
+/// Set zoom (CSS px per server pixel), keeping the screen point (cx, cy) fixed
+/// (focal). `floor` is the lowest it may go: fit or 100% unless given.
+function setZoom(next, cx, cy, floor = zoomMin()) {
   fitView = false; // user chose an explicit zoom → stop auto-refilling on resize
-  const z = Math.max(zoomMin(), Math.min(ZOOM_MAX, next));
+  const z = Math.max(floor, Math.min(ZOOM_MAX, next));
   const wrap = $('canvasWrap');
   if (wrap && cx !== undefined) {
     const fit = fitScale();
@@ -2944,8 +2951,35 @@ function setZoom(next, cx, cy) {
     panY += localY * (tOld - tNew);
   }
   zoom = z;
-  if (transformScale() <= 1.0001) { panX = 0; panY = 0; }
+  // A view no bigger than the stage sits in its centre (with the transform's
+  // origin at the top-left, a smaller one needs a pan to get there).
+  if (transformScale() <= 1.0001) centerView();
   applyTransform();
+}
+
+function centerView() {
+  const t = transformScale();
+  panX = (bigCanvas.offsetWidth || bigCanvas.width) * (1 - t) / 2;
+  panY = (bigCanvas.offsetHeight || bigCanvas.height) * (1 - t) / 2;
+}
+
+// Zoom to a percentage (per screen pixel) about the view's centre. A typed
+// value may go below fit; the buttons and the wheel stop there.
+function zoomToPct(pct, typed = false) {
+  const z = zoomFromPct(Math.max(ZOOM_PCT_MIN, Math.min(ZOOM_PCT_MAX, pct)));
+  const wrap = $('canvasWrap');
+  const floor = typed ? Math.min(zoomMin(), z) : zoomMin();
+  if (!wrap) { setZoom(z, undefined, undefined, floor); return; }
+  const r = wrap.getBoundingClientRect();
+  setZoom(z, r.left + r.width / 2, r.top + r.height / 2, floor);
+}
+
+// The +/− buttons step to the next multiple of 25%.
+function zoomStep(dir) {
+  const pct = zoomPct();
+  const next = dir > 0 ? (Math.floor(pct / 25 + 1e-6) + 1) * 25
+                       : (Math.ceil(pct / 25 - 1e-6) - 1) * 25;
+  zoomToPct(next);
 }
 
 // "Fit" fills the available area in BOTH windowed and fullscreen modes —
@@ -2957,11 +2991,7 @@ function resetZoom() {
   zoom = fillZoom();
   // Center the (possibly upscaled) view. With transform-origin 0,0 and the
   // wrap flex-centered at its layout size, this pan re-centers after scaling.
-  const t = transformScale();
-  const w = bigCanvas.offsetWidth || bigCanvas.width;
-  const h = bigCanvas.offsetHeight || bigCanvas.height;
-  panX = w * (1 - t) / 2;
-  panY = h * (1 - t) / 2;
+  centerView();
   applyTransform();
 }
 
@@ -2973,16 +3003,8 @@ function fitToWindow() {
   else resetZoom();
 }
 
-// "100%" — native 1:1 server resolution (may overflow the stage → pannable).
-function zoomNative() {
-  const wrap = $('canvasWrap');
-  if (wrap) {
-    const r = wrap.getBoundingClientRect();
-    setZoom(1, r.left + r.width / 2, r.top + r.height / 2);
-  } else {
-    setZoom(1);
-  }
-}
+// "100%" — one server pixel per screen pixel (may overflow the stage → pannable).
+function zoomNative() { zoomToPct(100); }
 
 function setPanMode(on) {
   panMode = on && transformScale() > 1.0001;
@@ -2996,13 +3018,9 @@ function setPanMode(on) {
 function wireZoomControls() {
   const inBtn = $('zoomInBtn'), outBtn = $('zoomOutBtn');
   const panBtn = $('zoomPanBtn'), resetBtn = $('zoomResetBtn'), nativeBtn = $('zoomNativeBtn');
-  const wrap = $('canvasWrap');
-  const focal = () => {
-    const r = wrap.getBoundingClientRect();
-    return [r.left + r.width / 2, r.top + r.height / 2];
-  };
-  if (inBtn) inBtn.addEventListener('click', () => { const [x, y] = focal(); setZoom(zoom + 0.25, x, y); });
-  if (outBtn) outBtn.addEventListener('click', () => { const [x, y] = focal(); setZoom(zoom - 0.25, x, y); });
+  if (inBtn) inBtn.addEventListener('click', () => zoomStep(1));
+  if (outBtn) outBtn.addEventListener('click', () => zoomStep(-1));
+  wireZoomEntry();
   if (panBtn) panBtn.addEventListener('click', () => setPanMode(!panMode));
   if (nativeBtn) nativeBtn.addEventListener('click', zoomNative);
   wireZoomScrollbar('zoomThumbH', 'zoomScrollH', true);
@@ -3016,9 +3034,39 @@ function wireZoomControls() {
     // resize instead of keeping the stale scale (which looked "off"). A manual
     // zoom is preserved; just re-clamp its pan to the new bounds.
     if (isFullscreen() || fitView) { resetZoom(); return; }
-    zoom = Math.max(zoomMin(), Math.min(ZOOM_MAX, zoom));
+    zoom = Math.max(zoomFromPct(ZOOM_PCT_MIN), Math.min(ZOOM_MAX, zoom));
+    if (transformScale() <= 1.0001) centerView();
     applyTransform();
   });
+}
+
+// The zoom readout is also where a zoom is typed: click it, enter a percentage
+// ("135" or "135%") and press Return. Up/Down nudge it by 1% (Shift: 10%);
+// Escape or clicking away without a number puts the current zoom back.
+function wireZoomEntry() {
+  const lvl = $('zoomLevel');
+  if (!lvl) return;
+  const show = () => { lvl.value = Math.round(zoomPct()) + '%'; };
+  const apply = () => {
+    const pct = parseFloat(String(lvl.value).replace('%', '').replace(',', '.'));
+    if (isFinite(pct) && pct > 0) zoomToPct(pct, true);
+    show();
+  };
+  lvl.addEventListener('focus', () => { lvl.value = String(Math.round(zoomPct())); lvl.select(); });
+  lvl.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); apply(); lvl.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); show(); lvl.blur(); }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const step = (e.shiftKey ? 10 : 1) * (e.key === 'ArrowUp' ? 1 : -1);
+      const cur = parseFloat(lvl.value) || Math.round(zoomPct());
+      zoomToPct(Math.round(cur) + step, true);
+      lvl.value = String(Math.round(zoomPct()));
+      lvl.select();
+    }
+  });
+  lvl.addEventListener('blur', apply);
 }
 
 // ---------- The session toolbar: docked to an edge, or floating ----------
@@ -3257,6 +3305,7 @@ function updateViewButtons() {
 function setSidebarOpen(open, refit = true) {
   document.body.classList.toggle('sidebar-closed', !open);
   $('collabBtn').classList.toggle('active', open);
+  $('termBtn').classList.toggle('active', open && activeSidebarTab() === 'term');
   if (refit && expandedConn && fitView) resetZoom(); // measures the new layout
 }
 function sidebarOpen() { return !document.body.classList.contains('sidebar-closed'); }
@@ -3844,23 +3893,98 @@ function showViewers(users, agents) {
 
 // Show/hide the collaboration controls based on whether a collabvnc-server hub
 // is present. Against a plain VNC server there's no hub, so we hide chat, notes,
-// draw and files entirely (and exit any of those modes).
+// draw and files entirely (and exit any of those modes). The Collaboration
+// module, switched off in Settings, does the same with a hub there, except that
+// the side panel stays for the terminal.
 let collabOff = false;
+let collabHub = false; // the open session's server has a collab hub
 function setCollabAvailable(available) {
-  const off = !available;
-  document.body.classList.toggle('collab-off', off);
-  collabOff = off;
-  if (!off) return;
-  // Leave any collab mode and close the panel. The collaboration view goes
-  // too, but stays the connection's saved layout for when it has a hub again.
+  collabHub = !!available;
+  document.body.classList.toggle('collab-off', !collabHub);
+  const wasOff = collabOff;
+  collabOff = !collabHub || !CollabModules.enabled('collab');
+  updateTermUI();
+  if (!collabOff) {
+    // Switched back on during a session: catch up on what it missed.
+    if (wasOff && expandedConn) { refreshStrokes(); loadCollab(); refreshChat(); }
+    return;
+  }
+  // Leave any collab mode and close the panel, unless it's showing the
+  // terminal. The collaboration view goes too, but stays the connection's
+  // saved layout for when it has a hub again.
   if (noteMode) setNoteMode(false);
   if (drawMode) setDrawMode(false);
+  if (collabHub && sidebarOpen() && activeSidebarTab() === 'term' && terminalAvailable()) return;
+  closeSidePanel();
+}
+function closeSidePanel() {
   setSidebarOpen(false, false);
   if (layoutScaled) {
     layoutScaled = false;
     applyLayout();
     if (expandedConn) resetZoom();
   }
+}
+function activeSidebarTab() {
+  const t = document.querySelector('.sidebar-tabs .tab.active');
+  return t ? t.dataset.tab : '';
+}
+
+// The Terminal: for servers that allow commands, while the Terminal module is
+// on. Its tab is in the side panel; with Collaboration off (and so no
+// Collaborate button), a Terminal button in the session bar opens the panel.
+function terminalAvailable() {
+  const s = expandedSession();
+  return !!(s && s.commands) && CollabModules.enabled('terminal');
+}
+function updateTermUI() {
+  const avail = terminalAvailable();
+  $('termTab').hidden = !avail;
+  $('termBtn').hidden = !(avail && collabHub && !CollabModules.enabled('collab'));
+  if (!avail && activeSidebarTab() === 'term') {
+    if (collabOff) closeSidePanel();
+    else activateSidebarTab('chat');
+  }
+  $('termBtn').classList.toggle('active', sidebarOpen() && activeSidebarTab() === 'term');
+}
+// ---------- Settings: turn modules on or off (see modules.js) ----------
+function openSettings() {
+  CollabModules.renderList($('moduleList'), 'app');
+  $('settingsModal').hidden = false;
+  $('settingsDoneBtn').focus();
+}
+function closeSettings() { $('settingsModal').hidden = true; }
+function wireSettings() {
+  $('settingsBtn').addEventListener('click', openSettings);
+  $('settingsDoneBtn').addEventListener('click', closeSettings);
+  $('settingsModal').addEventListener('click', (e) => { if (e.target === $('settingsModal')) closeSettings(); });
+  $('settingsModal').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSettings(); }
+  });
+  // What switching a module does to the open session, straight away.
+  CollabModules.onChange((id, on) => {
+    const conn = expandedConn ? findConn(expandedConn) : null;
+    const s = expandedSession();
+    if (id === 'video') {
+      if (!on) stopVideo();
+      else if (conn && s) startVideo(conn, s);
+    } else if (id === 'audio') {
+      if (!on) stopAudio();
+      else if (conn && s && s.audioPort && audioOn.has(conn.id)) startAudio(conn, s);
+      updateAudioUI();
+    } else if (id === 'collab') {
+      if (expandedConn) setCollabAvailable(collabHub);
+    } else if (id === 'terminal') {
+      updateTermUI();
+    }
+  });
+}
+
+function toggleTermPanel() {
+  if (sidebarOpen() && activeSidebarTab() === 'term') { setLayoutScaled(false); updateTermUI(); return; }
+  activateSidebarTab('term');
+  if (!sidebarOpen()) setLayoutScaled(true);
+  updateTermUI();
 }
 function stopChatPolling() {
   if (chatTimer) { clearInterval(chatTimer); chatTimer = null; }
@@ -4232,6 +4356,7 @@ function activateSidebarTab(name) {
   document.body.classList.toggle('sidebar-wide', name === 'term');
   if (name === 'files') ftOpenPanel();
   if (name === 'term') termOpenPanel();
+  $('termBtn').classList.toggle('active', name === 'term' && sidebarOpen());
 }
 
 // ============================================================
@@ -5328,6 +5453,8 @@ document.addEventListener('DOMContentLoaded', () => {
   $('addNoteBtn').addEventListener('click', () => setNoteMode(!noteMode));
   $('drawModeBtn').addEventListener('click', () => setDrawMode(!drawMode));
   $('collabBtn').addEventListener('click', () => setLayoutScaled(!sidebarOpen()));
+  $('termBtn').addEventListener('click', toggleTermPanel);
+  wireSettings();
   $('sidebarHideBtn').addEventListener('click', () => setLayoutScaled(false));
   $('cadBtn').addEventListener('click', sendCtrlAltDel);
   $('deskPrevBtn').addEventListener('click', () => switchDesktop(-1));

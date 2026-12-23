@@ -975,7 +975,8 @@ function handleCollab(line) {
       const i = chat.findIndex((c) => c.id === m.msg.id);
       if (i >= 0) { chat[i] = m.msg; renderChat(); break; }
       chat.push(m.msg); renderChat();
-      if ($('panel').classList.contains('hidden') && m.msg.author !== myName()) bumpUnread();
+      if ($('panel').classList.contains('hidden') && m.msg.author !== myName() &&
+          CollabModules.enabled('collab')) bumpUnread();
       break;
     }
     case 'note': {
@@ -1364,6 +1365,7 @@ function renderNotesList() {
 }
 
 function setNoteMode(on) {
+  if (on && !CollabModules.enabled('collab')) on = false; // the Collaboration module is off
   noteMode = on;
   if (on) setDrawMode(false);
   $('vbNote').classList.toggle('active', on);
@@ -1401,6 +1403,7 @@ function renderStrokes() {
   draw(curStroke);
 }
 function setDrawMode(on) {
+  if (on && !CollabModules.enabled('collab')) on = false; // the Collaboration module is off
   drawMode = on;
   if (on) setNoteMode(false);
   $('vbDraw').classList.toggle('active', on);
@@ -1750,7 +1753,7 @@ function updateAudioUI() {
 
 function startAudio() {
   stopAudio();
-  if (!audioPort) return;
+  if (!audioPort || !CollabModules.enabled('audio')) return;
   if (/^(localhost|127\.|\[?::1\]?$)/i.test(location.hostname)) {
     toast("This is the host itself: its sound would loop back into itself, so it isn't played here");
     return;
@@ -1912,6 +1915,37 @@ $('vbCollab').addEventListener('click', () => panelButton(() => panelTab !== 'fi
 $('vbFiles').addEventListener('click', () => panelButton(() => panelTab === 'files', 'files'));
 $('panelClose').addEventListener('click', () => togglePanel(false));
 
+// ---------- Settings: turn modules on or off (see /modules.js) ----------
+function openSettings() {
+  CollabModules.renderList($('moduleList'), 'web');
+  $('settingsOverlay').hidden = false;
+  $('settingsDone').focus();
+}
+function closeSettings() { $('settingsOverlay').hidden = true; }
+$('vbSettings').addEventListener('click', openSettings);
+$('settingsDone').addEventListener('click', closeSettings);
+$('settingsOverlay').addEventListener('click', (e) => { if (e.target === $('settingsOverlay')) closeSettings(); });
+$('settingsOverlay').addEventListener('keydown', (e) => {
+  e.stopPropagation(); // never a key for the host
+  if (e.key === 'Escape') { e.preventDefault(); closeSettings(); }
+});
+// What switching a module does here, straight away. With Collaboration off the
+// panel stays for the terminal; with the Terminal off it goes back to chat.
+function panelOpen() { return !$('panel').classList.contains('hidden'); }
+CollabModules.onChange((id, on) => {
+  if (id === 'collab' && !on) {
+    setNoteMode(false);
+    setDrawMode(false);
+    if (panelOpen() && panelTab !== 'term') togglePanel(false);
+  } else if (id === 'audio') {
+    if (!on) stopAudio();
+    updateAudioUI();
+  } else if (id === 'terminal' && !on && panelTab === 'term') {
+    if (CollabModules.enabled('collab')) activateTab('chat');
+    else togglePanel(false);
+  }
+});
+
 // Mobile chat bubble: draggable launcher (tap toggles the collab panel).
 (function () {
   const cb = document.getElementById('chatBubble');
@@ -2042,7 +2076,15 @@ $('ftFile').addEventListener('change', (e) => { const f = e.target.files && e.ta
 
 // ---------- View scaling (Fit / native / zoom) ----------
 
+// `zoom` is CSS px per framebuffer pixel. The percentage shown and typed is per
+// DEVICE pixel: 100% = one host pixel on one real screen pixel, so on a Retina
+// display 100% is zoom 0.5. Counting CSS px drew a 1080p host twice its true
+// size, stretched and blurry, at "100%".
 let zoom = 1, fitMode = true;
+const ZOOM_PCT_MIN = 10, ZOOM_PCT_MAX = 800;
+function pxRatio() { return window.devicePixelRatio || 1; }
+function zoomFromPct(pct) { return pct / 100 / pxRatio(); }
+function viewPct() { return (fitMode ? currentScale() : zoom) * pxRatio() * 100; }
 
 function applyScale() {
   if (fitMode) {
@@ -2065,15 +2107,33 @@ function applyScale() {
   }
   // Lit while the view is fitted to the window; a manual zoom turns it off.
   document.getElementById('vbFit').classList.toggle('active', fitMode);
+  // At exactly 100% each host pixel lands on one screen pixel: sample it
+  // nearest-neighbour, so a half-pixel offset can't soften it.
+  canvas.classList.toggle('pixel-exact', Math.abs(viewPct() - 100) < 0.2);
   updateLevel();
 }
 function currentScale() { return canvas.width ? canvas.clientWidth / canvas.width : 1; }
 function updateLevel() {
-  const pct = fitMode ? Math.round(currentScale() * 100) : Math.round(zoom * 100);
+  const pct = Math.round(viewPct());
   const el = document.getElementById('vbLevel');
-  if (el) el.textContent = (isFinite(pct) ? pct : 100) + '%';
+  if (el && document.activeElement !== el) el.value = (isFinite(pct) ? pct : 100) + '%';
 }
-function setZoom(z) { fitMode = false; zoom = Math.max(0.1, Math.min(8, z)); applyScale(); }
+function setZoom(z) {
+  fitMode = false;
+  zoom = Math.max(zoomFromPct(ZOOM_PCT_MIN), Math.min(zoomFromPct(ZOOM_PCT_MAX), z));
+  applyScale();
+}
+// Zoom to a percentage, keeping the middle of the view where it is.
+function zoomToPct(pct) {
+  const r = stage.getBoundingClientRect();
+  zoomAtPoint(zoomFromPct(pct), r.left + r.width / 2, r.top + r.height / 2);
+}
+// The +/− buttons step to the next multiple of 25%.
+function zoomStep(dir) {
+  const pct = viewPct();
+  zoomToPct(dir > 0 ? (Math.floor(pct / 25 + 1e-6) + 1) * 25
+                    : Math.max(25, (Math.ceil(pct / 25 - 1e-6) - 1) * 25));
+}
 // Zoom to `z`, keeping the screen point (cx, cy) anchored under the fingers.
 function zoomAtPoint(z, cx, cy) {
   const before = canvas.getBoundingClientRect();
@@ -2247,9 +2307,34 @@ vbGrip.addEventListener('keydown', (e) => {
 });
 document.body.dataset.dock = barDock; // the saved edge (setBarDock needs the map, declared below)
 document.getElementById('vbFit').addEventListener('click', () => { fitMode = true; applyScale(); });
-document.getElementById('vbNative').addEventListener('click', () => setZoom(1));
-document.getElementById('vbIn').addEventListener('click', () => setZoom((fitMode ? currentScale() : zoom) + 0.25));
-document.getElementById('vbOut').addEventListener('click', () => setZoom((fitMode ? currentScale() : zoom) - 0.25));
+document.getElementById('vbNative').addEventListener('click', () => zoomToPct(100));
+document.getElementById('vbIn').addEventListener('click', () => zoomStep(1));
+document.getElementById('vbOut').addEventListener('click', () => zoomStep(-1));
+// The zoom readout is also where a zoom is typed: click it, enter a percentage
+// ("135" or "135%") and press Return. Up/Down nudge it by 1% (Shift: 10%);
+// Escape or clicking away without a number puts the current zoom back.
+(() => {
+  const lvl = document.getElementById('vbLevel');
+  const apply = () => {
+    const pct = parseFloat(String(lvl.value).replace('%', '').replace(',', '.'));
+    if (isFinite(pct) && pct > 0) zoomToPct(pct);
+    lvl.value = Math.round(viewPct()) + '%';
+  };
+  lvl.addEventListener('focus', () => { lvl.value = String(Math.round(viewPct())); lvl.select(); });
+  lvl.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); apply(); lvl.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); lvl.value = Math.round(viewPct()) + '%'; lvl.blur(); }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const step = (e.shiftKey ? 10 : 1) * (e.key === 'ArrowUp' ? 1 : -1);
+      zoomToPct(Math.round(parseFloat(lvl.value) || viewPct()) + step);
+      lvl.value = String(Math.round(viewPct()));
+      lvl.select();
+    }
+  });
+  lvl.addEventListener('blur', apply);
+})();
 window.addEventListener('resize', () => { if (fitMode) applyScale(); });
 
 // ---------- Monitor selector ----------

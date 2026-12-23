@@ -211,6 +211,7 @@
   /* Down a side: icons only (names stay in the tooltips), and the dividers
      turn horizontal. */
   body[data-dock="left"] #viewbar .vb-label, body[data-dock="right"] #viewbar .vb-label { display: none; }
+  body[data-dock="left"] #vbLevel, body[data-dock="right"] #vbLevel { width: 34px; font-size: 10px; }
   body[data-dock="left"] .vb-mon > svg, body[data-dock="right"] .vb-mon > svg { display: inline; }
   body[data-dock="left"] .vb-sep, body[data-dock="right"] .vb-sep { width: 18px; height: 1px; margin: 3px 0; }
   /* The display picker becomes a button the size of the others: the icon, with
@@ -295,7 +296,16 @@
       border: 1px solid rgba(255,255,255,0.14); }
     .osk-key { height: 38px; font-size: 14px; }
   }
-  #vbLevel { min-width: 42px; text-align: center; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #vbLevel {
+    width: 46px; height: 26px; padding: 0; box-sizing: border-box;
+    border: 1px solid transparent; border-radius: 6px; background: transparent;
+    font: inherit; font-size: 12px; text-align: center; color: var(--dim);
+    font-variant-numeric: tabular-nums; cursor: text;
+  }
+  #vbLevel:hover { border-color: var(--border-strong); }
+  #vbLevel:focus { outline: none; border-color: var(--accent); color: var(--text); background: var(--field1); }
+  /* Exactly 100%: one host pixel per screen pixel, sampled without smoothing. */
+  canvas.pixel-exact { image-rendering: pixelated; }
   .vb-sep { width: 1px; height: 18px; background: var(--border-strong); margin: 0 3px; }
   .vb-sep.hidden { display: none; }
   /* Desktop switcher: ‹ Desktop › reads as one control, so no gaps inside. */
@@ -487,6 +497,40 @@
     padding: 20px 20px 16px; width: min(340px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 10px;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45); }
   #loginForm h2 { margin: 0; font-size: 16px; }
+  /* Settings: modules (see /modules.js) */
+  #settingsOverlay { position: fixed; inset: 0; z-index: 900; display: flex; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, 0.55); }
+  #settingsCard { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px 18px 14px; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45); user-select: text; -webkit-user-select: text; }
+  #settingsCard h2 { font-size: 16px; margin-bottom: 10px; }
+  #settingsCard h3 { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); margin-bottom: 4px; }
+  .settings-note { font-size: 12px; color: var(--dim); line-height: 1.45; margin-bottom: 8px; }
+  .settings-actions { display: flex; justify-content: flex-end; }
+  .mod-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-sm); margin-bottom: 12px; }
+  .mod-row { display: flex; align-items: center; gap: 14px; padding: 10px 12px; }
+  .mod-row + .mod-row { border-top: 1px solid var(--border); }
+  .mod-row.mod-unavailable { opacity: 0.5; }
+  .mod-text { flex: 1; min-width: 0; }
+  .mod-head { display: flex; align-items: center; gap: 7px; }
+  .mod-name { font-size: 13px; font-weight: 600; }
+  .mod-chip { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: var(--surface); color: var(--dim); }
+  .mod-desc { font-size: 11.5px; color: var(--dim); line-height: 1.4; margin-top: 3px; }
+  .mod-switch { position: relative; flex: none; width: 34px; height: 20px; cursor: pointer; }
+  .mod-switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+  .mod-track { position: absolute; inset: 0; border-radius: 99px; background: var(--border-strong); transition: background 0.15s; pointer-events: none; }
+  .mod-track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--text); transition: transform 0.15s; }
+  .mod-switch input:checked + .mod-track { background: var(--accent); }
+  .mod-switch input:checked + .mod-track::after { transform: translateX(14px); background: var(--on-accent); }
+  .mod-switch input:focus-visible + .mod-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .mod-switch input:disabled { cursor: default; }
+  /* A module switched off takes its controls with it. */
+  body.module-off-collab #vbNote, body.module-off-collab #vbDraw, body.module-off-collab #vbCollab,
+  body.module-off-collab #vbFiles, body.module-off-collab #vbCollabSep, body.module-off-collab #chatBubble,
+  body.module-off-collab #anno, body.module-off-collab #notes, body.module-off-collab .presence,
+  body.module-off-collab .panel-head .tab:not([data-tab="term"]) { display: none !important; }
+  body.module-off-audio #vbAudio, body.module-off-audio #vbAudioVol { display: none !important; }
+  body.module-off-terminal #vbTerm, body.module-off-terminal #termTab { display: none !important; }
   #loginForm p { margin: 0; font-size: 13px; opacity: 0.75; }
   #loginPw { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: inherit; }
   #loginErr { min-height: 1.2em; font-size: 12.5px; color: #ff6b6b; }
@@ -668,7 +712,8 @@
       <span class="vb-sep"></span>
       <button class="vbtn" id="vbFit" title="Fit the remote screen to the window (keeps fitting as the window resizes)"><svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="M7 9l3 3-3 3M17 9l-3 3 3 3"/></svg><span class="vb-label">Fit to window</span></button>
       <button class="vbtn" id="vbOut" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
-      <span id="vbLevel">100%</span>
+      <input id="vbLevel" type="text" inputmode="decimal" value="100%" spellcheck="false" autocomplete="off"
+             title="Zoom: click to type a percentage (100% = one host pixel per screen pixel)" aria-label="Zoom percentage">
       <button class="vbtn" id="vbIn" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
       <button class="vbtn" id="vbNative" title="Native 100% (1:1 server pixels)">1:1</button>
       <button class="vbtn" id="vbFull" title="Fill the whole display" aria-label="Fullscreen"><svg class="ic-enter" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9 20.5h6"/></svg><svg class="ic-exit" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9 20.5h6"/><rect x="7.5" y="8" width="9" height="6" rx="1"/></svg></button>
@@ -700,6 +745,7 @@
       <button class="vbtn" id="vbCollab" title="Chat and notes, docked beside the screen"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="vb-label">Chat</span><span class="badge" id="collabBadge">0</span><span class="viewers-count" id="viewersCount" hidden>0</span></button>
       <button class="vbtn" id="vbFiles" title="Files — browse and transfer the host's files"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="vb-label">Files</span></button>
       <button class="vbtn" id="vbTerm" hidden title="A terminal on the host (this host allows commands)"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM7 9l3 3-3 3M12 15h5"/></svg><span class="vb-label">Terminal</span></button>
+      <button class="vbtn" id="vbSettings" title="Settings — turn modules on or off" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     </div>
 
     <!-- Mobile: the collab/chat control lives in its own draggable bubble. -->
@@ -787,6 +833,17 @@
   </div>
   <div id="toasts"></div>
 
+  <!-- Settings: turn modules on or off (see /modules.js) -->
+  <div id="settingsOverlay" hidden>
+    <div id="settingsCard" role="dialog" aria-labelledby="settingsTitle">
+      <h2 id="settingsTitle">Settings</h2>
+      <h3>Modules</h3>
+      <p class="settings-note">Turn CollabVNC's optional features on or off in this browser. Changes take effect straight
+        away and are kept for next time. Add-on modules from other developers will appear here in a later version.</p>
+      <div class="mod-list" id="moduleList"></div>
+      <div class="settings-actions"><button class="btn primary" id="settingsDone">Done</button></div>
+    </div>
+  </div>
   <div id="loginOverlay" hidden>
     <form id="loginForm" autocomplete="off">
       <h2>Password needed</h2>
@@ -844,6 +901,7 @@
   <script>window.WS_PORT = __WS_PORT__;</script>
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/addon-fit.js"></script>
+  <script src="/modules.js"></script>
   <script src="web.js"></script>
 </body>
 </html>

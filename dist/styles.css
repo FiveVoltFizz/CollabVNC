@@ -1254,12 +1254,22 @@ body.dock-open .zoom-scroll-h { right: 178px; }
 .zoom-btn:disabled { opacity: 0.35; cursor: default; }
 .zoom-level {
   width: 42px; /* "800%"; fixed so zooming doesn't move the buttons beside it */
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   text-align: center;
+  font: inherit;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--text-dim);
-  user-select: none;
+  cursor: text;
 }
+.zoom-level:hover { border-color: var(--border-strong); }
+.zoom-level:focus { outline: none; border-color: var(--accent); color: var(--text); background: var(--field1); }
+/* Exactly 100%: one host pixel per screen pixel, sampled without smoothing. */
+#bigCanvas.pixel-exact { image-rendering: pixelated; }
 .zoom-sep { width: 1px; height: 18px; background: var(--border-strong); margin: 0 2px; }
 /* Desktop switcher: ‹ Desktop › reads as one control. */
 .desk-switch { display: inline-flex; align-items: center; gap: 2px; }
@@ -1673,6 +1683,40 @@ body.is-fullscreen .sidebar { position: absolute; }
 @keyframes modal-in { from { opacity: 0; transform: translateY(6px); } }
 
 .modal-card h3 { font-size: 14px; font-weight: 650; margin-bottom: 10px; }
+
+/* ---------- Settings: modules (see modules.js) ---------- */
+#settingsBtn svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.settings-card { width: 460px; max-width: calc(100vw - 32px); max-height: calc(100vh - var(--titlebar-h) - 48px); overflow-y: auto; }
+.settings-section h4 { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); margin: 4px 0 4px; }
+.settings-note { font-size: 12px; color: var(--text-dim); line-height: 1.45; margin-bottom: 8px; }
+.mod-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-sm); margin-bottom: 12px; }
+.mod-row { display: flex; align-items: center; gap: 14px; padding: 10px 12px; }
+.mod-row + .mod-row { border-top: 1px solid var(--border); }
+.mod-row.mod-unavailable { opacity: 0.5; }
+.mod-text { flex: 1; min-width: 0; }
+.mod-head { display: flex; align-items: center; gap: 7px; }
+.mod-name { font-size: 13px; font-weight: 600; color: var(--text); }
+.mod-chip { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: var(--glass-light); color: var(--text-dim); }
+.mod-desc { font-size: 11.5px; color: var(--text-dim); line-height: 1.4; margin-top: 3px; }
+.mod-switch { position: relative; flex: none; width: 34px; height: 20px; cursor: pointer; }
+.mod-switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+.mod-track { position: absolute; inset: 0; border-radius: 99px; background: var(--border-strong); transition: background 0.15s; pointer-events: none; }
+.mod-track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--text); transition: transform 0.15s; }
+.mod-switch input:checked + .mod-track { background: var(--accent); }
+.mod-switch input:checked + .mod-track::after { transform: translateX(14px); background: var(--on-accent); }
+.mod-switch input:focus-visible + .mod-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mod-switch input:disabled { cursor: default; }
+
+/* A module switched off takes its controls with it. */
+body.module-off-collab #collabBtn,
+body.module-off-collab #drawModeBtn,
+body.module-off-collab #notesLayer,
+body.module-off-collab #annoCanvas,
+body.module-off-collab .sidebar-tabs .tab:not([data-tab="term"]) { display: none !important; }
+body.module-off-audio #audioBtn,
+body.module-off-audio #audioVol { display: none !important; }
+body.module-off-terminal #termTab,
+body.module-off-terminal #termBtn { display: none !important; }
 
 /* ---------- Guided tour (see runTour) ---------- */
 
