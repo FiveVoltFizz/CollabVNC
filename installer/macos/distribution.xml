@@ -40,11 +40,11 @@
         <pkg-ref id="com.collabvnc.pkg.opt.password"/>
     </choice>
     <choice id="mcp" title="Let AI agents connect (MCP)" start_selected="false"
-            description="AI agents such as Claude connect straight to the server at http://this-mac:8080/mcp, with a token that the menu bar icon copies for you (Copy the AI agent token). Use it on a network you trust.">
+            description="AI agents such as Claude connect straight to the server at http://this-mac:8080/mcp, with the server's password if it has one, else none. The menu bar icon copies the address for you (Copy the AI agent address). Use it on a network you trust.">
         <pkg-ref id="com.collabvnc.pkg.opt.mcp"/>
     </choice>
     <choice id="commands" title="Allow commands and terminals" start_selected="false"
-            description="Lets people who logged in with the password, and AI agents, run commands and open terminals on this Mac as you. Every command is logged. Needs a password or AI agents.">
+            description="Lets people and AI agents who logged in with the password run commands and open terminals on this Mac as you. Every command is logged. Needs a password.">
         <pkg-ref id="com.collabvnc.pkg.opt.commands"/>
     </choice>
     <!-- Sound comes through ScreenCaptureKit, which has it from macOS 13. -->

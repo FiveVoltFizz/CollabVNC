@@ -7,7 +7,7 @@
 //!   ─────
 //!   ✓ Share this computer                 the switch
 //!   Open the web client
-//!   Copy the AI agent token               (macOS, with MCP on)
+//!   Copy the AI agent address             (MCP's address, for agents)
 //!   ─────
 //!   ✓ Full access (lock screen, Ctrl+Alt+Del)…   (Windows)
 //!   ✓ Open at sign-in
@@ -99,8 +99,7 @@ pub fn start(mut ctl: Ctl) -> Result<()> {
     let address = MenuItem::new(address_text(&ctl), false, None);
     let share = CheckMenuItem::new("Share this computer", true, ctl.wants_sharing(), None);
     let web = MenuItem::new("Open the web client", true, None);
-    let token = (cfg!(target_os = "macos") && ctl.args.iter().any(|a| a == "--mcp"))
-        .then(|| MenuItem::new("Copy the AI agent token", true, None));
+    let token = Some(MenuItem::new("Copy the AI agent address", true, None));
     #[cfg(windows)]
     let full = CheckMenuItem::new("Full access (lock screen, Ctrl+Alt+Del)…", true, ctl.service, None);
     let login = CheckMenuItem::new("Open at sign-in", true, os::login_item(), None);
@@ -252,16 +251,25 @@ fn on_menu(id: MenuId) {
         } else if id == *app.web.id() {
             os::open_url(&format!("http://localhost:{}/", app.ctl.web_port));
         } else if app.token.as_ref().is_some_and(|t| id == *t.id()) {
-            match app.ctl.mcp_token() {
-                Some(t) => {
-                    os::copy_text(&t);
-                    os::notify("The AI agent token is copied", &format!(
-                        "Agents connect to http://{}:{}/mcp with the header Authorization: Bearer <token>.",
-                        local_address().unwrap_or_else(|| "this-computer".into()),
-                        app.ctl.web_port
-                    ));
-                }
-                None => os::alert("No token", "AI agent access (MCP) isn't on for this server."),
+            if app.ctl.mcp_on() {
+                let url = format!(
+                    "http://{}:{}/mcp",
+                    local_address().unwrap_or_else(|| "this-computer".into()),
+                    app.ctl.web_port
+                );
+                os::copy_text(&url);
+                let how = if app.ctl.has_password() {
+                    "with the server's password, in the header Authorization: Bearer <password>"
+                } else {
+                    "no password needed"
+                };
+                os::notify("The AI agent address is copied", &format!("Agents connect to {url}: {how}."));
+            } else {
+                os::alert(
+                    "AI agents are off",
+                    "AI agent access (MCP) is off for this server. Turn it on in a CollabVNC client's \
+                     Settings → Modules, or start the server with --mcp.",
+                );
             }
         } else if id == *app.login.id() {
             let on = !os::login_item();

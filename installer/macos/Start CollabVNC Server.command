@@ -29,7 +29,11 @@ set -- --data-dir "$DATA" "$@"
 if [ -f "$HERE/.mcp" ]; then
     set -- "$@" --mcp
     echo "AI agents (MCP): http://$(hostname):8080/mcp"
-    echo "  with the header  Authorization: Bearer $("$SERVER" --data-dir "$DATA" --mcp-token)"
+    if [ -f "$DATA/login.json" ]; then
+        echo "  with the server's password, in the header  Authorization: Bearer <password>"
+    else
+        echo "  no password needed"
+    fi
     echo
 fi
 if [ -f "$HERE/.allow-commands" ]; then

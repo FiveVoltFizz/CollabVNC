@@ -69,7 +69,7 @@
       scope: 'host',
       name: 'AI agents (MCP)',
       description: 'Let AI agents such as Claude use this computer through its MCP endpoint ' +
-        '(http://host:8080/mcp, with the token the server prints): run commands, read and write ' +
+        '(http://host:8080/mcp, with the server\'s password if it has one): run commands, read and write ' +
         'files, chat, and see and control the screen. For everyone connected, and remembered by the host.',
       clients: ['app', 'web'],
       defaultEnabled: false,
@@ -222,8 +222,8 @@
         const st = (host.modules && host.modules[m.id]) || {};
         let note = '';
         if (!st.available) note = "This server can't offer it: it has no web port, or it's an older version.";
-        else if (!st.canSwitch) note = "Only someone who logged in with the host's password can change this. " +
-          'Set one on the host with collabvnc-server --set-password.';
+        else if (!st.canSwitch) note = "This server's version lets only someone who logged in with its password " +
+          'change this. Update the server, or set a password on it with collabvnc-server --set-password.';
         theirs.push(row(m, {
           on: !!st.on,
           disabled: !st.available || !st.canSwitch,

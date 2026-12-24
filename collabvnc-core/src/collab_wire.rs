@@ -123,8 +123,8 @@ pub enum ClientMsg {
     /// the picture for every connected client.
     SetVideoPreset { index: u32 },
     /// Turn the host's MCP endpoint for AI agents on or off. Like the picture
-    /// setting it's the host's, for everyone; the server only takes it from a
-    /// logged-in viewer (`Features::mcp_switch`) and remembers it.
+    /// setting it's the host's, for everyone; the server takes it from anyone
+    /// who got in (`Features::mcp_switch`) and remembers it.
     SetMcp { on: bool },
 
     // ---- File transfer (client ⇄ host filesystem) ----
@@ -331,8 +331,9 @@ pub enum ServerMsg {
         /// the server can't offer MCP (no web port, or an older server).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mcp: Option<bool>,
-        /// Whether this client may turn MCP on or off (`SetMcp`): only with
-        /// a password, so only people who logged in.
+        /// Whether this client may turn MCP on or off (`SetMcp`): anyone who
+        /// got in (with a password, people who logged in). False from servers
+        /// before 0.0.8 that had no password.
         #[serde(default)]
         mcp_switch: bool,
     },

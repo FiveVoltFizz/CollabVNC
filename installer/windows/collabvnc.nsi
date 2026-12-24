@@ -88,6 +88,7 @@ Var WantMcp
 Var WantCmd
 Var HavePw
 Var ServerArgs
+Var TrayWasRunning
 
 ; ---------- Pages ----------
 !define MUI_ICON   "..\..\collabvnc-tauri\icons\icon.ico"
@@ -128,22 +129,44 @@ InstType "Server only"         ; 3
 
 ; ---------- Helpers ----------
 
-; Waits until $R0 (a program in $INSTDIR) isn't running, so it can be replaced
-; or removed. A running exe can't be opened for writing; that's the test.
-; $R1 is the name shown to the user.
+; Makes sure $R0 (a program in $INSTDIR) isn't running, so it can be replaced
+; or removed: a running exe can't be opened for writing, which is the test.
+; If it's running, it's closed: asked politely first (its window, as if the
+; user closed it), then ended after 5 s. Only copies from $INSTDIR are
+; touched. If it still can't be replaced (another user's copy, say), the
+; user is asked to close it. $R1 is the name shown to the user; $R3 comes
+; back 1 if it was running.
 !macro WAIT_CLOSED UN
 Function ${UN}WaitClosed
+  StrCpy $R3 0
   ${IfNot} ${FileExists} "$INSTDIR\$R0"
     Return
   ${EndIf}
+  ClearErrors
+  FileOpen $0 "$INSTDIR\$R0" a
+  ${IfNot} ${Errors}
+    FileClose $0
+    Return
+  ${EndIf}
+  StrCpy $R3 1
+  DetailPrint "Closing $R1..."
+  nsExec::ExecToStack `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$p = @(Get-Process | Where-Object { $$_.Path -eq '$INSTDIR\$R0' }); $$p | ForEach-Object { [void]$$_.CloseMainWindow() }; $$p | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue; $$p | Where-Object { -not $$_.HasExited } | Stop-Process -Force -ErrorAction SilentlyContinue"`
+  Pop $0
+  Pop $0
   ${Do}
-    ClearErrors
-    FileOpen $0 "$INSTDIR\$R0" a
-    ${IfNot} ${Errors}
-      FileClose $0
-      Return
-    ${EndIf}
-    ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$R1 is running.$\r$\n$\r$\nClose it (for the server: its icon in the notification area, then Quit), then click Retry." /SD IDCANCEL IDCANCEL`
+    ; Windows lets go of the file a moment after the process ends.
+    StrCpy $1 0
+    ${Do}
+      ClearErrors
+      FileOpen $0 "$INSTDIR\$R0" a
+      ${IfNot} ${Errors}
+        FileClose $0
+        Return
+      ${EndIf}
+      Sleep 250
+      IntOp $1 $1 + 1
+    ${LoopUntil} $1 >= 12
+    ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$R1 is still running and couldn't be closed.$\r$\n$\r$\nClose it (for the server: its icon in the notification area, then Quit), then click Retry." /SD IDCANCEL IDCANCEL`
       Abort
     ${EndIf}
   ${Loop}
@@ -179,6 +202,7 @@ Section "-Prepare"
   StrCpy $R0 "${TRAY_FILE}"
   StrCpy $R1 "CollabVNC Server"
   Call WaitClosed
+  StrCpy $TrayWasRunning $R3
   StrCpy $R0 "${SERVER_FILE}"
   StrCpy $R1 "CollabVNC Server"
   Call WaitClosed
@@ -285,6 +309,16 @@ Section "-Finish"
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${REG_UNINST}" "EstimatedSize" "$0"
+
+  ; The server's icon was running before the update: open the new one, so
+  ; sharing carries on (as it was: on or off). From the data folder, like
+  ; its shortcut.
+  ${If} $TrayWasRunning == 1
+  ${AndIf} ${SectionIsSelected} ${SecServer}
+    SetOutPath "${SERVER_DATA}"
+    Exec '"$INSTDIR\${TRAY_FILE}" $ServerArgs'
+    SetOutPath "$INSTDIR"
+  ${EndIf}
 SectionEnd
 
 ; ---------- Descriptions (shown under the checkboxes) ----------
@@ -337,14 +371,14 @@ Function SecurityShow
   ${NSD_CreatePassword} 64u 42u 140u 12u ""
   Pop $Pw2
 
-  ${NSD_CreateCheckbox} 0 66u 100% 12u "Let &AI agents connect (MCP, at http://this-computer:8080/mcp, with a token)"
+  ${NSD_CreateCheckbox} 0 66u 100% 12u "Let &AI agents connect (MCP, at http://this-computer:8080/mcp)"
   Pop $ChkMcp
-  ${NSD_CreateLabel} 12u 80u 100% 18u "For Claude and other agents: they connect straight to the server. The token is made at install; the Start menu gets a page with how to connect."
+  ${NSD_CreateLabel} 12u 80u 100% 18u "For Claude and other agents: they connect straight to the server, with the password above if it's set. The Start menu gets a page with how to connect."
   Pop $0
 
   ${NSD_CreateCheckbox} 0 102u 100% 12u "Allow &commands and terminals on this computer"
   Pop $ChkCmd
-  ${NSD_CreateLabel} 12u 116u 100% 18u "Run as you, with your rights. Needs the password (for people) or AI agents. Every command is logged."
+  ${NSD_CreateLabel} 12u 116u 100% 18u "Run as you, with your rights, for people and agents who log in with the password (so it needs one). Every command is logged."
   Pop $0
 
   ; The current choices, on a reinstall.
@@ -403,14 +437,13 @@ Function SecurityLeave
   ${EndIf}
   ${If} $WantCmd == ${BST_CHECKED}
   ${AndIf} $WantPw != ${BST_CHECKED}
-  ${AndIf} $WantMcp != ${BST_CHECKED}
-    MessageBox MB_ICONEXCLAMATION "Commands need a password (for people) or AI agents (MCP): without either, nobody could use them."
+    MessageBox MB_ICONEXCLAMATION "Commands need a password: people and AI agents both log in with it to run them."
     Abort
   ${EndIf}
 FunctionEnd
 
-; Runs in the Server section: set or clear the password, make the MCP token,
-; and put together the server's command line for its shortcuts.
+; Runs in the Server section: set or clear the password, write how AI agents
+; connect, and put together the server's command line for its shortcuts.
 Function ApplySecurity
   StrCpy $ServerArgs '--data-dir "${SERVER_DATA}"'
   ${If} $WantPw == ${BST_CHECKED}
@@ -435,26 +468,26 @@ Function ApplySecurity
   ${If} $WantMcp == ${BST_CHECKED}
     StrCpy $ServerArgs '$ServerArgs --mcp'
     WriteRegDWORD HKCU "${REG_APP}" "ServerMcp" 1
-    nsExec::ExecToStack '"$INSTDIR\${SERVER_FILE}" --data-dir "${SERVER_DATA}" --mcp-token'
-    Pop $0
-    Pop $1
-    ${TrimNewLines} "$1" $1
-    ${If} $0 == 0
-      ; How to connect an agent, with the token, a click away in the Start menu.
-      FileOpen $2 "${SERVER_DATA}\AI agents (MCP).txt" w
-      FileWrite $2 "Connect an AI agent to this computer's CollabVNC server$\r$\n$\r$\n"
-      FileWrite $2 "Address: http://<this computer's name or IP>:8080/mcp$\r$\n"
-      FileWrite $2 "Token:   $1$\r$\n$\r$\n"
+    ; How to connect an agent, a click away in the Start menu. Agents need
+    ; what people need: the server's password if it has one, else nothing.
+    FileOpen $2 "${SERVER_DATA}\AI agents (MCP).txt" w
+    FileWrite $2 "Connect an AI agent to this computer's CollabVNC server$\r$\n$\r$\n"
+    FileWrite $2 "Address: http://<this computer's name or IP>:8080/mcp$\r$\n$\r$\n"
+    ${If} $WantPw == ${BST_CHECKED}
+      FileWrite $2 "This server has a password: agents send it in the header$\r$\n"
+      FileWrite $2 "  Authorization: Bearer <the server's password>$\r$\n$\r$\n"
       FileWrite $2 "Claude Code:$\r$\n"
-      FileWrite $2 "  claude mcp add --transport http collabvnc http://<this computer>:8080/mcp --header $\"Authorization: Bearer $1$\"$\r$\n$\r$\n"
-      FileWrite $2 "Other agents: an MCP server over Streamable HTTP at that address, with the header$\r$\n"
-      FileWrite $2 "  Authorization: Bearer $1$\r$\n$\r$\n"
-      FileWrite $2 "Anyone with the token can use the agent tools: keep it private. It travels unencrypted,$\r$\n"
-      FileWrite $2 "so use this on a network you trust or over a VPN. A new token:$\r$\n"
-      FileWrite $2 "  collabvnc-server --data-dir $\"${SERVER_DATA}$\" --mcp-new-token$\r$\n"
-      FileClose $2
-      CreateShortcut "${SM_DIR}\CollabVNC Server - AI agents (MCP).lnk" "${SERVER_DATA}\AI agents (MCP).txt"
+      FileWrite $2 "  claude mcp add --transport http collabvnc http://<this computer>:8080/mcp --header $\"Authorization: Bearer <password>$\"$\r$\n$\r$\n"
+      FileWrite $2 "The password travels unencrypted to this address, so use it on a network you trust$\r$\n"
+      FileWrite $2 "or over a VPN.$\r$\n"
+    ${Else}
+      FileWrite $2 "This server has no password, so agents need none: anyone who can reach this$\r$\n"
+      FileWrite $2 "computer can use the agent tools (but not commands, which need a password).$\r$\n$\r$\n"
+      FileWrite $2 "Claude Code:$\r$\n"
+      FileWrite $2 "  claude mcp add --transport http collabvnc http://<this computer>:8080/mcp$\r$\n"
     ${EndIf}
+    FileClose $2
+    CreateShortcut "${SM_DIR}\CollabVNC Server - AI agents (MCP).lnk" "${SERVER_DATA}\AI agents (MCP).txt"
   ${Else}
     WriteRegDWORD HKCU "${REG_APP}" "ServerMcp" 0
     Delete "${SM_DIR}\CollabVNC Server - AI agents (MCP).lnk"

@@ -568,7 +568,9 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
             p => Some(p as u16),
         },
         mcp: hub.mcp.is_available().then(|| hub.mcp.is_on()),
-        mcp_switch: hub.mcp.is_available() && hub.security.required(),
+        // Whoever got in: with a password that's someone who logged in, and
+        // without one agents need nothing either, so nobody is kept out.
+        mcp_switch: hub.mcp.is_available(),
     }));
     // The picture setting, where this server captures its own screen.
     if hub.monitor_count > 0 {
@@ -679,8 +681,9 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
                 }
             }
             ClientMsg::SetMcp { on } => {
-                // The host's, for everyone, and only from someone who logged in.
-                if hub.mcp.is_available() && hub.security.required() {
+                // The host's, for everyone, from anyone who got in (on a
+                // server with a password, that means they logged in).
+                if hub.mcp.is_available() {
                     let who = hub.name_of(cid);
                     if hub.mcp.set(on) {
                         info!("{} turned MCP for AI agents {}", who, if on { "on" } else { "off" });
@@ -1274,14 +1277,13 @@ fn parse_args() -> Result<Args> {
                      \x20                     (default graphite; add your own as <data-dir>/themes/<id>.toml)\n\
                      \x20 --no-file-transfer  disable file transfer (clients can otherwise read/write host paths)\n\
                      \x20 --allow-commands    let logged-in viewers run commands and open terminals here\n\
-                     \x20                     (they need a password), and MCP agents run commands. Every\n\
+                     \x20                     (they need a password), and MCP agents too (the same). Every\n\
                      \x20                     command is logged to <data-dir>/audit.log\n\
                      \x20 --mcp               serve MCP for AI agents at http://<host>:<web-port>/mcp: commands,\n\
-                     \x20                     files, chat, screenshots, mouse and keyboard. A logged-in viewer\n\
-                     \x20                     can also switch it in Settings; that's remembered in\n\
-                     \x20                     <data-dir>/mcp-enabled.txt and wins over this. Needs its token:\n\
-                     \x20 --mcp-token         print the MCP token (made the first time) and exit\n\
-                     \x20 --mcp-new-token     replace the MCP token, print it and exit\n\
+                     \x20                     files, chat, screenshots, mouse and keyboard. Viewers (logged in,\n\
+                     \x20                     with a password) can also switch it in Settings; that's remembered in\n\
+                     \x20                     <data-dir>/mcp-enabled.txt and wins over this. Needs the\n\
+                     \x20                     server's password if it has one (Authorization: Bearer <password>)\n\
                      \x20 --mcp-trace <file>  with --mcp: append a JSON line per tool call to <file> (the\n\
                      \x20                     tool, its arguments, how long it took, what came back)\n\
                      \x20 --in-use-minutes <n> tell viewers who used the mouse or keyboard in the last n\n\
@@ -1368,7 +1370,11 @@ fn password_command(data_dir: &std::path::Path) -> Result<bool> {
         return Ok(true);
     }
     if has("--mcp-token") || has("--mcp-new-token") {
-        println!("{}", mcp::token(data_dir, has("--mcp-new-token"))?);
+        // Gone: say what replaced it, for scripts and habits from before.
+        eprintln!(
+            "MCP has no token any more: on a server without a password it needs nothing, and on one \
+             with a password agents send that (Authorization: Bearer <password>)."
+        );
         return Ok(true);
     }
     if has("--password-status") {
@@ -1550,11 +1556,10 @@ async fn main() -> Result<()> {
     if security.commands {
         warn!(
             "Commands: ON. {} can run programs here as this user; each is logged to {}",
-            match (security.required(), args.mcp) {
-                (true, true) => "Logged-in viewers and MCP agents",
-                (true, false) => "Logged-in viewers",
-                (false, true) => "MCP agents",
-                (false, false) => "Nobody yet (set a password or turn on --mcp)",
+            if security.required() {
+                "Logged-in viewers and MCP agents"
+            } else {
+                "Nobody yet (set a password with --set-password)"
             },
             args.data_dir.join("audit.log").display()
         );
@@ -1756,27 +1761,27 @@ async fn main() -> Result<()> {
             // The endpoint is always there with the web port; whether it
             // answers is hub.mcp, switched live from a client's Settings.
             let mcp = {
-                let token = mcp::token(&args.data_dir, false)?;
+                // Earlier versions' token: MCP uses the server's password now.
+                let _ = std::fs::remove_file(args.data_dir.join(mcp::OLD_TOKEN_FILE));
                 let where_ = format!(
-                    "http://<this-host>:{}/mcp (bearer token: collabvnc-server --mcp-token{})",
+                    "http://<this-host>:{}/mcp ({})",
                     args.web_port,
-                    if args.data_dir != PathBuf::from("./collabvnc-data") {
-                        format!(" --data-dir \"{}\"", args.data_dir.display())
+                    if security.required() {
+                        "with the server's password: Authorization: Bearer <password>"
                     } else {
-                        String::new()
+                        "no password needed"
                     }
                 );
                 let how = if hub.mcp.remembered() { "as last switched in Settings" } else if args.mcp { "--mcp" } else { "default" };
                 if hub.mcp.is_on() {
                     info!("MCP for AI agents: on ({}): {}", how, where_);
                 } else {
-                    info!("MCP for AI agents: off ({}); a logged-in viewer can turn it on in Settings → Modules", how);
+                    info!("MCP for AI agents: off ({}); a viewer can turn it on in Settings → Modules", how);
                 }
                 hub.mcp.available.store(true, Ordering::Relaxed);
                 let m = mcp::Mcp::new(
                     hub.clone(),
                     security.clone(),
-                    token,
                     Some(mcp::ScreenParts {
                         surface: surface.clone(),
                         input: input.clone(),

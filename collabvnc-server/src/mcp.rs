@@ -7,10 +7,12 @@
 //! server, so a screenshot is a read of the frame the server already has and
 //! a click goes straight to the input injector.
 //!
-//! Off unless the server is started with `--mcp`. Every request needs the
-//! bearer token in `<data-dir>/mcp-token.txt` (`--mcp-token` prints it).
-//! The endpoint is plain HTTP, like the browser client: use it on a trusted
-//! network or a VPN. It never touches the pixel or video streams.
+//! Off unless the server is started with `--mcp` (or switched on in Settings).
+//! It asks for what the rest of the server asks for: nothing on a server
+//! without a password, and the server's password (`Authorization: Bearer
+//! <password>`) on one with. Commands need a password, as they do for
+//! viewers. The endpoint is plain HTTP, like the browser client: use it on a
+//! trusted network or a VPN. It never touches the pixel or video streams.
 //!
 //! `--mcp-trace <file>` appends one JSON line per tool call (the tool, its
 //! arguments, how long it took, what came back and how big it was), to see
@@ -41,7 +43,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{info, warn};
 
-const TOKEN_FILE: &str = "mcp-token.txt";
+/// The token file earlier versions kept (MCP now uses the server's password).
+pub const OLD_TOKEN_FILE: &str = "mcp-token.txt";
 /// How long after the last screen tool the frame is still kept current for
 /// the agent. While it is, the capture copies every frame to the CPU, which
 /// a server serving only video otherwise skips; after it, the next screen
@@ -101,27 +104,6 @@ impl McpSwitch {
     }
 }
 
-/// The token, made the first time.
-pub fn token(data_dir: &Path, renew: bool) -> Result<String> {
-    let path = data_dir.join(TOKEN_FILE);
-    if !renew {
-        if let Ok(t) = std::fs::read_to_string(&path) {
-            let t = t.trim().to_string();
-            if t.len() >= 32 {
-                return Ok(t);
-            }
-        }
-    }
-    std::fs::create_dir_all(data_dir).with_context(|| format!("cannot create {}", data_dir.display()))?;
-    let t = auth::hex(&auth::random_bytes(24));
-    std::fs::write(&path, &t).with_context(|| format!("cannot write {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(t)
-}
 
 /// The screen and input, when this server captures its own screen.
 pub struct ScreenParts {
@@ -159,7 +141,11 @@ pub struct Mcp {
     me: Weak<Mcp>,
     hub: Arc<Hub>,
     security: Arc<Security>,
-    token: String,
+    /// Passwords that passed, as keyed hashes (the real check is slow on
+    /// purpose, and agents send the password with every request).
+    accepted: Mutex<Vec<[u8; 32]>>,
+    /// This run's key for those hashes.
+    cache_key: Vec<u8>,
     screen: Option<ScreenParts>,
     /// The agent's own input connection, so what it holds is its own and is
     /// let go of if it goes.
@@ -184,17 +170,83 @@ pub struct Mcp {
 }
 
 impl Mcp {
+    /// Commands for agents: allowed on this server, and only with a password
+    /// (as for viewers: without one, anyone who can reach it could run them).
+    fn commands(&self) -> bool {
+        self.security.viewer_commands()
+    }
+
+    fn commands_off(&self) -> anyhow::Error {
+        if self.security.commands {
+            anyhow!(
+                "commands need a password on this server, for agents as for people: its owner can set \
+                 one with collabvnc-server --set-password (or the installer's password option)"
+            )
+        } else {
+            anyhow!(
+                "commands are off on this server: its owner can start it with --allow-commands \
+                 (the installer's \"Allow commands\" option)"
+            )
+        }
+    }
+
+    /// No password on the server: everyone in. With one: the request must
+    /// carry it (`Authorization: Bearer <password>`), with the same limit on
+    /// wrong guesses as the other ports.
+    async fn authorize(&self, req: &Request, peer: &str) -> std::result::Result<(), (u16, &'static str, Vec<u8>, Vec<(String, String)>)> {
+        if !self.security.required() {
+            return Ok(());
+        }
+        let refuse = |status: u16, msg: &str| {
+            (status, "text/plain", msg.as_bytes().to_vec(), vec![("WWW-Authenticate".to_string(), "Bearer".to_string())])
+        };
+        let header = req.headers.get("authorization").map(String::as_str).unwrap_or("");
+        let password = match header.split_once(' ') {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("bearer") => rest.trim(),
+            _ => "",
+        };
+        if password.is_empty() {
+            warn!("MCP request from {} refused: no password", peer);
+            return Err(refuse(401, "this server has a password: send it as Authorization: Bearer <password>"));
+        }
+        let seen = auth::derive_key(password, &self.cache_key, 1);
+        let known = self.accepted.lock().unwrap().iter().any(|h| h.iter().zip(seen.iter()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0);
+        if known {
+            return Ok(());
+        }
+        let ip = peer.parse::<std::net::SocketAddr>().map(|a| a.ip()).unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
+        if self.security.gate.locked_out(ip) {
+            warn!("MCP request from {} refused: too many wrong passwords", peer);
+            return Err(refuse(429, "too many wrong passwords from here; wait a minute"));
+        }
+        let gate = self.security.gate.clone();
+        let pw = password.to_string();
+        let ok = tokio::task::spawn_blocking(move || gate.check_password(&pw)).await.unwrap_or(false);
+        if !ok {
+            self.security.gate.record_failure(ip);
+            warn!("MCP request from {} refused: wrong password", peer);
+            return Err(refuse(401, "wrong password"));
+        }
+        let mut a = self.accepted.lock().unwrap();
+        if a.len() >= 8 {
+            a.remove(0);
+        }
+        a.push(seen);
+        Ok(())
+    }
+
     /// Whether the endpoint answers right now (see [`McpSwitch`]).
     pub fn enabled(&self) -> bool {
         self.hub.mcp.is_on()
     }
 
-    pub fn new(hub: Arc<Hub>, security: Arc<Security>, token: String, screen: Option<ScreenParts>) -> Arc<Self> {
+    pub fn new(hub: Arc<Hub>, security: Arc<Security>, screen: Option<ScreenParts>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             hub,
             security,
-            token,
+            accepted: Mutex::new(Vec::new()),
+            cache_key: auth::random_bytes(32),
             screen,
             input: Mutex::new(None),
             viewer: Mutex::new(None),
@@ -264,17 +316,8 @@ impl Mcp {
         if req.headers.contains_key("origin") {
             return (403, "text/plain", b"browsers may not use this endpoint".to_vec(), vec![]);
         }
-        let want = format!("Bearer {}", self.token);
-        let got = req.headers.get("authorization").map(String::as_str).unwrap_or("");
-        let ok = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
-        if !ok {
-            warn!("MCP request from {} refused: no valid token", peer);
-            return (
-                401,
-                "text/plain",
-                b"this needs the server's MCP token: Authorization: Bearer <token>".to_vec(),
-                vec![("WWW-Authenticate".into(), "Bearer".into())],
-            );
+        if let Err(refused) = self.authorize(req, peer).await {
+            return refused;
         }
         if req.method != "POST" {
             // No server-initiated stream: everything is a reply to a POST.
@@ -998,11 +1041,8 @@ impl Mcp {
         let files_on = || if self.hub.file_transfer { Ok(()) } else { Err(anyhow!("file access is off on this server (--no-file-transfer)")) };
         match name {
             "run_command" => {
-                if !self.security.commands {
-                    return Err(anyhow!(
-                        "commands are off on this server: its owner can start it with --allow-commands \
-                         (the installer's \"Allow commands\" option)"
-                    ));
+                if !self.commands() {
+                    return Err(self.commands_off());
                 }
                 let command = s("command").ok_or_else(|| anyhow!("command is required"))?;
                 let who = self.agent_name();
@@ -1393,7 +1433,7 @@ impl Mcp {
                     },
                 };
                 Ok(vec![text(format!(
-                    "computer: {} ({})\ndisplays: {}\nin use by: {}\ncommands: {}\nfile access: {}\nscreen: {}\nwindows and controls (list_windows, find_elements): {}\npassword for people: {}\nthis connection: plain HTTP with a token",
+                    "computer: {} ({})\ndisplays: {}\nin use by: {}\ncommands: {}\nfile access: {}\nscreen: {}\nwindows and controls (list_windows, find_elements): {}\npassword: {}\nthis connection: plain HTTP{}",
                     std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "?".into()),
                     std::env::consts::OS,
                     if displays.is_empty() {
@@ -1411,11 +1451,12 @@ impl Mcp {
                             crate::usage::describe(&others)
                         }
                     },
-                    if self.security.commands { "allowed" } else { "off" },
+                    if self.commands() { "allowed" } else if self.security.commands { "off (they need a server password)" } else { "off" },
                     if self.hub.file_transfer { "on" } else { "off" },
                     input,
                     if cfg!(windows) { "yes" } else { "not on this system yet" },
-                    if self.security.required() { "required" } else { "not set" },
+                    if self.security.required() { "set (agents and people use it)" } else { "not set" },
+                    if self.security.required() { ", with the server's password" } else { ", no password" },
                 ))])
             }
             "use_element" => {
@@ -1460,7 +1501,7 @@ impl Mcp {
             }
             "session" => self.session(a),
             name if host::NAMES.contains(&name) => {
-                let allow = host::Allow { commands: self.security.commands, files: self.hub.file_transfer };
+                let allow = host::Allow { commands: self.commands(), files: self.hub.file_transfer };
                 let (tool, args) = (name.to_string(), a.clone());
                 let done = tokio::task::spawn_blocking(move || {
                     let _low = LowPriority::new();

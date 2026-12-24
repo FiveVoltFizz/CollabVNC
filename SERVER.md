@@ -31,7 +31,8 @@ CollabVNC Server**. Its menu:
   after a restart it's as you left it.
 - What the server is doing (sharing, starting, or why it stopped), and the
   address viewers connect to.
-- **Open the web client**, and on macOS with MCP on, **Copy the AI agent token**.
+- **Open the web client**, and **Copy the AI agent address** (MCP's address,
+  and whether agents need the password).
 - **Full access (lock screen, Ctrl+Alt+Del)** on Windows (below).
 - **Open at sign-in**, **Show the log**, and **Quit**, which stops sharing.
 
@@ -128,22 +129,28 @@ is a **Terminal** tab in both clients, a real PowerShell or login shell in a
 pseudo-terminal. It also lets AI agents and the CLI run commands. Everything
 runs as the server's user, with that user's rights. Every command, and every
 terminal opened, is written to `audit.log` in the data folder and announced to
-everyone in the session. Without a password, people's clients can't use them;
-only MCP agents can, with their token.
+everyone in the session. Without a password nobody can use them, people or
+agents: anyone who can reach the computer could run programs on it.
 
 ### AI agents: `--mcp`
 
 The server itself is an MCP server, at `http://<host>:8080/mcp` (the browser
 client's port; MCP's Streamable HTTP transport). An agent connects straight to
-it, with no CollabVNC client in between. Every request needs the token in
-`mcp-token.txt`; `--mcp-token` prints it, and `--mcp-new-token` replaces it.
+it, with no CollabVNC client in between. It asks for what the rest of the
+server asks for: on a server without a password, nothing; on one with a
+password, that password, as `Authorization: Bearer <password>`. Wrong guesses
+count towards the same lockout as the other ports. The password crosses the
+network as it is (the endpoint is plain HTTP), so use it on a network you
+trust or over a VPN. Earlier versions used a separate token
+(`mcp-token.txt`); it's gone, and the server deletes the file.
 
 It's off until turned on, two ways:
 
 - **From a client:** **Settings → Modules → AI agents (MCP)**, under "On
-  *this computer*", in the desktop app or the browser client. Only for
-  someone who logged in, so the server needs a password (`--set-password`);
-  without one the switch shows but is locked. It changes for everyone
+  *this computer*", in the desktop app or the browser client. Anyone who got
+  in can switch it: on a server with a password, people who logged in; on
+  one without, anyone connected (agents need nothing there either). It
+  changes for everyone
   connected, they're told who changed it, and the server remembers it in
   `<data-dir>/mcp-enabled.txt`.
 - **`--mcp`:** the starting value, until someone switches it in Settings. After
@@ -156,7 +163,10 @@ offer it.
 For Claude Code:
 
 ```bash
-claude mcp add --transport http collabvnc http://myhost:8080/mcp --header "Authorization: Bearer <token>"
+# A server with a password:
+claude mcp add --transport http collabvnc http://myhost:8080/mcp --header "Authorization: Bearer <password>"
+# Without one:
+claude mcp add --transport http collabvnc http://myhost:8080/mcp
 ```
 
 The tools are:

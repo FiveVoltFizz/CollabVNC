@@ -117,7 +117,7 @@ impl Security {
             warn!(
                 "commands: viewers' clients can't use them without a server password (anyone who \
                  can reach this computer could run programs on it). Set one with --set-password. \
-                 MCP agents can, with the MCP token."
+                 MCP agents can't either: they use the same password."
             );
         }
         let (tls, fingerprint) = match tls_acceptor(&data_dir.join("tls")) {

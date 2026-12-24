@@ -344,12 +344,12 @@ with no VNC client in between, and runs commands, uses files and apps, and
 works alongside the people watching the same screen.
 
 ```bash
-# On the host: start the server with agents allowed, and print its token
+# On the host: set a password (commands need one), then start with agents allowed
+collabvnc-server --set-password
 collabvnc-server --mcp --allow-commands
-collabvnc-server --mcp-token
 
-# On your machine: add it to Claude Code
-claude mcp add --transport http collabvnc http://myhost:8080/mcp --header "Authorization: Bearer <token>"
+# On your machine: add it to Claude Code, with the server's password
+claude mcp add --transport http collabvnc http://myhost:8080/mcp --header "Authorization: Bearer <password>"
 ```
 
 Then ask for things like "set the Ethernet adapter's IP to 192.168.1.50" or
@@ -379,8 +379,9 @@ mouse and keyboard tools say input won't get through instead of clicking into
 nothing. Screenshots mention who has used the computer recently, and
 `ask_user` puts a question in the session chat and waits for the answer.
 
-Every request needs the server's token, and commands need `--allow-commands`
-as well. Every command is written to an audit log and announced to everyone
+Agents log in the way people do: with the server's password if it has one
+(`Authorization: Bearer <password>`), and with nothing if it doesn't.
+Commands need a password and `--allow-commands`. Every command is written to an audit log and announced to everyone
 in the session. The endpoint refuses requests from web pages. None of this
 touches the pixel or video streams, and nothing of it runs until an agent
 calls a tool, so streaming is just as fast with it on.

@@ -38,9 +38,11 @@ it is off unless you tick it:
 - **Require a password.** Type it twice. On a reinstall, leave the boxes empty
   to keep the current password, or untick the option to remove it.
 - **Let AI agents connect (MCP).** The Start menu gets
-  **CollabVNC Server - AI agents (MCP)**, a page with the address, the token
-  and the command to connect Claude Code.
-- **Allow commands and terminals.** This needs one of the other two.
+  **CollabVNC Server - AI agents (MCP)**, a page with the address and the
+  command to connect Claude Code. Agents use the server's password if it has
+  one, and need nothing otherwise.
+- **Allow commands and terminals.** For people and agents who log in with the
+  password, so it needs one.
 
 See [SERVER.md](../SERVER.md#password-ai-agents-and-commands). The
 `collabvnc` command-line tool is installed with the server, as
@@ -68,7 +70,7 @@ The **CollabVNC server** item on the **Installation Type** step has four
 options under it, all off unless ticked:
 
 - **Require a password.** CollabVNC Server asks you to choose it the first time.
-- **Let AI agents connect (MCP).** The menu bar icon's **Copy the AI agent token** gives you the token.
+- **Let AI agents connect (MCP).** The menu bar icon's **Copy the AI agent address** gives you the address. Agents need the server's password if it has one, and nothing otherwise.
 - **Allow commands and terminals.**
 - **Share this Mac's sound** (macOS 13 or later), ticked by default. Viewers
   hear it only after turning on the speaker in their client. Untick it to
@@ -90,6 +92,18 @@ instead.
 
 To remove it, drag `CollabVNC.app` and the `CollabVNC Server` folder from
 Applications to the Bin.
+
+### Updating
+
+Run the new installer over the old one; there's no need to quit anything
+first. Both installers close what's running from the old install: the
+CollabVNC app (asked to quit, then ended after 5 seconds) and the server
+(its icon, and on macOS a server started from Terminal). If the server's
+icon was running, it's opened again afterwards, and sharing carries on as it
+was. On Windows, the installer only asks you to close something if it
+couldn't (a copy another user is running, say). With full access on, the
+service moves to the new version too, which needs administrator rights:
+Windows asks once during the update.
 
 ## Building
 

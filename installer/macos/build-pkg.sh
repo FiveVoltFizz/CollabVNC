@@ -59,7 +59,23 @@ ditto "$APP" "$WORK/client-root/Applications/CollabVNC.app"
 # Downloads, say) and updates that instead.
 pkgbuild --analyze --root "$WORK/client-root" "$WORK/client-components.plist"
 plutil -replace BundleIsRelocatable -bool NO "$WORK/client-components.plist"
+# A running CollabVNC is quit first, so the new version replaces it cleanly
+# (asked to quit, then ended after 5 s if it hasn't).
+mkdir -p "$WORK/client-scripts"
+cat > "$WORK/client-scripts/preinstall" <<'PRE'
+#!/bin/sh
+APP="/Applications/CollabVNC.app/Contents/MacOS/CollabVNC"
+if pgrep -f "^$APP" >/dev/null; then
+    pkill -TERM -f "^$APP"
+    i=0
+    while pgrep -f "^$APP" >/dev/null && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+    pkill -KILL -f "^$APP"
+fi
+exit 0
+PRE
+chmod 755 "$WORK/client-scripts/preinstall"
 pkgbuild --root "$WORK/client-root" --component-plist "$WORK/client-components.plist" \
+    --scripts "$WORK/client-scripts" \
     --identifier com.collabvnc.pkg.client --version "$VERSION" --install-location / \
     "$WORK/packages/client.pkg"
 
@@ -112,8 +128,23 @@ codesign --force --sign - -r='designated => identifier "com.collabvnc.server"' "
 # Before the server is installed, its options from an earlier install go:
 # the option packages that follow put back the ones ticked this time.
 mkdir -p "$WORK/server-scripts"
+# A running server is quit first: the menu bar icon (its server stops with
+# it), and a server started from Terminal. The icon is opened again after,
+# for whoever is signed in, if it was running.
 cat > "$WORK/server-scripts/preinstall" <<'PRE'
 #!/bin/sh
+DIR="/Applications/CollabVNC Server"
+TRAY="$DIR/CollabVNC Server.app/Contents/MacOS/collabvnc-tray"
+STATE=/private/tmp/com.collabvnc.server-tray-was-running
+rm -f "$STATE"
+if pgrep -f "^$TRAY" >/dev/null; then
+    : > "$STATE"
+    pkill -TERM -f "^$TRAY"
+fi
+pkill -TERM -f "^$DIR/collabvnc-server" 2>/dev/null
+i=0
+while pgrep -f "^($TRAY|$DIR/collabvnc-server)" >/dev/null && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+pkill -KILL -f "^($TRAY|$DIR/collabvnc-server)" 2>/dev/null
 rm -f "/Applications/CollabVNC Server/.require-password" \
       "/Applications/CollabVNC Server/.mcp" \
       "/Applications/CollabVNC Server/.allow-commands" \
@@ -121,6 +152,18 @@ rm -f "/Applications/CollabVNC Server/.require-password" \
 exit 0
 PRE
 chmod 755 "$WORK/server-scripts/preinstall"
+cat > "$WORK/server-scripts/postinstall" <<'POST'
+#!/bin/sh
+STATE=/private/tmp/com.collabvnc.server-tray-was-running
+[ -f "$STATE" ] || exit 0
+rm -f "$STATE"
+USER_NOW=$(stat -f %Su /dev/console)
+[ -n "$USER_NOW" ] && [ "$USER_NOW" != root ] || exit 0
+launchctl asuser "$(id -u "$USER_NOW")" sudo -u "$USER_NOW" \
+    open "/Applications/CollabVNC Server/CollabVNC Server.app"
+exit 0
+POST
+chmod 755 "$WORK/server-scripts/postinstall"
 # CollabVNC Server.app stays in the folder, next to the server it runs (see
 # the client above).
 pkgbuild --analyze --root "$WORK/server-root" "$WORK/server-components.plist"

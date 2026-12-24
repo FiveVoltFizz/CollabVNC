@@ -187,6 +187,20 @@ impl Gate {
         self.failures.lock().unwrap().entry(ip).or_default().push(Instant::now());
     }
 
+    /// Check the password itself (for MCP, which sends it in a header). No
+    /// login configured: always true. Slow on purpose (the key derivation):
+    /// cache what passed.
+    pub fn check_password(&self, password: &str) -> bool {
+        match &self.login {
+            None => true,
+            Some(l) => {
+                let got = derive_key(password, &l.salt_bytes(), l.iterations);
+                let want = l.key_bytes();
+                got.iter().zip(want.iter()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
+            }
+        }
+    }
+
     /// Check a proof for `challenge`. No login configured: always true.
     pub fn check(&self, challenge: &[u8], answer: &[u8]) -> bool {
         match &self.login {
@@ -208,6 +222,16 @@ mod tests {
             hex(&k),
             "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
         );
+    }
+
+    #[test]
+    fn check_password_takes_only_the_password() {
+        let open = Gate::open();
+        assert!(open.check_password(""));
+        let gate = Gate::new(Some(Login::new("correct horse", true)));
+        assert!(gate.check_password("correct horse"));
+        assert!(!gate.check_password("correct hors"));
+        assert!(!gate.check_password(""));
     }
 
     #[test]

@@ -192,14 +192,18 @@ impl Ctl {
         Ok(())
     }
 
-    /// The token AI agents connect with (when MCP is on).
-    pub fn mcp_token(&self) -> Option<String> {
-        if !self.args.iter().any(|a| a == "--mcp") {
-            return None;
+    /// Whether AI agents (MCP) may connect: as last switched in a client's
+    /// Settings (`mcp-enabled.txt`), else `--mcp`.
+    pub fn mcp_on(&self) -> bool {
+        match std::fs::read_to_string(self.data.join("mcp-enabled.txt")) {
+            Ok(s) => s.trim() == "on",
+            Err(_) => self.args.iter().any(|a| a == "--mcp"),
         }
-        let out = Command::new(&self.server).args(["--data-dir", &self.data.to_string_lossy(), "--mcp-token"]).output().ok()?;
-        let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (!t.is_empty()).then_some(t)
+    }
+
+    /// Whether the server has a password (which AI agents use too).
+    pub fn has_password(&self) -> bool {
+        self.data.join("login.json").exists()
     }
 
     /// Switch sharing on or off, and remember it.
