@@ -94,6 +94,45 @@ async function loadThemes() {
 function onThemeChanged() {
   if (!$('deskmap').hidden) drawDeskmap();
   syncWindowFrame();
+  if (!$('settingsModal').hidden) renderThemeGrid();
+}
+
+// Settings → Appearance: one card per theme, previewed in its own colours.
+function renderThemeGrid() {
+  const grid = $('themeGrid');
+  grid.replaceChildren(...themes.map((t) => {
+    const c = t.colors || {};
+    const b = document.createElement('button');
+    b.className = 'theme-choice';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(t.id === themeId));
+    if (t.description) b.title = t.description;
+    const sw = document.createElement('span');
+    sw.className = 'theme-swatch';
+    sw.style.background = c.bg || '#000';
+    const panel = document.createElement('span');
+    panel.className = 'sw-panel';
+    panel.style.background = c.panel || c.menu || 'transparent';
+    sw.appendChild(panel);
+    [[9, 46, 'text'], [18, 30, 'text-dim'], [27, 38, 'text-dim']].forEach(([top, w, key]) => {
+      const l = document.createElement('span');
+      l.className = 'sw-line';
+      l.style.top = top + 'px';
+      l.style.width = w + '%';
+      l.style.background = c[key] || c.text || '#888';
+      sw.appendChild(l);
+    });
+    const acc = document.createElement('span');
+    acc.className = 'sw-accent';
+    acc.style.background = c.accent || '#888';
+    sw.appendChild(acc);
+    const name = document.createElement('span');
+    name.className = 'theme-name';
+    name.textContent = t.name;
+    b.append(sw, name);
+    b.addEventListener('click', () => setTheme(t.id, true));
+    return b;
+  }));
 }
 
 // The HD video module (Settings): hardware H.264 decode via WebCodecs can crash
@@ -177,6 +216,7 @@ async function showVersion() {
     el.textContent = v;
     el.title = 'CollabVNC ' + v;
     el.hidden = false;
+    $('settingsVersion').textContent = 'CollabVNC ' + v;
     log('CollabVNC ' + v);
   } catch (e) {
     log('app_version failed: ' + e);
@@ -1035,48 +1075,6 @@ function openTileMenu(connId, x, y) {
   const rect = menuEl.getBoundingClientRect();
   menuEl.style.left = Math.min(x, window.innerWidth - rect.width - 8) + 'px';
   menuEl.style.top = Math.min(y, window.innerHeight - rect.height - 8) + 'px';
-}
-
-/// App menu (workspaces: export / import, plus the debug log), anchored under
-/// the ⋯ button in the tab bar.
-function openAppMenu() {
-  closeTileMenu();
-  const btn = $('menuBtn');
-  const rect = btn.getBoundingClientRect();
-
-  menuEl = document.createElement('div');
-  menuEl.className = 'tile-menu';
-  const mk = (text, fn) => {
-    const b = document.createElement('button');
-    b.textContent = text;
-    b.addEventListener('click', () => { closeTileMenu(); fn(); });
-    menuEl.appendChild(b);
-  };
-
-  mk('Export workspaces…', exportWorkspaces);
-  mk('Import workspaces…', () => $('importFile').click());
-  for (const t of themes) {
-    mk((t.id === themeId ? '● ' : '○ ') + 'Theme: ' + t.name, () => setTheme(t.id, true));
-  }
-  if (themes.length) {
-    mk('Open themes folder…', async () => {
-      try {
-        await invoke('open_themes_dir');
-        toast('Add a .toml theme there, then reopen this menu.', 'success');
-      } catch (e) { toast('Could not open the themes folder: ' + e, 'error'); }
-    });
-  }
-  mk('Take the tour', () => {
-    if (expandedConn) runTour(sessionTourSteps().filter((s) => !collabOff || !s.collab));
-    else runTour(appTourSteps());
-  });
-  mk('Settings…', openSettings);
-  mk('Debug log', () => { $('debugDrawer').hidden = !$('debugDrawer').hidden; });
-
-  document.body.appendChild(menuEl);
-  const mr = menuEl.getBoundingClientRect();
-  menuEl.style.left = Math.max(8, rect.right - mr.width) + 'px';
-  menuEl.style.top = (rect.bottom + 6) + 'px';
 }
 
 document.addEventListener('click', (e) => {
@@ -3419,7 +3417,7 @@ function initTitlebar() {
   if (!HAS_TITLEBAR) return;
   const body = document.body;
   body.classList.add('has-titlebar', IS_MAC ? 'titlebar-mac' : 'titlebar-win', 'window-focused');
-  // The wordmark, the workspace tabs and the ⋯ menu all move up here, and the
+  // The wordmark, the workspace tabs and the Settings button all move up here, and the
   // tab bar they came from is hidden (CSS), leaving room for content. Three
   // groups: the two ends share the spare width evenly, so the tabs sit in the
   // middle of the window. Each group's bare background drags the window too.
@@ -3948,18 +3946,91 @@ function updateTermUI() {
   $('termBtn').classList.toggle('active', sidebarOpen() && activeSidebarTab() === 'term');
 }
 // ---------- Settings: turn modules on or off (see modules.js) ----------
-function openSettings() {
+let settingsPane = 'appearance';
+function openSettings(pane) {
+  renderThemeGrid();
   CollabModules.renderList($('moduleList'), 'app');
+  $('settingsWindow').style.translate = ''; // back to the middle
   $('settingsModal').hidden = false;
-  $('settingsDoneBtn').focus();
+  showSettingsPane(typeof pane === 'string' ? pane : settingsPane);
+  if (findTauriBridge()) loadThemes(); // picks up themes added to the folder since
+}
+function showSettingsPane(name) {
+  settingsPane = name;
+  for (const t of document.querySelectorAll('.settings-nav [data-pane]')) {
+    const on = t.dataset.pane === name;
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+  }
+  for (const p of document.querySelectorAll('.settings-pane')) p.hidden = p.dataset.pane !== name;
+  $('settingsWindow').querySelector('.settings-panes').scrollTop = 0;
+  const cur = document.querySelector('.settings-nav [aria-selected="true"]');
+  if (cur && $('settingsWindow').contains(document.activeElement) === false) cur.focus();
 }
 function closeSettings() { $('settingsModal').hidden = true; }
 function wireSettings() {
   $('settingsBtn').addEventListener('click', openSettings);
-  $('settingsDoneBtn').addEventListener('click', closeSettings);
+  $('exportWsBtn').addEventListener('click', exportWorkspaces);
+  $('importWsBtn').addEventListener('click', () => $('importFile').click());
+  $('themesFolderBtn').addEventListener('click', async () => {
+    try {
+      await invoke('open_themes_dir');
+      toast('Add a .toml theme there, then reopen Settings.', 'success');
+    } catch (e) { toast('Could not open the themes folder: ' + e, 'error'); }
+  });
+  $('settingsCloseBtn').addEventListener('click', closeSettings);
   $('settingsModal').addEventListener('click', (e) => { if (e.target === $('settingsModal')) closeSettings(); });
   $('settingsModal').addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSettings(); }
+  });
+  // Sections: click, or Up/Down in the list.
+  const nav = document.querySelector('.settings-nav');
+  nav.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pane]');
+    if (b) showSettingsPane(b.dataset.pane);
+  });
+  nav.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const tabs = [...nav.querySelectorAll('[data-pane]')];
+    const i = tabs.findIndex((t) => t.dataset.pane === settingsPane);
+    const next = tabs[(i + (e.key === 'ArrowDown' ? 1 : tabs.length - 1)) % tabs.length];
+    showSettingsPane(next.dataset.pane);
+    next.focus();
+    e.preventDefault();
+  });
+  // Drag the window by its title bar, kept on screen.
+  const win = $('settingsWindow'), bar = $('settingsTitlebar');
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    const [tx, ty] = (win.style.translate || '0px 0px').split(' ').map((v) => parseFloat(v) || 0);
+    const r = win.getBoundingClientRect();
+    const x0 = e.clientX, y0 = e.clientY;
+    bar.setPointerCapture(e.pointerId);
+    win.classList.add('dragging');
+    const move = (ev) => {
+      const dx = Math.max(-r.left, Math.min(window.innerWidth - r.right, ev.clientX - x0));
+      const dy = Math.max(-r.top, Math.min(window.innerHeight - r.bottom, ev.clientY - y0));
+      win.style.translate = (tx + dx) + 'px ' + (ty + dy) + 'px';
+    };
+    const up = () => {
+      win.classList.remove('dragging');
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+      bar.removeEventListener('pointercancel', up);
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+    bar.addEventListener('pointercancel', up);
+  });
+  // Help
+  $('tourBtn').addEventListener('click', () => {
+    closeSettings();
+    if (expandedConn) runTour(sessionTourSteps().filter((s) => !collabOff || !s.collab));
+    else runTour(appTourSteps());
+  });
+  $('debugLogBtn').addEventListener('click', () => {
+    closeSettings();
+    $('debugDrawer').hidden = false;
   });
   // What switching a module does to the open session, straight away.
   CollabModules.onChange((id, on) => {
@@ -5154,8 +5225,8 @@ function appTourSteps() {
       body: 'Make the tiles bigger or smaller.' },
     { target: '#railToggleBtn', title: 'Connection list',
       body: 'Show this workspace’s connections as a list down the side.' },
-    { target: '#menuBtn', title: 'Menu',
-      body: 'Export and import workspaces, choose a theme, and take this tour again.' },
+    { target: '#settingsBtn', title: 'Settings',
+      body: 'Choose a theme, turn modules on or off, export and import workspaces, and take this tour again.' },
   ];
 }
 
@@ -5420,7 +5491,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Toolbar
   $('emptyAddBtn').addEventListener('click', () => openConnModal(null));
-  // Export / import workspace files (triggered from the ⋯ app menu).
+  // Export / import workspace files (from Settings → Workspaces).
   $('importFile').addEventListener('change', (e) => {
     const f = e.target.files && e.target.files[0];
     if (f) importWorkspacesFile(f);
@@ -5562,10 +5633,6 @@ document.addEventListener('DOMContentLoaded', () => {
       $('debugDrawer').hidden = !$('debugDrawer').hidden;
       e.preventDefault();
     }
-  });
-  $('menuBtn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    openAppMenu();
   });
   $('debugCloseBtn').addEventListener('click', () => { $('debugDrawer').hidden = true; });
 

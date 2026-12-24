@@ -14,9 +14,10 @@ Six themes are built in:
 
 ## Picking a theme
 
-- **Desktop client**: open the **⋯** menu in the tab bar and pick a theme.
-  The choice is remembered.
-- **Browser client**: use the theme picker at the bottom of the collab panel.
+- **Desktop client**: open **Settings** (the gear button in the tab bar) and
+  pick a theme under **Appearance**. The choice is remembered.
+- **Browser client**: open **Settings** (the gear button at the end of the
+  session bar) and pick a theme under **Appearance**.
   Each browser remembers its own choice. Until a viewer picks one, they get the
   host's default, which you set with `collabvnc-server --theme <id>` (default
   `graphite`).
@@ -42,10 +43,11 @@ one line. A colour is any CSS colour: `#rrggbb`, `rgba(r, g, b, a)`,
 
 Where to put it:
 
-- **Desktop client**: choose **Open themes folder…** in the **⋯** menu. That
+- **Desktop client**: choose **Open themes folder…** in **Settings →
+  Appearance**. That
   is the `themes` folder in the app's data folder; the first time, it also
   writes `example.toml.txt`, which lists every colour with Graphite's value.
-  Reopen the menu to see a new or changed theme.
+  Reopen Settings to see a new or changed theme.
 - **Server (browser client)**: `<data-dir>/themes/`, which is
   `./collabvnc-data/themes/` by default. The server reads it at startup.
 

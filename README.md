@@ -201,8 +201,8 @@ The application adapts to different screen sizes:
 
 ### Theme Colors
 
-Pick a theme from the desktop client's **⋯** menu or the browser client's
-collab panel, or write your own as a TOML file:
+Pick a theme under **Settings → Appearance** (the gear button, in both the
+desktop client and the browser client), or write your own as a TOML file:
 
 ```toml
 name = "Ocean"

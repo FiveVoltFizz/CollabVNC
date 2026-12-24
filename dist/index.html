@@ -35,11 +35,8 @@
 
   <div class="tabbar-right">
     <input type="file" id="importFile" accept="application/json,.json" hidden>
-    <button class="icon-btn" id="settingsBtn" title="Settings — turn modules on or off" aria-label="Settings">
+    <button class="icon-btn" id="settingsBtn" title="Settings — themes, modules, workspaces, help" aria-label="Settings">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-    </button>
-    <button class="icon-btn" id="menuBtn" title="Menu — export / import workspaces, debug log">
-      <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
     </button>
   </div>
 </header>
@@ -351,21 +348,61 @@
   </div>
 </div>
 
-<!-- ======= Settings ======= -->
-<div class="modal-backdrop" id="settingsModal" hidden>
-  <div class="modal-card glass-strong settings-card" role="dialog" aria-labelledby="settingsTitle">
-    <h3 id="settingsTitle">Settings</h3>
-    <section class="settings-section">
-      <h4>Modules</h4>
-      <p class="settings-note">Turn CollabVNC's optional features on or off in this app. Changes take effect straight away
-        and are kept for next time. Add-on modules from other developers will appear here in a later version.</p>
-      <div class="mod-list" id="moduleList"></div>
-    </section>
-    <div class="modal-actions">
-      <button class="btn btn-primary" id="settingsDoneBtn">Done</button>
+<!-- ======= Settings: a window of its own, sections down the side ======= -->
+<div class="modal-backdrop settings-backdrop" id="settingsModal" hidden>
+  <div class="settings-window glass-strong" id="settingsWindow" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="settings-titlebar" id="settingsTitlebar">
+      <button class="settings-close" id="settingsCloseBtn" title="Close (Esc)" aria-label="Close settings"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3L3 9"/></svg></button>
+      <span class="settings-title" id="settingsTitle">Settings</span>
+    </div>
+    <div class="settings-body">
+      <nav class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+        <button role="tab" data-pane="appearance">Appearance</button>
+        <button role="tab" data-pane="modules">Modules</button>
+        <button role="tab" data-pane="workspaces">Workspaces</button>
+        <button role="tab" data-pane="help">Help</button>
+      </nav>
+      <div class="settings-panes">
+        <section class="settings-pane" data-pane="appearance" role="tabpanel">
+          <h4>Appearance</h4>
+          <p class="settings-note">The colours of the whole app. Add your own: put a .toml theme in the themes folder (see THEMES.md).</p>
+          <div class="theme-grid" id="themeGrid" role="radiogroup" aria-label="Theme"></div>
+          <div class="settings-row"><button class="btn btn-ghost" id="themesFolderBtn">Open themes folder…</button></div>
+        </section>
+        <section class="settings-pane" data-pane="modules" role="tabpanel" hidden>
+          <h4>Modules</h4>
+          <p class="settings-note">Turn CollabVNC's optional features on or off in this app. Changes take effect straight away
+            and are kept for next time. Add-on modules from other developers will appear here in a later version.</p>
+          <div class="mod-list" id="moduleList"></div>
+        </section>
+        <section class="settings-pane" data-pane="workspaces" role="tabpanel" hidden>
+          <h4>Workspaces</h4>
+          <p class="settings-note">Save all your workspaces and their connections to a file, or add the ones from a file.
+            Importing adds to what's here; it never replaces anything.</p>
+          <div class="settings-row">
+            <button class="btn btn-ghost" id="exportWsBtn">Export workspaces…</button>
+            <button class="btn btn-ghost" id="importWsBtn">Import workspaces…</button>
+          </div>
+        </section>
+        <section class="settings-pane" data-pane="help" role="tabpanel" hidden>
+          <h4>Help</h4>
+          <div class="settings-item">
+            <div class="settings-item-text"><strong>Take the tour</strong>
+              <span>A short walk through the controls on screen now: the workspace, or the open session.</span></div>
+            <button class="btn btn-ghost" id="tourBtn">Start</button>
+          </div>
+          <div class="settings-item">
+            <div class="settings-item-text"><strong>Debug log</strong>
+              <span>What the app is doing, for reporting a problem. Also Ctrl+Shift+D.</span></div>
+            <button class="btn btn-ghost" id="debugLogBtn">Show</button>
+          </div>
+          <p class="settings-version" id="settingsVersion"></p>
+        </section>
+      </div>
     </div>
   </div>
 </div>
+
 
 <!-- The host's picture setting: frame rate against sharpness (see app.js) -->
 <div class="picture-pop" id="picturePop" role="dialog" aria-label="Picture setting" hidden>

@@ -220,6 +220,7 @@ function connect() {
       if (m.t === 'hello') {
         if (m.v) {
           $('appVersion').textContent = 'CollabVNC ' + m.v;
+          $('settingsVersion').textContent = 'CollabVNC ' + m.v;
           $('status').title = 'Host running CollabVNC ' + m.v;
         }
         canvas.width = m.w; canvas.height = m.h;
@@ -847,15 +848,7 @@ async function loadThemes() {
       localStorage.removeItem(THEME_VARS_KEY);
       themeId = null;
     }
-    const sel = $('themeSelect');
-    sel.replaceChildren(...themes.map((t) => {
-      const o = document.createElement('option');
-      o.value = t.id;
-      o.textContent = t.name;
-      if (t.description) o.title = t.description;
-      return o;
-    }));
-    sel.hidden = themes.length < 2;
+    $('appearanceTab').hidden = themes.length < 2;
     setTheme(themeId || r.default, !!themeId);
   } catch (e) {
     console.warn('themes unavailable', e);
@@ -863,11 +856,46 @@ async function loadThemes() {
 }
 
 function onThemeChanged() {
-  $('themeSelect').value = themeId;
+  if (!$('settingsOverlay').hidden) renderThemeGrid();
   if (!$('deskmap').classList.contains('hidden')) drawDeskmap();
 }
 
-$('themeSelect').addEventListener('change', (e) => setTheme(e.target.value, true));
+// Settings → Appearance: one card per theme, previewed in its own colours.
+function renderThemeGrid() {
+  $('themeGrid').replaceChildren(...themes.map((t) => {
+    const c = t.colors || {};
+    const b = document.createElement('button');
+    b.className = 'theme-choice';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(t.id === themeId));
+    if (t.description) b.title = t.description;
+    const sw = document.createElement('span');
+    sw.className = 'theme-swatch';
+    sw.style.background = c.bg || '#000';
+    const panel = document.createElement('span');
+    panel.className = 'sw-panel';
+    panel.style.background = c.panel || c.menu || 'transparent';
+    sw.appendChild(panel);
+    [[9, 46, 'text'], [18, 30, 'text-dim'], [27, 38, 'text-dim']].forEach(([top, w, key]) => {
+      const l = document.createElement('span');
+      l.className = 'sw-line';
+      l.style.top = top + 'px';
+      l.style.width = w + '%';
+      l.style.background = c[key] || c.text || '#888';
+      sw.appendChild(l);
+    });
+    const acc = document.createElement('span');
+    acc.className = 'sw-accent';
+    acc.style.background = c.accent || '#888';
+    sw.appendChild(acc);
+    const name = document.createElement('span');
+    name.className = 'theme-name';
+    name.textContent = t.name;
+    b.append(sw, name);
+    b.addEventListener('click', () => setTheme(t.id, true));
+    return b;
+  }));
+}
 loadThemes();
 const screenWrap = $('screenWrap');
 const annoCanvas = $('anno');
@@ -1916,18 +1944,70 @@ $('vbFiles').addEventListener('click', () => panelButton(() => panelTab === 'fil
 $('panelClose').addEventListener('click', () => togglePanel(false));
 
 // ---------- Settings: turn modules on or off (see /modules.js) ----------
+let settingsPane = 'appearance';
 function openSettings() {
+  renderThemeGrid();
   CollabModules.renderList($('moduleList'), 'web');
+  $('settingsWindow').style.translate = ''; // back to the middle
   $('settingsOverlay').hidden = false;
-  $('settingsDone').focus();
+  if (settingsPane === 'appearance' && $('appearanceTab').hidden) settingsPane = 'modules';
+  showSettingsPane(settingsPane);
+  document.querySelector('.settings-nav [aria-selected="true"]').focus();
+}
+function showSettingsPane(name) {
+  settingsPane = name;
+  for (const t of document.querySelectorAll('.settings-nav [data-pane]')) {
+    const on = t.dataset.pane === name;
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+  }
+  for (const p of document.querySelectorAll('.settings-pane')) p.hidden = p.dataset.pane !== name;
 }
 function closeSettings() { $('settingsOverlay').hidden = true; }
 $('vbSettings').addEventListener('click', openSettings);
-$('settingsDone').addEventListener('click', closeSettings);
+$('settingsClose').addEventListener('click', closeSettings);
 $('settingsOverlay').addEventListener('click', (e) => { if (e.target === $('settingsOverlay')) closeSettings(); });
 $('settingsOverlay').addEventListener('keydown', (e) => {
   e.stopPropagation(); // never a key for the host
   if (e.key === 'Escape') { e.preventDefault(); closeSettings(); }
+});
+document.querySelector('.settings-nav').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pane]');
+  if (b) showSettingsPane(b.dataset.pane);
+});
+document.querySelector('.settings-nav').addEventListener('keydown', (e) => {
+  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const tabs = [...document.querySelectorAll('.settings-nav [data-pane]')].filter((t) => !t.hidden);
+  const i = tabs.findIndex((t) => t.dataset.pane === settingsPane);
+  const fwd = e.key === 'ArrowDown' || e.key === 'ArrowRight';
+  const next = tabs[(i + (fwd ? 1 : tabs.length - 1)) % tabs.length];
+  showSettingsPane(next.dataset.pane);
+  next.focus();
+  e.preventDefault();
+});
+// Drag the window by its title bar, kept on screen.
+$('settingsTitlebar').addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target.closest('button')) return;
+  const win = $('settingsWindow'), bar = $('settingsTitlebar');
+  const [tx, ty] = (win.style.translate || '0px 0px').split(' ').map((v) => parseFloat(v) || 0);
+  const r = win.getBoundingClientRect();
+  const x0 = e.clientX, y0 = e.clientY;
+  bar.setPointerCapture(e.pointerId);
+  win.classList.add('dragging');
+  const move = (ev) => {
+    const dx = Math.max(-r.left, Math.min(window.innerWidth - r.right, ev.clientX - x0));
+    const dy = Math.max(-r.top, Math.min(window.innerHeight - r.bottom, ev.clientY - y0));
+    win.style.translate = (tx + dx) + 'px ' + (ty + dy) + 'px';
+  };
+  const up = () => {
+    win.classList.remove('dragging');
+    bar.removeEventListener('pointermove', move);
+    bar.removeEventListener('pointerup', up);
+    bar.removeEventListener('pointercancel', up);
+  };
+  bar.addEventListener('pointermove', move);
+  bar.addEventListener('pointerup', up);
+  bar.addEventListener('pointercancel', up);
 });
 // What switching a module does here, straight away. With Collaboration off the
 // panel stays for the terminal; with the Terminal off it goes back to chat.
