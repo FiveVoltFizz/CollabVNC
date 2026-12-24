@@ -160,9 +160,14 @@ function toast(msg, kind, ms) {
 
 /// A toast with a button, for something the person can fix right there. Stays
 /// up longer than a plain one.
-function toastAction(msg, label, onClick, kind) {
+/// A toast with a button. `sticky` ones stay until acted on or closed (×):
+/// for problems that leave something not working until the person decides.
+/// `key` replaces an earlier toast with the same key rather than stacking.
+function toastAction(msg, label, onClick, kind, sticky, key) {
+  if (key) document.querySelectorAll('.toast[data-key="' + CSS.escape(key) + '"]').forEach((o) => o.remove());
   const t = document.createElement('div');
   t.className = 'toast has-action' + (kind ? ' ' + kind : '');
+  if (key) t.dataset.key = key;
   const span = document.createElement('span');
   span.textContent = msg;
   const b = document.createElement('button');
@@ -170,8 +175,18 @@ function toastAction(msg, label, onClick, kind) {
   b.textContent = label;
   b.addEventListener('click', () => { t.remove(); onClick(); });
   t.append(span, b);
+  if (sticky) {
+    const x = document.createElement('button');
+    x.className = 'toast-close';
+    x.title = 'Dismiss';
+    x.setAttribute('aria-label', 'Dismiss');
+    x.textContent = '×';
+    x.addEventListener('click', () => t.remove());
+    t.append(x);
+  } else {
+    setTimeout(() => t.remove(), 12000);
+  }
   $('toastRegion').appendChild(t);
-  setTimeout(() => t.remove(), 12000);
 }
 
 function escapeHtml(s) {
@@ -1134,6 +1149,7 @@ async function connectConn(connId) {
     s.audioPort = res.audio_port || 0;
     s.encrypted = !!res.encrypted;
     if (res.collab_error) collabProblem(connId, conn, res);
+    else document.querySelectorAll('.toast[data-key="collab-' + connId + '"]').forEach((t) => t.remove());
     // Server pushes (terminal output, command notices, who's using the host).
     termListen();
     if (s.collab) {
@@ -1177,15 +1193,17 @@ function collabProblem(connId, conn, res) {
   const name = conn.label || conn.host;
   log('collab hub (' + conn.host + '): ' + res.collab_error);
   if (res.collab_error_kind === 'identity') {
-    toastAction(name + ': the server\'s identity changed since last time. If it was reinstalled, trust it; ' +
-      'otherwise someone may be intercepting the connection.', 'Trust the new identity', async () => {
+    // Chat, notes, files and every module wait on this, so it stays up.
+    toastAction(name + ': chat, notes, files and modules are off: the server\'s identity changed since last ' +
+      'time. If it was reinstalled or moved to a new data folder, trust it; otherwise someone may be ' +
+      'intercepting the connection.', 'Trust the new identity', async () => {
       await invoke('forget_server_identity', { host: conn.host, port: res.hub_port }).catch(() => {});
       await disconnectConn(connId, true);
       connectConn(connId);
-    }, 'error');
+    }, 'error', true, 'collab-' + connId);
   } else if (res.collab_error_kind === 'password' || res.collab_error_kind === 'login') {
     toastAction(name + ': chat, notes and files need the server\'s password (' + res.collab_error + ').',
-      'Enter it', () => openConnModal(connId), 'error');
+      'Enter it', () => openConnModal(connId), 'error', true, 'collab-' + connId);
   } else {
     toast(name + ': no collaboration (' + res.collab_error + ')', 'error');
   }

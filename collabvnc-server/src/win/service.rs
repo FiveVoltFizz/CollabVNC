@@ -212,6 +212,33 @@ fn last_error() -> std::io::Error {
     std::io::Error::last_os_error()
 }
 
+/// The name of the person at the computer: under the service the
+/// environment's USERNAME is the computer's own account ("PC$"), so ask
+/// Windows who is signed in to the console session.
+pub fn local_user_name() -> Option<String> {
+    if !under_service() {
+        return std::env::var("USERNAME").ok();
+    }
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSUserName,
+    };
+    unsafe {
+        let session = WTSGetActiveConsoleSessionId();
+        if session == u32::MAX {
+            return None;
+        }
+        let mut buf: *mut u16 = std::ptr::null_mut();
+        let mut bytes = 0u32;
+        if WTSQuerySessionInformationW(0, session, WTSUserName, &mut buf, &mut bytes) == 0 || buf.is_null() {
+            return None;
+        }
+        let len = (0..bytes as usize / 2).take_while(|&i| *buf.add(i) != 0).count();
+        let name = String::from_utf16_lossy(std::slice::from_raw_parts(buf, len));
+        WTSFreeMemory(buf as *mut _);
+        (!name.is_empty()).then_some(name)
+    }
+}
+
 /// Install (or update) the service to run the server with `args`, let
 /// services press Ctrl+Alt+Del, and start it.
 pub fn install(args: &[String]) -> Result<()> {

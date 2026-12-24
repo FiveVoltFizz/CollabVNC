@@ -137,7 +137,8 @@ impl Usage {
         if ago > self.window {
             return;
         }
-        let who = std::env::var("USERNAME").unwrap_or_else(|_| "someone".into());
+        // Under the full-access service USERNAME is the computer's account.
+        let who = crate::win::service::local_user_name().unwrap_or_else(|| "someone".into());
         self.touch("local".into(), &who, "local", None, Instant::now() - ago);
     }
 

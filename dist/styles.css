@@ -1518,6 +1518,8 @@ body:not(.sidebar-closed).sidebar-wide .expand-dock.show { right: min(680px, 70v
 .term-host[hidden] { display: none; }
 .toast.has-action { pointer-events: auto; display: flex; align-items: center; gap: 10px; }
 .toast .toast-action { font: inherit; color: inherit; background: none; border: 1px solid currentColor; border-radius: 6px; padding: 2px 8px; cursor: pointer; }
+.toast .toast-close { font: inherit; font-size: 16px; line-height: 1; color: inherit; opacity: .7; background: none; border: 0; padding: 0 2px; cursor: pointer; }
+.toast .toast-close:hover { opacity: 1; }
 /* The panel's hide button, at the end of its tabs. */
 .sidebar-hide {
   flex: none; align-self: center; margin: 0 0 3px 2px;
