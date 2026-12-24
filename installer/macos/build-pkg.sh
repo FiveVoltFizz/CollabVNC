@@ -81,6 +81,9 @@ mkdir -p "$TRAY_APP/Contents/MacOS" "$TRAY_APP/Contents/Resources"
 cp "$TRAY" "$TRAY_APP/Contents/MacOS/collabvnc-tray"
 chmod 755 "$TRAY_APP/Contents/MacOS/collabvnc-tray"
 cp collabvnc-tauri/icons/icon.icns "$TRAY_APP/Contents/Resources/icon.icns"
+# macOS 26+ draws the icon from Assets.car (CFBundleIconName); see
+# collabvnc-tauri/icons/source/make-icons.sh.
+cp collabvnc-tauri/Assets.car "$TRAY_APP/Contents/Resources/Assets.car"
 cat > "$TRAY_APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -91,6 +94,7 @@ cat > "$TRAY_APP/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key><string>com.collabvnc.server</string>
     <key>CFBundleExecutable</key><string>collabvnc-tray</string>
     <key>CFBundleIconFile</key><string>icon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$VERSION</string>

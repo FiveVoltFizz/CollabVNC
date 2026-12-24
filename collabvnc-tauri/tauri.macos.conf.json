@@ -11,6 +11,11 @@
         "titleBarStyle": "Overlay",
         "hiddenTitle": true
       }
-    ]
+    ],
+    "bundle": {
+      "resources": [
+        "Assets.car"
+      ]
+    }
   }
 }

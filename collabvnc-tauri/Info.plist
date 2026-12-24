@@ -8,9 +8,16 @@
   declare why, and the system shows this text in the permission prompt. Without
   it, connections to LAN addresses — which is exactly where a VNC host usually
   lives — can be blocked without any error reaching the app.
+
+  CFBundleIconName names the icon in Assets.car (made by
+  icons/source/make-icons.sh): macOS 26 and later draw it natively, where an
+  icon.icns alone gets the legacy treatment (shrunk onto a plain plate).
+  Earlier versions still use icon.icns.
 -->
 <plist version="1.0">
 <dict>
+  <key>CFBundleIconName</key>
+  <string>AppIcon</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>CollabVNC connects to remote desktops and collaboration servers on your local network.</string>
 </dict>
