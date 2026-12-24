@@ -207,7 +207,14 @@ Launching from a terminal grants the permission to the *terminal app*, so if you
 later run the binary another way you'll be asked again. Opened from
 **CollabVNC Server.app** (the menu bar icon, see
 [SERVER.md](SERVER.md#the-icon-menu-bar-macos-and-notification-area-windows)),
-the permission goes to that app instead.
+the permission goes to that app instead. Its signature names only its
+identifier, so the permissions carry over when it's updated.
+
+If CollabVNC Server is switched on in Screen Recording but macOS keeps
+asking (a build from before 0.0.7 left an entry that no longer matches),
+select it in the list, remove it with **−**, then allow it again when asked.
+The menu bar icon starts sharing again by itself once Screen Recording is
+allowed.
 
 ### Multiple displays
 

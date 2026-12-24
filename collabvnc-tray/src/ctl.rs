@@ -254,6 +254,17 @@ impl Ctl {
         Ok(cmd.spawn()?)
     }
 
+    /// Start the server again (macOS: once a permission it lacked arrives,
+    /// which a running process may not pick up).
+    pub fn restart(&mut self) {
+        if self.service {
+            return;
+        }
+        self.kill_child();
+        self.problem = None;
+        self.start();
+    }
+
     /// Stop sharing (the switch stays as it is).
     fn stop(&mut self) {
         if self.service {

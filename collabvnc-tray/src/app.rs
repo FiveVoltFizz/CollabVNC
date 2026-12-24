@@ -186,6 +186,10 @@ pub fn tick() {
             s = Status::Waiting(format!("needs {} permission", missing.join(" and ")));
         }
         let first = missing.first().copied();
+        // Screen Recording just allowed: start the server again to use it.
+        if app.allow_for == Some("Screen Recording") && !missing.contains(&"Screen Recording") {
+            app.ctl.restart();
+        }
         if first != app.allow_for {
             if app.allow_for.is_some() {
                 let _ = app.menu.remove(&app.allow);

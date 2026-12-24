@@ -104,7 +104,11 @@ cat > "$TRAY_APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$TRAY_APP"
+# macOS remembers Screen Recording and Accessibility by the app's designated
+# requirement. An ad-hoc signature's default one is its exact hash, so every
+# build (every update) would lose both and ask again; naming just the bundle
+# identifier keeps them across updates.
+codesign --force --sign - -r='designated => identifier "com.collabvnc.server"' "$TRAY_APP"
 # Before the server is installed, its options from an earlier install go:
 # the option packages that follow put back the ones ticked this time.
 mkdir -p "$WORK/server-scripts"
