@@ -980,6 +980,11 @@ function handleCollab(line) {
       setCommandsAllowed(!!m.commands);
       myClientId = m.client_id == null ? null : m.client_id;
       setAudioPort(m.audio_port || 0);
+      hostMcp = { available: m.mcp != null, on: !!m.mcp, canSwitch: !!m.mcp_switch };
+      return;
+    case 'mcp_state':
+      hostMcp.on = !!m.on;
+      if (!$('settingsOverlay').hidden) renderModules();
       return;
     case 'video_settings': pictureApply(m, true); return;
     case 'in_use': inUseUpdate(m.users || []); return;
@@ -995,7 +1000,11 @@ function handleCollab(line) {
     case 'command_notice': toast(m.user + ' ' + m.what); return;
     case 'agent_pointer': agentPointer(m, canvas.width, canvas.height, $('screenWrap')); return;
     case 'sync':
-      if (!cReady) { cReady = true; sendC({ type: 'hello', name: userName || 'Guest' }); }
+      if (!cReady) {
+        cReady = true;
+        sendC({ type: 'hello', name: userName || 'Guest' });
+        if (ftPending !== null) { const p = ftPending; ftPending = null; ftList(p); }
+      }
       chat = m.chat || []; notesData = m.notes || []; strokesData = m.strokes || [];
       renderChat(); renderNotes(); renderStrokes(); renderPresence(m.users || [], m.agents || []);
       break;
@@ -1510,9 +1519,11 @@ function renderXfers() {
     wrap.appendChild(div);
   }
 }
+let ftPending = null; // a listing asked for before the collab channel was up
 function ftList(path) {
   ftReqId = uuid();
   $('ftList').innerHTML = '<div class="ft-msg">Loading…</div>';
+  if (!cReady) { ftPending = path || ''; return; } // sent once it's up
   sendC({ type: 'file_list_req', req_id: ftReqId, path: path || '' });
 }
 const FT_ICON_DIR = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
@@ -1601,6 +1612,8 @@ function activateTab(name) {
   $('paneFiles').classList.toggle('hidden', name !== 'files');
   $('paneTerm').classList.toggle('hidden', name !== 'term');
   $('panel').classList.toggle('wide', name === 'term');
+  // Files isn't one of the collab tabs: it has the panel to itself.
+  $('panel').classList.toggle('files-mode', name === 'files');
   if (name === 'files' && !$('ftList').childElementCount) ftList('');
   if (name === 'term') termShow();
   syncPanelButtons();
@@ -1945,9 +1958,19 @@ $('panelClose').addEventListener('click', () => togglePanel(false));
 
 // ---------- Settings: turn modules on or off (see /modules.js) ----------
 let settingsPane = 'appearance';
+// The host's MCP switch, from its Features (null until they arrive).
+let hostMcp = { available: false, on: false, canSwitch: false };
+function renderModules() {
+  const host = cReady ? {
+    label: 'this computer',
+    modules: { mcp: hostMcp },
+    set: (id, on) => { if (id === 'mcp') sendC({ type: 'set_mcp', on }); },
+  } : null;
+  CollabModules.renderList($('moduleList'), 'web', host);
+}
 function openSettings() {
   renderThemeGrid();
-  CollabModules.renderList($('moduleList'), 'web');
+  renderModules();
   $('settingsWindow').style.translate = ''; // back to the middle
   $('settingsOverlay').hidden = false;
   if (settingsPane === 'appearance' && $('appearanceTab').hidden) settingsPane = 'modules';
@@ -2016,7 +2039,11 @@ CollabModules.onChange((id, on) => {
   if (id === 'collab' && !on) {
     setNoteMode(false);
     setDrawMode(false);
-    if (panelOpen() && panelTab !== 'term') togglePanel(false);
+    // The terminal and the files aren't Collaboration: their tabs stay.
+    if (panelOpen() && panelTab !== 'term' && panelTab !== 'files') togglePanel(false);
+  } else if (id === 'files' && !on && panelTab === 'files') {
+    if (CollabModules.enabled('collab')) activateTab('chat');
+    else togglePanel(false);
   } else if (id === 'audio') {
     if (!on) stopAudio();
     updateAudioUI();

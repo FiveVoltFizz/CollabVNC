@@ -540,6 +540,10 @@
   .theme-swatch .sw-line { position: absolute; left: 42%; height: 4px; border-radius: 2px; }
   .theme-swatch .sw-accent { position: absolute; right: 7px; bottom: 7px; width: 22px; height: 10px; border-radius: 3px; }
   .theme-name { font-size: 12px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mod-group { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); margin: 12px 0 6px; }
+  .mod-group:first-child { margin-top: 2px; }
+  .mod-empty { font-size: 12px; color: var(--dim); line-height: 1.45; padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--radius-sm); }
+  .mod-note { font-size: 11px; color: var(--amber); line-height: 1.4; margin-top: 4px; }
   .mod-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-sm); margin-bottom: 12px; }
   .mod-row { display: flex; align-items: center; gap: 14px; padding: 10px 12px; }
   .mod-row + .mod-row { border-top: 1px solid var(--border); }
@@ -559,9 +563,11 @@
   .mod-switch input:disabled { cursor: default; }
   /* A module switched off takes its controls with it. */
   body.module-off-collab #vbNote, body.module-off-collab #vbDraw, body.module-off-collab #vbCollab,
-  body.module-off-collab #vbFiles, body.module-off-collab #vbCollabSep, body.module-off-collab #chatBubble,
+  body.module-off-collab #chatBubble,
   body.module-off-collab #anno, body.module-off-collab #notes, body.module-off-collab .presence,
   body.module-off-collab .panel-head .tab:not([data-tab="term"]) { display: none !important; }
+  body.module-off-collab.module-off-files #vbCollabSep { display: none !important; }
+  body.module-off-files #vbFiles { display: none !important; }
   body.module-off-audio #vbAudio, body.module-off-audio #vbAudioVol { display: none !important; }
   body.module-off-terminal #vbTerm, body.module-off-terminal #termTab { display: none !important; }
   #loginForm p { margin: 0; font-size: 13px; opacity: 0.75; }
@@ -570,6 +576,10 @@
   #loginErr:empty { display: none; }
   .panel-head { display: flex; align-items: center; justify-content: space-between;
     padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  /* Files has the panel to itself: no Chat/Notes/Terminal tabs or presence. */
+  .panel-title { display: none; padding: 4px 6px; font-size: 13px; font-weight: 600; }
+  #panel.files-mode .tabs, #panel.files-mode .presence { display: none !important; }
+  #panel.files-mode .panel-title { display: block; }
   /* The panel tabs: one pill-shaped track. A pill in the accent colour rests on
      the open tab and glides to the hovered one, the text flipping to
      --on-accent as it passes; the pill is a copy of the tabs (.tabs-ink)
@@ -789,9 +799,10 @@
         <div class="tabs">
           <button class="tab active" data-tab="chat">Chat</button>
           <button class="tab" data-tab="notes">Notes <span class="count-badge note-count" hidden>0</span></button>
-          <button class="tab" data-tab="files">Files</button>
           <button class="tab" data-tab="term" id="termTab" hidden>Terminal</button>
         </div>
+        <!-- File transfer isn't Collaboration: it has the panel to itself, with this title -->
+        <span class="panel-title" id="filesTitle">Files on the host</span>
         <button id="panelClose" title="Close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
 
@@ -884,7 +895,7 @@
             <h3>Modules</h3>
             <p class="settings-note">Turn CollabVNC's optional features on or off in this browser. Changes take effect straight
               away and are kept for next time. Add-on modules from other developers will appear here in a later version.</p>
-            <div class="mod-list" id="moduleList"></div>
+            <div id="moduleList"></div>
           </section>
           <p class="settings-version" id="settingsVersion"></p>
         </div>

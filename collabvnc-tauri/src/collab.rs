@@ -32,6 +32,11 @@ pub struct Features {
     pub file_transfer: bool,
     /// The audio stream's port, when the server shares its sound.
     pub audio_port: Option<u16>,
+    /// Whether AI agents can connect through the server's MCP endpoint;
+    /// None when the server can't offer MCP.
+    pub mcp: Option<bool>,
+    /// This client may turn MCP on or off (it logged in with a password).
+    pub mcp_switch: bool,
 }
 
 /// Client-side state of one in-progress file transfer.
@@ -53,6 +58,9 @@ pub struct Transfer {
     pub buf: Vec<u8>,
     /// True once the command layer has flushed `buf` to `saved_path`.
     pub saved: bool,
+    /// Where to save a download (the advanced file window's local folder);
+    /// None: the Downloads folder.
+    pub save_dir: Option<std::path::PathBuf>,
 }
 
 /// The host's display layout, mirrored from `ServerMsg::Monitors` and handed
@@ -292,9 +300,17 @@ impl CollabClient {
                         }
                     }
 
-                    ServerMsg::Features { login, commands, file_transfer, client_id, audio_port, .. } => {
-                        *features_r.lock().unwrap() = Some(Features { login, commands, file_transfer, audio_port });
+                    ServerMsg::Features { login, commands, file_transfer, client_id, audio_port, mcp, mcp_switch, .. } => {
+                        *features_r.lock().unwrap() =
+                            Some(Features { login, commands, file_transfer, audio_port, mcp, mcp_switch });
                         my_id = client_id;
+                    }
+                    // MCP was switched on or off (by someone, maybe us).
+                    ServerMsg::McpState { on, by } => {
+                        if let Some(f) = features_r.lock().unwrap().as_mut() {
+                            f.mcp = Some(on);
+                        }
+                        events("mcp-state", serde_json::json!({ "on": on, "by": by }));
                     }
                     ServerMsg::InUse { users, window_secs } => {
                         let others = InUse {
@@ -381,7 +397,7 @@ impl CollabClient {
         self.features
             .lock()
             .unwrap()
-            .unwrap_or(Features { login: false, commands: false, file_transfer: true, audio_port: None })
+            .unwrap_or(Features { file_transfer: true, ..Features::default() })
     }
 
     pub fn is_connected(&self) -> bool {

@@ -173,9 +173,10 @@ async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>,
     // AI agents: the MCP endpoint reads whole requests itself.
     if path == "/mcp" || path.starts_with("/mcp?") {
         match mcp {
-            Some(m) => m.serve(stream, buf[..n].to_vec()).await,
-            None => {
-                let body = "MCP is off on this server (start it with --mcp)";
+            Some(m) if m.enabled() => m.serve(stream, buf[..n].to_vec()).await,
+            _ => {
+                let body = "MCP is off on this server (turn on AI agents (MCP) in a client's Settings → Modules, \
+                            or start the server with --mcp)";
                 let _ = stream
                     .write_all(
                         format!(

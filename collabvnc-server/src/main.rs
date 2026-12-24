@@ -174,6 +174,8 @@ struct Hub {
     agents: Mutex<HashMap<String, std::time::Instant>>,
     /// The audio stream's port, once it's listening; 0 while there's none.
     audio_port: AtomicU32,
+    /// Whether MCP's endpoint for AI agents answers (switchable live).
+    mcp: Arc<mcp::McpSwitch>,
 }
 
 /// An agent counts as working (shown with the people connected) until it has
@@ -215,6 +217,7 @@ impl Hub {
         mon_pos: Option<Arc<MonitorPos>>,
         security: Arc<security::Security>,
         usage: Arc<usage::Usage>,
+        mcp: Arc<mcp::McpSwitch>,
     ) -> Self {
         let store = match std::fs::read(&data_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
@@ -235,6 +238,7 @@ impl Hub {
             usage,
             agents: Mutex::new(HashMap::new()),
             audio_port: AtomicU32::new(0),
+            mcp,
         }
     }
 
@@ -563,6 +567,8 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
             0 => None,
             p => Some(p as u16),
         },
+        mcp: hub.mcp.is_available().then(|| hub.mcp.is_on()),
+        mcp_switch: hub.mcp.is_available() && hub.security.required(),
     }));
     // The picture setting, where this server captures its own screen.
     if hub.monitor_count > 0 {
@@ -672,6 +678,22 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
                     hub.broadcast(&hub.video_settings_msg(Some(who)));
                 }
             }
+            ClientMsg::SetMcp { on } => {
+                // The host's, for everyone, and only from someone who logged in.
+                if hub.mcp.is_available() && hub.security.required() {
+                    let who = hub.name_of(cid);
+                    if hub.mcp.set(on) {
+                        info!("{} turned MCP for AI agents {}", who, if on { "on" } else { "off" });
+                        hub.broadcast(&ServerMsg::CommandNotice {
+                            user: who.clone(),
+                            what: format!("turned AI agent access (MCP) {}", if on { "on" } else { "off" }),
+                        });
+                    }
+                    hub.broadcast(&ServerMsg::McpState { on: hub.mcp.is_on(), by: Some(who) });
+                } else {
+                    let _ = ptx.send(to_line(&ServerMsg::McpState { on: hub.mcp.is_on(), by: None }));
+                }
+            }
             ClientMsg::MonitorSelect { index } => {
                 // Only meaningful when this server does its own capture.
                 if hub.monitor_count > 0 {
@@ -683,8 +705,8 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
 
             // ---- File transfer (point-to-point: this client ⇄ host fs) ----
             ClientMsg::FileListReq { req_id, path } => {
-                let (entries, error) = if !hub.file_transfer {
-                    (vec![], Some("file transfer disabled".to_string()))
+                let (path, entries, error) = if !hub.file_transfer {
+                    (path, vec![], Some("file transfer is turned off on this computer".to_string()))
                 } else {
                     list_dir(&path)
                 };
@@ -849,11 +871,14 @@ fn home_dir() -> PathBuf {
 }
 
 /// List a host directory (empty path → host home). Returns (entries, error).
-fn list_dir(path: &str) -> (Vec<FileEntry>, Option<String>) {
+/// A folder's entries, and the folder's own path (the home folder's, for an
+/// empty `path`), so a client can show where it is.
+fn list_dir(path: &str) -> (String, Vec<FileEntry>, Option<String>) {
     let dir = if path.is_empty() { home_dir() } else { PathBuf::from(path) };
+    let shown = dir.to_string_lossy().to_string();
     let rd = match std::fs::read_dir(&dir) {
         Ok(rd) => rd,
-        Err(e) => return (vec![], Some(format!("{}: {}", dir.display(), e))),
+        Err(e) => return (shown, vec![], Some(format!("{}: {}", dir.display(), e))),
     };
     let mut entries: Vec<FileEntry> = Vec::new();
     for ent in rd.flatten() {
@@ -864,6 +889,11 @@ fn list_dir(path: &str) -> (Vec<FileEntry>, Option<String>) {
             path: ent.path().to_string_lossy().to_string(),
             is_dir,
             size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+            modified: meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64),
         });
     }
     // Directories first, then alphabetical (case-insensitive).
@@ -872,7 +902,7 @@ fn list_dir(path: &str) -> (Vec<FileEntry>, Option<String>) {
             .cmp(&a.is_dir)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    (entries, None)
+    (shown, entries, None)
 }
 
 /// Blocking: read a host file and stream it to one client via its personal
@@ -1244,7 +1274,9 @@ fn parse_args() -> Result<Args> {
                      \x20                     (they need a password), and MCP agents run commands. Every\n\
                      \x20                     command is logged to <data-dir>/audit.log\n\
                      \x20 --mcp               serve MCP for AI agents at http://<host>:<web-port>/mcp: commands,\n\
-                     \x20                     files, chat, screenshots, mouse and keyboard. Needs its token:\n\
+                     \x20                     files, chat, screenshots, mouse and keyboard. A logged-in viewer\n\
+                     \x20                     can also switch it in Settings; that's remembered in\n\
+                     \x20                     <data-dir>/mcp-enabled.txt and wins over this. Needs its token:\n\
                      \x20 --mcp-token         print the MCP token (made the first time) and exit\n\
                      \x20 --mcp-new-token     replace the MCP token, print it and exit\n\
                      \x20 --mcp-trace <file>  with --mcp: append a JSON line per tool call to <file> (the\n\
@@ -1493,6 +1525,7 @@ async fn main() -> Result<()> {
         mon_pos.clone(),
         security.clone(),
         Arc::new(usage::Usage::new(args.in_use_minutes)),
+        Arc::new(mcp::McpSwitch::load(&args.data_dir, args.mcp)),
     ));
     if hub.usage.enabled() {
         // Notice when use stops (or starts at the computer itself), every
@@ -1678,10 +1711,12 @@ async fn main() -> Result<()> {
                 .to_string();
             let collab_connect = format!("127.0.0.1:{}", collab_port);
             let themes = web::WebThemes::load(&args.data_dir.join("themes"), &args.theme);
-            let mcp = if args.mcp {
+            // The endpoint is always there with the web port; whether it
+            // answers is hub.mcp, switched live from a client's Settings.
+            let mcp = {
                 let token = mcp::token(&args.data_dir, false)?;
-                info!(
-                    "MCP for AI agents: http://<this-host>:{}/mcp (bearer token: collabvnc-server --mcp-token{})",
+                let where_ = format!(
+                    "http://<this-host>:{}/mcp (bearer token: collabvnc-server --mcp-token{})",
                     args.web_port,
                     if args.data_dir != PathBuf::from("./collabvnc-data") {
                         format!(" --data-dir \"{}\"", args.data_dir.display())
@@ -1689,6 +1724,13 @@ async fn main() -> Result<()> {
                         String::new()
                     }
                 );
+                let how = if hub.mcp.remembered() { "as last switched in Settings" } else if args.mcp { "--mcp" } else { "default" };
+                if hub.mcp.is_on() {
+                    info!("MCP for AI agents: on ({}): {}", how, where_);
+                } else {
+                    info!("MCP for AI agents: off ({}); a logged-in viewer can turn it on in Settings → Modules", how);
+                }
+                hub.mcp.available.store(true, Ordering::Relaxed);
                 let m = mcp::Mcp::new(
                     hub.clone(),
                     security.clone(),
@@ -1706,8 +1748,6 @@ async fn main() -> Result<()> {
                     info!("MCP trace: {}", path.display());
                 }
                 Some(m)
-            } else {
-                None
             };
             match web::start_web(
                 surface.clone(),

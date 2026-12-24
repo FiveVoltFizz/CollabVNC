@@ -75,6 +75,22 @@ The server itself is an MCP server, at `http://<host>:8080/mcp` (the browser
 client's port; MCP's Streamable HTTP transport). An agent connects straight to
 it, with no CollabVNC client in between. Every request needs the token in
 `mcp-token.txt`; `--mcp-token` prints it, and `--mcp-new-token` replaces it.
+
+It's off until turned on, two ways:
+
+- **From a client:** **Settings → Modules → AI agents (MCP)**, under "On
+  *this computer*", in the desktop app or the browser client. Only for
+  someone who logged in, so the server needs a password (`--set-password`);
+  without one the switch shows but is locked. It changes for everyone
+  connected, they're told who changed it, and the server remembers it in
+  `<data-dir>/mcp-enabled.txt`.
+- **`--mcp`:** the starting value, until someone switches it in Settings. After
+  that the remembered switch wins; delete `mcp-enabled.txt` to go back to the
+  flag.
+
+With `--no-web` there is no endpoint, and the switch says the server can't
+offer it.
+
 For Claude Code:
 
 ```bash

@@ -34,7 +34,7 @@ use collabvnc_vnc::{InputClient, InputSink, Surface, SurfaceViewer};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -57,6 +57,49 @@ tokio::task_local! {
 }
 /// Largest request accepted (a write_file of a big text file).
 const MAX_BODY: usize = 64 * 1024 * 1024;
+
+/// Whether the endpoint answers: switched live from a client's Settings
+/// (`ClientMsg::SetMcp`, logged-in viewers only) and remembered in
+/// `<data-dir>/mcp-enabled.txt`. Without that file, `--mcp` decides.
+pub struct McpSwitch {
+    /// The endpoint exists (the server has its web port); false otherwise.
+    pub available: AtomicBool,
+    on: AtomicBool,
+    file: std::path::PathBuf,
+}
+
+const SWITCH_FILE: &str = "mcp-enabled.txt";
+
+impl McpSwitch {
+    pub fn load(data_dir: &Path, flag: bool) -> Self {
+        let file = data_dir.join(SWITCH_FILE);
+        let on = match std::fs::read_to_string(&file) {
+            Ok(s) => s.trim() == "on",
+            Err(_) => flag,
+        };
+        Self { available: AtomicBool::new(false), on: AtomicBool::new(on), file }
+    }
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+    pub fn is_available(&self) -> bool {
+        self.available.load(Ordering::Relaxed)
+    }
+    /// Whether the switch was remembered from Settings, not taken from `--mcp`.
+    pub fn remembered(&self) -> bool {
+        self.file.exists()
+    }
+    /// Turn it on or off and remember that. False if nothing changed.
+    pub fn set(&self, on: bool) -> bool {
+        if self.on.swap(on, Ordering::Relaxed) == on {
+            return false;
+        }
+        if let Err(e) = std::fs::write(&self.file, if on { "on\n" } else { "off\n" }) {
+            warn!("cannot remember the MCP switch in {}: {}", self.file.display(), e);
+        }
+        true
+    }
+}
 
 /// The token, made the first time.
 pub fn token(data_dir: &Path, renew: bool) -> Result<String> {
@@ -141,6 +184,11 @@ pub struct Mcp {
 }
 
 impl Mcp {
+    /// Whether the endpoint answers right now (see [`McpSwitch`]).
+    pub fn enabled(&self) -> bool {
+        self.hub.mcp.is_on()
+    }
+
     pub fn new(hub: Arc<Hub>, security: Arc<Security>, token: String, screen: Option<ScreenParts>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -978,7 +1026,7 @@ impl Mcp {
             "list_directory" => {
                 files_on()?;
                 let path = s("path").unwrap_or("").to_string();
-                let (entries, error) = tokio::task::spawn_blocking({
+                let (_, entries, error) = tokio::task::spawn_blocking({
                     let p = path.clone();
                     move || crate::list_dir(&p)
                 })

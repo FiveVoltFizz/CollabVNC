@@ -12,6 +12,11 @@
 // <body> carries the class `module-off-<id>`, so a client's stylesheet can hide
 // its controls without any script.
 //
+// A module with `scope: 'host'` belongs to the computer being viewed, not to
+// this viewer: its switch is the host's, shared by everyone, and the client
+// passes renderList() the open session's state for it (see renderList). The
+// MCP endpoint for AI agents is one.
+//
 // Today only CollabVNC's own (built-in) modules are accepted. Third-party
 // modules will register through the same manifest, once there is a way to
 // install them and a permission model for what they may touch; register()
@@ -26,8 +31,16 @@
     {
       id: 'collab',
       name: 'Collaboration',
-      description: 'Chat, sticky notes, drawing on the screen and file transfer, with the people ' +
-        'viewing the same computer.',
+      description: 'Chat, sticky notes and drawing on the screen, with the people viewing the ' +
+        'same computer.',
+      clients: ['app', 'web'],
+    },
+    {
+      id: 'files',
+      name: 'File transfer',
+      description: 'Send files to the host and fetch them from it, with the Files button: in the ' +
+        'app, a two-pane window with this computer on the left and the host on the right. ' +
+        'Only for hosts that allow it.',
       clients: ['app', 'web'],
     },
     {
@@ -50,6 +63,16 @@
       name: 'Terminal and commands',
       description: 'A terminal on the host, in the side panel. Only for hosts that allow commands.',
       clients: ['app', 'web'],
+    },
+    {
+      id: 'mcp',
+      scope: 'host',
+      name: 'AI agents (MCP)',
+      description: 'Let AI agents such as Claude use this computer through its MCP endpoint ' +
+        '(http://host:8080/mcp, with the token the server prints): run commands, read and write ' +
+        'files, chat, and see and control the screen. For everyone connected, and remembered by the host.',
+      clients: ['app', 'web'],
+      defaultEnabled: false,
     },
   ].map((m) => Object.assign({ version: '1.0', author: 'CollabVNC', builtin: true, defaultEnabled: true }, m));
 
@@ -75,14 +98,15 @@
     }
     if (registry.has(m.id)) return false;
     registry.set(m.id, m);
-    markBody(m.id);
+    if (m.scope !== 'host') markBody(m.id);
     return true;
   }
 
-  // On unless the viewer switched it off (or the module starts off).
+  // On unless the viewer switched it off (or the module starts off). A host
+  // module's state is the host's, not here: this answers false for it.
   function enabled(id) {
     const m = registry.get(id);
-    if (!m) return false;
+    if (!m || m.scope === 'host') return false;
     return Object.prototype.hasOwnProperty.call(saved, id) ? !!saved[id] : m.defaultEnabled !== false;
   }
 
@@ -93,7 +117,8 @@
   }
 
   function setEnabled(id, on) {
-    if (!registry.has(id) || enabled(id) === !!on) return;
+    const m = registry.get(id);
+    if (!m || m.scope === 'host' || enabled(id) === !!on) return;
     saved[id] = !!on;
     persist();
     markBody(id);
@@ -120,47 +145,110 @@
     return [...registry.values()].filter((m) => !client || !m.clients || m.clients.includes(client));
   }
 
-  // The Settings window's list of modules: one row each, with a switch. Rows
-  // for modules this client doesn't run are shown greyed, so a viewer knows
-  // where to find them.
-  function renderList(container, client) {
+  // One row: name, chip, description and a switch.
+  function row(m, { on, disabled, note, dim, onToggle }) {
+    const r = document.createElement('div');
+    r.className = 'mod-row' + (dim ? ' mod-unavailable' : '');
+    r.dataset.module = m.id;
+    const text = document.createElement('div');
+    text.className = 'mod-text';
+    const head = document.createElement('div');
+    head.className = 'mod-head';
+    const name = document.createElement('span');
+    name.className = 'mod-name';
+    name.textContent = m.name;
+    head.appendChild(name);
+    const chip = document.createElement('span');
+    chip.className = 'mod-chip';
+    chip.textContent = m.builtin ? 'Built-in' : (m.author || 'Add-on');
+    head.appendChild(chip);
+    const desc = document.createElement('div');
+    desc.className = 'mod-desc';
+    desc.textContent = m.description;
+    text.append(head, desc);
+    if (note) {
+      const n = document.createElement('div');
+      n.className = 'mod-note';
+      n.textContent = note;
+      text.appendChild(n);
+    }
+    const sw = document.createElement('label');
+    sw.className = 'mod-switch';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.setAttribute('role', 'switch');
+    input.checked = !!on;
+    input.disabled = !!disabled;
+    input.setAttribute('aria-label', m.name);
+    if (onToggle) input.addEventListener('change', () => onToggle(input.checked, input));
+    const track = document.createElement('span');
+    track.className = 'mod-track';
+    sw.append(input, track);
+    r.append(text, sw);
+    return r;
+  }
+
+  function group(container, title, rows, empty) {
+    const h = document.createElement('div');
+    h.className = 'mod-group';
+    h.textContent = title;
+    container.appendChild(h);
+    if (!rows.length && empty) {
+      const p = document.createElement('p');
+      p.className = 'mod-empty';
+      p.textContent = empty;
+      container.appendChild(p);
+      return;
+    }
+    const list = document.createElement('div');
+    list.className = 'mod-list';
+    list.append(...rows);
+    container.appendChild(list);
+  }
+
+  // The Settings window's list of modules, in two groups: this viewer's, then
+  // the open session's host's. Viewer modules this client doesn't run are
+  // shown greyed, so a viewer knows where to find them.
+  //
+  // `host` is null with no session open, else { label, modules: { <id>:
+  // { on, available, canSwitch } }, set(id, on) } from the client.
+  function renderList(container, client, host) {
     container.textContent = '';
+    const mine = [], theirs = [];
     for (const m of registry.values()) {
       const here = !m.clients || m.clients.includes(client);
-      const row = document.createElement('div');
-      row.className = 'mod-row' + (here ? '' : ' mod-unavailable');
-      const text = document.createElement('div');
-      text.className = 'mod-text';
-      const head = document.createElement('div');
-      head.className = 'mod-head';
-      const name = document.createElement('span');
-      name.className = 'mod-name';
-      name.textContent = m.name;
-      head.appendChild(name);
-      const chip = document.createElement('span');
-      chip.className = 'mod-chip';
-      chip.textContent = m.builtin ? 'Built-in' : (m.author || 'Add-on');
-      head.appendChild(chip);
-      const desc = document.createElement('div');
-      desc.className = 'mod-desc';
-      desc.textContent = here ? m.description
-        : m.description + ' Not available in ' + (client === 'web' ? 'the browser; it runs in the desktop app.' : 'this client.');
-      text.append(head, desc);
-      const sw = document.createElement('label');
-      sw.className = 'mod-switch';
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.setAttribute('role', 'switch');
-      input.checked = here && enabled(m.id);
-      input.disabled = !here;
-      input.setAttribute('aria-label', m.name);
-      input.addEventListener('change', () => setEnabled(m.id, input.checked));
-      const track = document.createElement('span');
-      track.className = 'mod-track';
-      sw.append(input, track);
-      row.append(text, sw);
-      container.appendChild(row);
+      if (m.scope === 'host') {
+        if (!host || !here) continue;
+        const st = (host.modules && host.modules[m.id]) || {};
+        let note = '';
+        if (!st.available) note = "This server can't offer it: it has no web port, or it's an older version.";
+        else if (!st.canSwitch) note = "Only someone who logged in with the host's password can change this. " +
+          'Set one on the host with collabvnc-server --set-password.';
+        theirs.push(row(m, {
+          on: !!st.on,
+          disabled: !st.available || !st.canSwitch,
+          dim: !st.available,
+          note,
+          onToggle: (on, input) => {
+            input.disabled = true; // until the host answers
+            host.set(m.id, on);
+          },
+        }));
+      } else {
+        mine.push(row(m, {
+          on: here && enabled(m.id),
+          disabled: !here,
+          dim: !here,
+          note: here ? '' : 'Not available in ' +
+            (client === 'web' ? 'the browser; it runs in the desktop app.' : 'this client.'),
+          onToggle: (on) => setEnabled(m.id, on),
+        }));
+      }
     }
+    group(container, client === 'web' ? 'In this browser' : 'In this app', mine);
+    group(container, host ? 'On ' + host.label : 'On the computer you view', theirs,
+      host ? 'This computer has no modules to switch.' :
+        'Open a session with a CollabVNC server to see the modules on that computer, such as AI agents (MCP).');
   }
 
   for (const m of BUILT_IN) register(m);

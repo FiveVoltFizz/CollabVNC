@@ -86,6 +86,9 @@ pub struct FileEntry {
     pub path: String,
     pub is_dir: bool,
     pub size: u64,
+    /// Last modified, seconds since 1970. Older servers leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<i64>,
 }
 
 /// Client → server messages.
@@ -119,6 +122,10 @@ pub enum ClientMsg {
     /// `VideoSettings` listed. Like MonitorSelect, it's the host's: it changes
     /// the picture for every connected client.
     SetVideoPreset { index: u32 },
+    /// Turn the host's MCP endpoint for AI agents on or off. Like the picture
+    /// setting it's the host's, for everyone; the server only takes it from a
+    /// logged-in viewer (`Features::mcp_switch`) and remembers it.
+    SetMcp { on: bool },
 
     // ---- File transfer (client ⇄ host filesystem) ----
     /// List a directory on the host. `path` empty → host home directory.
@@ -320,6 +327,21 @@ pub enum ServerMsg {
         /// leave it out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         audio_port: Option<u16>,
+        /// Whether AI agents can connect through MCP right now. Absent when
+        /// the server can't offer MCP (no web port, or an older server).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp: Option<bool>,
+        /// Whether this client may turn MCP on or off (`SetMcp`): only with
+        /// a password, so only people who logged in.
+        #[serde(default)]
+        mcp_switch: bool,
+    },
+
+    /// MCP was turned on or off (`by` names who did it). Sent to everyone.
+    McpState {
+        on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
 
     /// The host's picture setting: the steps it offers, from sharpest to

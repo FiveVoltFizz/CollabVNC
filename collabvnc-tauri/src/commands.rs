@@ -111,6 +111,8 @@ pub struct ConnectResult {
     /// The server's audio stream port, when it shares its sound. The page
     /// opens that socket itself, like the video one, with the same ticket.
     pub audio_port: Option<u16>,
+    /// The host allows file transfer (it can be started without).
+    pub file_transfer: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -330,6 +332,7 @@ pub async fn connect_vnc(
     let commands = collab.as_ref().is_some_and(|c| c.features().commands);
     let ticket = collab.as_ref().map(|c| c.ticket.clone()).unwrap_or_default();
     let audio_port = collab.as_ref().and_then(|c| c.features().audio_port);
+    let file_transfer = collab.as_ref().is_some_and(|c| c.features().file_transfer);
 
     state.sessions.lock().unwrap().insert(
         sid,
@@ -358,6 +361,7 @@ pub async fn connect_vnc(
         commands,
         ticket,
         audio_port,
+        file_transfer,
     })
 }
 
@@ -648,6 +652,26 @@ pub async fn set_video_preset(sid: u32, index: u32, state: State<'_, AppState>) 
     Ok(())
 }
 
+/// The host's MCP switch for AI agents: `mcp` is null when the server can't
+/// offer MCP, `can_switch` whether this client may change it.
+#[tauri::command]
+pub async fn mcp_state(sid: u32, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let f = collab_of(&state, sid).map(|c| c.features()).unwrap_or_default();
+    Ok(serde_json::json!({ "mcp": f.mcp, "can_switch": f.mcp_switch }))
+}
+
+/// Turn the host's MCP endpoint on or off, for everyone. The server takes it
+/// only from a client that logged in, and answers with `mcp-state`.
+#[tauri::command]
+pub async fn set_mcp(sid: u32, on: bool, state: State<'_, AppState>) -> Result<(), String> {
+    let c = collab_of(&state, sid).ok_or("This session has no collaboration channel")?;
+    if !c.features().mcp_switch {
+        return Err("Only someone who logged in with the host's password can change this".into());
+    }
+    c.send(ClientMsg::SetMcp { on });
+    Ok(())
+}
+
 /// Switch the host's captured display (65535 = entire desktop). Global switch.
 #[tauri::command]
 pub async fn select_monitor(sid: u32, index: u32, state: State<'_, AppState>) -> Result<(), String> {
@@ -854,11 +878,101 @@ pub async fn ft_list_remote(
     Err("timed out listing host directory".to_string())
 }
 
-/// Begin downloading a host file to this machine. Returns a transfer id to poll.
+/// A folder on this computer, for the advanced file window's left pane.
+#[derive(Clone, Serialize)]
+pub struct LocalListing {
+    pub path: String,
+    /// The folder above, or empty at the top (a root, or the drive list).
+    pub parent: String,
+    pub entries: Vec<FileEntry>,
+    pub error: String,
+}
+
+/// List a folder on this computer. Empty `path` → the home folder. On
+/// Windows, "<drives>" (the parent of a drive root) lists the drives.
+#[tauri::command]
+pub async fn ft_list_local(path: String) -> Result<LocalListing, String> {
+    tokio::task::spawn_blocking(move || list_local(&path)).await.map_err(|e| e.to_string())
+}
+
+fn list_local(path: &str) -> LocalListing {
+    #[cfg(windows)]
+    if path == "<drives>" {
+        let entries = (b'A'..=b'Z')
+            .map(|c| format!("{}:\\", c as char))
+            .filter(|d| Path::new(d).exists())
+            .map(|d| FileEntry { name: d.clone(), path: d, is_dir: true, size: 0, modified: None })
+            .collect();
+        return LocalListing { path: String::new(), parent: String::new(), entries, error: String::new() };
+    }
+    let dir = if path.is_empty() {
+        tauri::api::path::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+    } else {
+        PathBuf::from(path)
+    };
+    let parent = match dir.parent() {
+        Some(p) => p.to_string_lossy().to_string(),
+        #[cfg(windows)]
+        None => "<drives>".to_string(),
+        #[cfg(not(windows))]
+        None => String::new(),
+    };
+    let shown = dir.to_string_lossy().to_string();
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) => return LocalListing { path: shown, parent, entries: vec![], error: e.to_string() },
+    };
+    let mut entries: Vec<FileEntry> = rd
+        .flatten()
+        .map(|ent| {
+            let meta = ent.metadata().ok();
+            FileEntry {
+                name: ent.file_name().to_string_lossy().to_string(),
+                path: ent.path().to_string_lossy().to_string(),
+                is_dir: meta.as_ref().is_some_and(|m| m.is_dir()),
+                size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                modified: meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64),
+            }
+        })
+        .collect();
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    LocalListing { path: shown, parent, entries, error: String::new() }
+}
+
+/// Upload a file on this computer, read here rather than passed through the
+/// page, to the folder `dest_path` on the host.
+#[tauri::command]
+pub async fn ft_upload_local(
+    sid: u32,
+    local_path: String,
+    dest_path: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let c = require_collab(&state, sid)?;
+    let p = PathBuf::from(&local_path);
+    if p.is_dir() {
+        return Err("Folders can't be sent yet; send the files in it".into());
+    }
+    let name = p.file_name().map(|s| s.to_string_lossy().to_string()).ok_or("not a file")?;
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&p))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("cannot read {}: {}", name, e))?;
+    Ok(send_upload(&c, dest_path, name, bytes))
+}
+
+/// Begin downloading a host file to this machine, into `local_dir` (the
+/// advanced file window's folder) or else the Downloads folder. Returns a
+/// transfer id to poll.
 #[tauri::command]
 pub async fn ft_download(
     sid: u32,
     path: String,
+    local_dir: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let c = require_collab(&state, sid)?;
@@ -868,6 +982,7 @@ pub async fn ft_download(
         let e = t.entry(transfer_id.clone()).or_default();
         e.kind = "download".to_string();
         e.host_path = path.clone();
+        e.save_dir = local_dir.filter(|d| !d.is_empty()).map(PathBuf::from);
         e.name = Path::new(&path)
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -889,6 +1004,13 @@ pub async fn ft_upload(
     let c = require_collab(&state, sid)?;
     let b64 = base64::engine::general_purpose::STANDARD;
     let bytes = b64.decode(data_b64.as_bytes()).map_err(|_| "bad file data".to_string())?;
+    Ok(send_upload(&c, dest_path, name, bytes))
+}
+
+/// Send `bytes` to the host as `name` in the folder `dest_path`; returns the
+/// transfer id.
+fn send_upload(c: &CollabClient, dest_path: String, name: String, bytes: Vec<u8>) -> String {
+    let b64 = base64::engine::general_purpose::STANDARD;
     let size = bytes.len() as u64;
     let transfer_id = uuid::Uuid::new_v4().to_string();
 
@@ -918,7 +1040,7 @@ pub async fn ft_upload(
         }
     }
     c.send(ClientMsg::FileSendEnd { transfer_id: transfer_id.clone() });
-    Ok(transfer_id)
+    transfer_id
 }
 
 /// Poll a transfer. Completed downloads are flushed to the Downloads folder
@@ -933,17 +1055,17 @@ pub async fn ft_status(
 
     // Decide whether to flush a finished download while holding the lock only
     // long enough to copy the buffer out.
-    let mut to_write: Option<(String, Vec<u8>)> = None;
+    let mut to_write: Option<(String, Vec<u8>, Option<PathBuf>)> = None;
     {
         let mut t = c.transfers.lock().unwrap();
         let e = t.get_mut(&transfer_id).ok_or("no such transfer")?;
         if e.kind == "download" && e.done && e.ok && !e.saved {
-            to_write = Some((e.name.clone(), std::mem::take(&mut e.buf)));
+            to_write = Some((e.name.clone(), std::mem::take(&mut e.buf), e.save_dir.clone()));
         }
     }
 
-    if let Some((name, bytes)) = to_write {
-        let dir = downloads_dir(&state);
+    if let Some((name, bytes, save_dir)) = to_write {
+        let dir = save_dir.unwrap_or_else(|| downloads_dir(&state));
         let safe = Path::new(&name)
             .file_name()
             .map(|s| s.to_string_lossy().to_string())

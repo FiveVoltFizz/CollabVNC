@@ -157,7 +157,7 @@
       Workspace
     </button>
     <!-- Opens / closes the chat, notes & files panel, docked beside the screen -->
-    <button class="btn btn-ghost" id="collabBtn" title="Collaborate — chat, sticky notes and files">
+    <button class="btn btn-ghost" id="collabBtn" title="Collaborate — chat and sticky notes">
       <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M15.5 4.9a3.2 3.2 0 0 1 0 6.2M17.5 14.3c2 .7 3.5 2.6 3.5 5.2"/></svg>
       Collaborate
       <!-- How many people are connected, while more than one is -->
@@ -167,6 +167,11 @@
     <button class="btn btn-ghost" id="termBtn" title="A terminal on the host (this server allows commands)" hidden>
       <svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM7 9l3 3-3 3M12 15h5"/></svg>
       Terminal
+    </button>
+    <!-- File transfer: its own module and button, apart from Collaboration -->
+    <button class="btn btn-ghost" id="filesBtn" title="Files — send files to the host and fetch them from it" hidden>
+      <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      Files
     </button>
     <button class="btn btn-ghost" id="drawModeBtn" title="Draw on screen (D)">
       <svg viewBox="0 0 24 24"><path d="M15.2 5.2l3.6 3.6M16.7 3.7a2.5 2.5 0 0 1 3.6 3.6L7 21H3.5V17.5z"/></svg>
@@ -229,7 +234,6 @@
       <nav class="sidebar-tabs">
         <button class="tab active" data-tab="chat">Chat</button>
         <button class="tab" data-tab="notes">Notes <span class="count-badge" id="noteCount" hidden>0</span></button>
-        <button class="tab" data-tab="files">Files</button>
         <button class="tab" data-tab="term" id="termTab" hidden title="A terminal on the host (this server allows commands)">Terminal</button>
         <button class="sidebar-hide" id="sidebarHideBtn" title="Hide the panel" aria-label="Hide the panel">
           <svg viewBox="0 0 24 24"><path d="M6 6l6 6-6 6M12 6l6 6-6 6"/></svg>
@@ -253,32 +257,6 @@
             Add a note
           </button>
           <span>then click the screen to pin it (or press <kbd>N</kbd>)</span>
-        </div>
-      </div>
-      <div class="tab-panel" id="panelFiles" hidden>
-        <div class="files-unavailable" id="filesUnavailable" hidden>
-          File transfer needs a CollabVNC server. This session has no collab hub.
-        </div>
-        <div class="files-main" id="filesMain">
-          <div class="ft-nav">
-            <button class="btn btn-ghost btn-icon" id="ftUpBtn" title="Parent folder">
-              <svg viewBox="0 0 24 24"><path d="M5 12h14M5 12l6-6M5 12l6 6"/></svg>
-            </button>
-            <input type="text" id="ftPathInput" class="ft-path" placeholder="Host path…" spellcheck="false">
-            <button class="btn btn-ghost btn-icon" id="ftGoBtn" title="Go">
-              <svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-            </button>
-          </div>
-          <div class="ft-list" id="ftList"></div>
-          <div class="ft-upload">
-            <label class="btn btn-primary ft-upload-btn">
-              <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-              Upload here
-              <input type="file" id="ftUploadInput" hidden>
-            </label>
-            <span class="ft-upload-hint">Sends to the folder shown above</span>
-          </div>
-          <div class="ft-transfers" id="ftTransfers"></div>
         </div>
       </div>
       <div class="tab-panel" id="panelTerm" hidden>
@@ -348,6 +326,50 @@
   </div>
 </div>
 
+<!-- ======= Files: this computer on the left, the host on the right ======= -->
+<div class="modal-backdrop settings-backdrop" id="ftWindowModal" hidden>
+  <div class="settings-window glass-strong ftw-window" id="ftWindow" role="dialog" aria-modal="true" aria-labelledby="ftwTitle">
+    <div class="settings-titlebar" id="ftwTitlebar">
+      <button class="settings-close" id="ftwCloseBtn" title="Close (Esc)" aria-label="Close the file window"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3L3 9"/></svg></button>
+      <span class="settings-title" id="ftwTitle">Files</span>
+    </div>
+    <div class="ftw-body">
+      <section class="ftw-pane" id="ftwLocal" data-side="local">
+        <div class="ftw-pane-head"><span class="ftw-pane-title" id="ftwLocalTitle">This computer</span><span class="ftw-pane-count" id="ftwLocalCount"></span></div>
+        <div class="ftw-nav">
+          <button class="btn btn-ghost btn-icon" data-act="up" title="Folder above"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+          <input type="text" class="ft-path" data-act="path" spellcheck="false" aria-label="Folder">
+          <button class="btn btn-ghost btn-icon" data-act="refresh" title="Refresh"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></button>
+        </div>
+        <div class="ftw-cols"><span></span><span class="c-name">Name</span><span class="c-size">Size</span><span class="c-date">Modified</span></div>
+        <div class="ftw-list" tabindex="0" role="listbox" aria-multiselectable="true"></div>
+      </section>
+      <div class="ftw-mid">
+        <button class="btn btn-ghost ftw-move" id="ftwSendBtn" title="Send the selected files to the host's folder (or drag them across)" disabled>
+          <svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </button>
+        <button class="btn btn-ghost ftw-move" id="ftwFetchBtn" title="Fetch the selected files into this computer's folder (or drag them across)" disabled>
+          <svg viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
+        </button>
+      </div>
+      <section class="ftw-pane" id="ftwRemote" data-side="remote">
+        <div class="ftw-pane-head"><span class="ftw-pane-title" id="ftwRemoteTitle">The host</span><span class="ftw-pane-count" id="ftwRemoteCount"></span></div>
+        <div class="ftw-nav">
+          <button class="btn btn-ghost btn-icon" data-act="up" title="Folder above"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+          <input type="text" class="ft-path" data-act="path" spellcheck="false" aria-label="Folder">
+          <button class="btn btn-ghost btn-icon" data-act="refresh" title="Refresh"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></button>
+        </div>
+        <div class="ftw-cols"><span></span><span class="c-name">Name</span><span class="c-size">Size</span><span class="c-date">Modified</span></div>
+        <div class="ftw-list" tabindex="0" role="listbox" aria-multiselectable="true"></div>
+      </section>
+    </div>
+    <div class="ftw-foot">
+      <div class="ftw-hint" id="ftwHint">Double-click a folder to open it, or a file to send or fetch it. Drag files across, or select some and use the arrows.</div>
+      <div class="ft-transfers ftw-transfers" id="ftwTransfers"></div>
+    </div>
+  </div>
+</div>
+
 <!-- ======= Settings: a window of its own, sections down the side ======= -->
 <div class="modal-backdrop settings-backdrop" id="settingsModal" hidden>
   <div class="settings-window glass-strong" id="settingsWindow" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
@@ -373,7 +395,7 @@
           <h4>Modules</h4>
           <p class="settings-note">Turn CollabVNC's optional features on or off in this app. Changes take effect straight away
             and are kept for next time. Add-on modules from other developers will appear here in a later version.</p>
-          <div class="mod-list" id="moduleList"></div>
+          <div id="moduleList"></div>
         </section>
         <section class="settings-pane" data-pane="workspaces" role="tabpanel" hidden>
           <h4>Workspaces</h4>

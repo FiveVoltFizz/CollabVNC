@@ -320,7 +320,6 @@ let layoutScaled = true; // current view's layout, resolved per-connection on op
 const dockThumbs = new Map();
 
 // File-transfer state (expanded view "Files" tab).
-let ftPath = '';                 // current remote (host) directory
 const ftTransfers = new Map();   // transfer_id → last TransferStatus
 let ftPollTimer = null;
 
@@ -1130,6 +1129,7 @@ async function connectConn(connId) {
     // The server's password, when it has one, admits the video socket too.
     s.ticket = res.ticket || '';
     s.commands = !!res.commands;
+    s.fileTransfer = res.file_transfer !== false;
     // The server shares its sound on this port (none: it doesn't).
     s.audioPort = res.audio_port || 0;
     s.encrypted = !!res.encrypted;
@@ -1747,11 +1747,11 @@ function openExpand(connId) {
   // is unhidden), so the framebuffer fills the window on first open.
   setTimeout(() => { if (expandedConn) { resetZoom(); placeFloatingBar(); } }, 60);
   setTimeout(maybeSessionTour, 400);
-  // Reset the file browser for the new session.
-  ftPath = '';
+  // Reset the file window for the new session.
   ftTransfers.clear();
   stopFtPoll();
-  $('ftList').innerHTML = '';
+  closeFtWindow();
+  ftw.remote.path = ''; ftw.remote.entries = []; ftw.remote.sel.clear();
   renderTransfers();
   renderAnno();
   if (!collabOff) {
@@ -1786,6 +1786,7 @@ function closeExpand() {
   oskReleaseMods();
   releaseHostInput();
   expandedConn = null;
+  closeFtWindow();
   if (isFullscreen()) { setOsFullscreen(false).catch(() => {}); applyFullscreenUI(false); }
   stopVideo();
   stopAudio();
@@ -3303,7 +3304,7 @@ function updateViewButtons() {
 function setSidebarOpen(open, refit = true) {
   document.body.classList.toggle('sidebar-closed', !open);
   $('collabBtn').classList.toggle('active', open);
-  $('termBtn').classList.toggle('active', open && activeSidebarTab() === 'term');
+  syncPanelButtons();
   if (refit && expandedConn && fitView) resetZoom(); // measures the new layout
 }
 function sidebarOpen() { return !document.body.classList.contains('sidebar-closed'); }
@@ -3912,6 +3913,7 @@ function setCollabAvailable(available) {
   // saved layout for when it has a hub again.
   if (noteMode) setNoteMode(false);
   if (drawMode) setDrawMode(false);
+  // The terminal and the files aren't Collaboration: their tabs stay.
   if (collabHub && sidebarOpen() && activeSidebarTab() === 'term' && terminalAvailable()) return;
   closeSidePanel();
 }
@@ -3923,10 +3925,8 @@ function closeSidePanel() {
     if (expandedConn) resetZoom();
   }
 }
-function activeSidebarTab() {
-  const t = document.querySelector('.sidebar-tabs .tab.active');
-  return t ? t.dataset.tab : '';
-}
+let sidebarTab = 'chat'; // the side panel's open tab
+function activeSidebarTab() { return sidebarTab; }
 
 // The Terminal: for servers that allow commands, while the Terminal module is
 // on. Its tab is in the side panel; with Collaboration off (and so no
@@ -3943,13 +3943,45 @@ function updateTermUI() {
     if (collabOff) closeSidePanel();
     else activateSidebarTab('chat');
   }
-  $('termBtn').classList.toggle('active', sidebarOpen() && activeSidebarTab() === 'term');
+  // Files: a module of its own, with its own button whenever there's a hub.
+  const files = collabHub && CollabModules.enabled('files');
+  $('filesBtn').hidden = !files;
+  if (!files) closeFtWindow();
+  syncPanelButtons();
+}
+// Which session-bar buttons show their panel as open.
+function syncPanelButtons() {
+  const open = sidebarOpen(), tab = activeSidebarTab();
+  $('termBtn').classList.toggle('active', open && tab === 'term');
+  $('filesBtn').classList.toggle('active', !$('ftWindowModal').hidden);
+  $('collabBtn').classList.toggle('active', open && tab !== 'term');
 }
 // ---------- Settings: turn modules on or off (see modules.js) ----------
 let settingsPane = 'appearance';
+// Settings → Modules: this app's modules, then the open session's host's
+// (the MCP switch), which the backend asks the server about.
+async function renderModules() {
+  const s = expandedSession();
+  const conn = expandedConn ? findConn(expandedConn) : null;
+  let host = null;
+  if (s && conn && s.collab) {
+    let st = { mcp: null, can_switch: false };
+    try { st = await invoke('mcp_state', { sid: s.sid }); } catch (_) {}
+    host = {
+      label: conn.label || conn.host,
+      modules: { mcp: { available: st.mcp != null, on: !!st.mcp, canSwitch: !!st.can_switch } },
+      set: (id, on) => {
+        if (id !== 'mcp') return;
+        invoke('set_mcp', { sid: s.sid, on }).catch((e) => { toast(String(e), 'error'); renderModules(); });
+      },
+    };
+  }
+  CollabModules.renderList($('moduleList'), 'app', host);
+}
+
 function openSettings(pane) {
   renderThemeGrid();
-  CollabModules.renderList($('moduleList'), 'app');
+  renderModules();
   $('settingsWindow').style.translate = ''; // back to the middle
   $('settingsModal').hidden = false;
   showSettingsPane(typeof pane === 'string' ? pane : settingsPane);
@@ -3998,30 +4030,7 @@ function wireSettings() {
     next.focus();
     e.preventDefault();
   });
-  // Drag the window by its title bar, kept on screen.
-  const win = $('settingsWindow'), bar = $('settingsTitlebar');
-  bar.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || e.target.closest('button')) return;
-    const [tx, ty] = (win.style.translate || '0px 0px').split(' ').map((v) => parseFloat(v) || 0);
-    const r = win.getBoundingClientRect();
-    const x0 = e.clientX, y0 = e.clientY;
-    bar.setPointerCapture(e.pointerId);
-    win.classList.add('dragging');
-    const move = (ev) => {
-      const dx = Math.max(-r.left, Math.min(window.innerWidth - r.right, ev.clientX - x0));
-      const dy = Math.max(-r.top, Math.min(window.innerHeight - r.bottom, ev.clientY - y0));
-      win.style.translate = (tx + dx) + 'px ' + (ty + dy) + 'px';
-    };
-    const up = () => {
-      win.classList.remove('dragging');
-      bar.removeEventListener('pointermove', move);
-      bar.removeEventListener('pointerup', up);
-      bar.removeEventListener('pointercancel', up);
-    };
-    bar.addEventListener('pointermove', move);
-    bar.addEventListener('pointerup', up);
-    bar.addEventListener('pointercancel', up);
-  });
+  dragByTitlebar($('settingsWindow'), $('settingsTitlebar'));
   // Help
   $('tourBtn').addEventListener('click', () => {
     closeSettings();
@@ -4045,10 +4054,16 @@ function wireSettings() {
       updateAudioUI();
     } else if (id === 'collab') {
       if (expandedConn) setCollabAvailable(collabHub);
-    } else if (id === 'terminal') {
+    } else if (id === 'terminal' || id === 'files') {
       updateTermUI();
     }
   });
+}
+
+// The Files button opens and closes the two-pane file window.
+function toggleFilesPanel() {
+  if (!$('ftWindowModal').hidden) closeFtWindow();
+  else openFtWindow();
 }
 
 function toggleTermPanel() {
@@ -4128,31 +4143,6 @@ async function loadCollab() {
 // File transfer (Files tab — client ⇄ host filesystem via the hub)
 // ============================================================
 
-function ftOpenPanel() {
-  const s = expandedSession();
-  const ok = !!(s && s.collab);
-  $('filesUnavailable').hidden = ok;
-  $('filesMain').hidden = !ok;
-  if (!ok) return;
-  if (!$('ftList').childElementCount) ftList(ftPath || '');
-}
-
-async function ftList(path) {
-  const s = expandedSession();
-  if (!s || !s.collab) return;
-  const listEl = $('ftList');
-  listEl.innerHTML = '<div class="ft-msg">Loading…</div>';
-  try {
-    const res = await invoke('ft_list_remote', { sid: s.sid, path });
-    ftPath = res.path;
-    $('ftPathInput').value = res.path;
-    if (res.error) { listEl.innerHTML = '<div class="ft-msg ft-err">' + escapeHtml(res.error) + '</div>'; return; }
-    renderFtList(res.entries);
-  } catch (e) {
-    listEl.innerHTML = '<div class="ft-msg ft-err">' + escapeHtml(String(e)) + '</div>';
-  }
-}
-
 function ftParent(p) {
   if (!p) return '';
   const s = p.replace(/[\/\\]+$/, '');
@@ -4171,64 +4161,19 @@ function fmtSize(n) {
   return (i === 0 ? v : v.toFixed(1)) + ' ' + u[i];
 }
 
-function renderFtList(entries) {
-  const listEl = $('ftList');
-  listEl.innerHTML = '';
-  if (!entries.length) { listEl.innerHTML = '<div class="ft-msg">Empty folder</div>'; return; }
-  for (const ent of entries) {
-    const row = document.createElement('div');
-    row.className = 'ft-row' + (ent.is_dir ? ' is-dir' : '');
-    const icon = ent.is_dir
-      ? '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
-      : '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
-    row.innerHTML =
-      '<span class="ft-icon">' + icon + '</span>' +
-      '<span class="ft-name">' + escapeHtml(ent.name) + '</span>' +
-      '<span class="ft-size">' + (ent.is_dir ? '' : fmtSize(ent.size)) + '</span>';
-    if (ent.is_dir) row.addEventListener('click', () => ftList(ent.path));
-    else row.addEventListener('click', () => ftDownload(ent.path, ent.name));
-    listEl.appendChild(row);
-  }
-}
-
-async function ftDownload(path, name) {
+async function ftDownload(path, name, localDir) {
   const s = expandedSession();
   if (!s) return;
   try {
-    const id = await invoke('ft_download', { sid: s.sid, path });
+    const id = await invoke('ft_download', { sid: s.sid, path, localDir: localDir || null });
     ftTransfers.set(id, { kind: 'download', name: name || path, total: 0, received: 0, done: false, ok: false });
     renderTransfers();
     startFtPoll();
   } catch (e) { toast('Download failed: ' + e, 'error'); }
 }
 
-function fileToB64(file) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => {
-      const res = String(r.result);
-      const comma = res.indexOf(',');
-      resolve(comma >= 0 ? res.slice(comma + 1) : res);
-    };
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(file);
-  });
-}
-
-async function ftUploadFile(file) {
-  const s = expandedSession();
-  if (!s || !file) return;
-  try {
-    const dataB64 = await fileToB64(file);
-    const id = await invoke('ft_upload', { sid: s.sid, destPath: ftPath || '', name: file.name, dataB64 });
-    ftTransfers.set(id, { kind: 'upload', name: file.name, total: file.size, received: 0, done: false, ok: false });
-    renderTransfers();
-    startFtPoll();
-  } catch (e) { toast('Upload failed: ' + e, 'error'); }
-}
-
-function renderTransfers() {
-  const wrap = $('ftTransfers');
+function renderTransfers() { renderTransfersInto($('ftwTransfers')); }
+function renderTransfersInto(wrap) {
   if (!ftTransfers.size) { wrap.innerHTML = ''; return; }
   wrap.innerHTML = '';
   for (const [, st] of [...ftTransfers].reverse()) {
@@ -4266,13 +4211,297 @@ async function ftPoll() {
       const st = await invoke('ft_status', { sid: s.sid, transferId: id });
       ftTransfers.set(id, st);
       if (!st.done) { active = true; continue; }
-      if (st.ok && st.kind === 'download') toast('Saved ' + st.name, 'success');
-      else if (st.ok && st.kind === 'upload') toast('Sent ' + st.name, 'success');
+      if (st.ok && st.kind === 'download') {
+        if (!$('ftWindowModal').hidden) ftwList('local', ftw.local.path); // it landed in that folder
+        else toast('Saved ' + st.name, 'success');
+      } else if (st.ok && st.kind === 'upload') {
+        if (!$('ftWindowModal').hidden) ftwList('remote', ftw.remote.path);
+        else toast('Sent ' + st.name, 'success');
+      }
       else if (!st.ok) toast('Transfer failed' + (st.error ? ': ' + st.error : ''), 'error');
     } catch (_) {}
   }
   renderTransfers();
   if (!active) stopFtPoll();
+}
+
+// ---------- Files: a two-pane window ----------
+// This computer on the left, the host on the right, FTP-style. Double-click a
+// folder to open it or a file to send/fetch it; select several (Shift, ⌘/Ctrl)
+// and use the arrows, or drag them across. The Files button opens it.
+const ftw = {
+  local: { path: '', parent: '', entries: [], sel: new Set(), anchor: -1 },
+  remote: { path: '', parent: '', entries: [], sel: new Set(), anchor: -1 },
+};
+const FT_ICON_DIR = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+const FT_ICON_FILE = '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+
+function ftwPane(side) { return $(side === 'local' ? 'ftwLocal' : 'ftwRemote'); }
+
+function openFtWindow() {
+  const s = expandedSession();
+  const conn = expandedConn ? findConn(expandedConn) : null;
+  if (!s || !s.collab) return;
+  if (!s.fileTransfer) { toast('File transfer is turned off on this computer.', 'error'); return; }
+  const host = conn ? (conn.label || conn.host) : 'the host';
+  $('ftwTitle').textContent = 'Files — ' + host;
+  $('ftwRemoteTitle').textContent = host;
+  $('ftWindow').style.translate = '';
+  $('ftWindowModal').hidden = false;
+  renderTransfers();
+  if (!ftw.local.entries.length) ftwList('local', ftw.local.path);
+  ftwList('remote', ftw.remote.path);
+  ftwPane('remote').querySelector('.ftw-list').focus();
+  syncPanelButtons();
+}
+function closeFtWindow() {
+  if ($('ftWindowModal').hidden) return;
+  $('ftWindowModal').hidden = true;
+  syncPanelButtons();
+}
+
+async function ftwList(side, path) {
+  const st = ftw[side], pane = ftwPane(side), list = pane.querySelector('.ftw-list');
+  list.innerHTML = '<div class="ft-msg">Loading…</div>';
+  try {
+    let res;
+    if (side === 'local') {
+      res = await invoke('ft_list_local', { path: path || '' });
+    } else {
+      const s = expandedSession();
+      if (!s) return;
+      res = await invoke('ft_list_remote', { sid: s.sid, path: path || '' });
+      res.parent = res.path ? ftParent(res.path) : '';
+    }
+    st.path = res.path || '';
+    st.parent = res.parent || '';
+    st.entries = res.entries || [];
+    st.sel.clear();
+    st.anchor = -1;
+    pane.querySelector('[data-act="path"]').value = st.path || (side === 'local' ? '' : 'Home');
+    if (res.error) {
+      list.innerHTML = '<div class="ft-msg ft-err">' + escapeHtml(res.error) + '</div>';
+      ftwSync();
+      return;
+    }
+    ftwRender(side);
+  } catch (e) {
+    list.innerHTML = '<div class="ft-msg ft-err">' + escapeHtml(String(e)) + '</div>';
+  }
+}
+
+// Short: "Dec 21, 14:05" this year, "Dec 21, 2025" before.
+function ftwDate(sec) {
+  if (!sec) return '';
+  const d = new Date(sec * 1000);
+  const day = d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return d.getFullYear() === new Date().getFullYear()
+    ? day + ', ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : day + ', ' + d.getFullYear();
+}
+
+function ftwRender(side) {
+  const st = ftw[side], list = ftwPane(side).querySelector('.ftw-list');
+  list.innerHTML = '';
+  if (!st.entries.length) list.innerHTML = '<div class="ft-msg">Empty folder</div>';
+  st.entries.forEach((ent, i) => {
+    const row = document.createElement('div');
+    row.className = 'ftw-row' + (ent.is_dir ? ' is-dir' : '') + (st.sel.has(ent.path) ? ' selected' : '');
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(st.sel.has(ent.path)));
+    row.dataset.i = i;
+    row.innerHTML = '<span class="ft-icon">' + (ent.is_dir ? FT_ICON_DIR : FT_ICON_FILE) + '</span>' +
+      '<span class="c-name" title="' + escapeHtml(ent.name) + '">' + escapeHtml(ent.name) + '</span>' +
+      '<span class="c-size">' + (ent.is_dir ? '' : fmtSize(ent.size) || '0 B') + '</span>' +
+      '<span class="c-date">' + ftwDate(ent.modified) + '</span>';
+    list.appendChild(row);
+  });
+  ftwSync();
+}
+
+// Show the selection on the rows already there (rebuilding them would lose
+// a double-click's second click).
+function ftwPaint(side) {
+  const st = ftw[side];
+  for (const row of ftwPane(side).querySelectorAll('.ftw-row')) {
+    const on = st.sel.has(st.entries[+row.dataset.i].path);
+    row.classList.toggle('selected', on);
+    row.setAttribute('aria-selected', String(on));
+  }
+  ftwSync();
+}
+
+// Counts and the arrow buttons follow the selections.
+function ftwSync() {
+  for (const side of ['local', 'remote']) {
+    const st = ftw[side];
+    const files = st.entries.filter((e) => !e.is_dir).length, dirs = st.entries.length - files;
+    const sel = st.sel.size;
+    $(side === 'local' ? 'ftwLocalCount' : 'ftwRemoteCount').textContent =
+      sel ? sel + ' selected' : (dirs ? dirs + (dirs === 1 ? ' folder, ' : ' folders, ') : '') + files + (files === 1 ? ' file' : ' files');
+  }
+  $('ftwSendBtn').disabled = !ftwSelectedFiles('local').length;
+  $('ftwFetchBtn').disabled = !ftwSelectedFiles('remote').length;
+}
+function ftwSelectedFiles(side) {
+  const st = ftw[side];
+  return st.entries.filter((e) => st.sel.has(e.path) && !e.is_dir);
+}
+
+// Send local files to the host's folder, or fetch host files into the local one.
+async function ftwTransfer(fromSide, entries) {
+  const s = expandedSession();
+  if (!s) return;
+  const files = entries.filter((e) => !e.is_dir);
+  if (entries.length > files.length) toast('Folders aren’t copied yet; only the files are.', 'error');
+  for (const ent of files) {
+    if (fromSide === 'local') {
+      try {
+        const id = await invoke('ft_upload_local', { sid: s.sid, localPath: ent.path, destPath: ftw.remote.path || '' });
+        ftTransfers.set(id, { kind: 'upload', name: ent.name, total: ent.size, received: 0, done: false, ok: false });
+      } catch (e) { toast('Could not send ' + ent.name + ': ' + e, 'error'); }
+    } else {
+      await ftDownload(ent.path, ent.name, ftw.local.path);
+    }
+  }
+  renderTransfers();
+  startFtPoll();
+}
+
+function wireFtWindow() {
+  $('ftwCloseBtn').addEventListener('click', closeFtWindow);
+  $('ftWindowModal').addEventListener('click', (e) => { if (e.target === $('ftWindowModal')) closeFtWindow(); });
+  $('ftWindowModal').addEventListener('keydown', (e) => {
+    e.stopPropagation(); // never a key for the host
+    if (e.key === 'Escape') { e.preventDefault(); closeFtWindow(); }
+  });
+  $('ftwSendBtn').addEventListener('click', () => ftwTransfer('local', ftwSelectedFiles('local')));
+  $('ftwFetchBtn').addEventListener('click', () => ftwTransfer('remote', ftwSelectedFiles('remote')));
+  dragByTitlebar($('ftWindow'), $('ftwTitlebar'));
+
+  for (const side of ['local', 'remote']) {
+    const pane = ftwPane(side), list = pane.querySelector('.ftw-list'), st = ftw[side];
+    const other = side === 'local' ? 'remote' : 'local';
+    pane.querySelector('[data-act="up"]').addEventListener('click', () => {
+      if (st.parent && st.parent !== st.path) ftwList(side, st.parent);
+    });
+    pane.querySelector('[data-act="refresh"]').addEventListener('click', () => ftwList(side, st.path));
+    pane.querySelector('[data-act="path"]').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); ftwList(side, e.target.value.trim()); }
+    });
+    // Select: click, ⌘/Ctrl-click to add, Shift-click for a run.
+    list.addEventListener('mousedown', (e) => {
+      const row = e.target.closest('.ftw-row');
+      if (!row) { if (!e.metaKey && !e.ctrlKey) { st.sel.clear(); ftwPaint(side); } return; }
+      const i = +row.dataset.i, ent = st.entries[i];
+      if (e.shiftKey && st.anchor >= 0) {
+        st.sel.clear();
+        const [a, b] = [Math.min(st.anchor, i), Math.max(st.anchor, i)];
+        for (let k = a; k <= b; k++) st.sel.add(st.entries[k].path);
+      } else if (e.metaKey || e.ctrlKey) {
+        if (st.sel.has(ent.path)) st.sel.delete(ent.path); else st.sel.add(ent.path);
+        st.anchor = i;
+      } else if (!st.sel.has(ent.path)) {
+        st.sel.clear();
+        st.sel.add(ent.path);
+        st.anchor = i;
+      }
+      ftwPaint(side);
+    });
+    list.addEventListener('dblclick', (e) => {
+      const row = e.target.closest('.ftw-row');
+      if (!row) return;
+      const ent = st.entries[+row.dataset.i];
+      if (ent.is_dir) ftwList(side, ent.path);
+      else ftwTransfer(side, [ent]);
+    });
+    // Keyboard: arrows move, Enter opens or transfers, Backspace goes up.
+    list.addEventListener('keydown', (e) => {
+      if (!st.entries.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const i = Math.max(0, Math.min(st.entries.length - 1, st.anchor + (e.key === 'ArrowDown' ? 1 : -1)));
+        if (!e.shiftKey) st.sel.clear();
+        st.sel.add(st.entries[i].path);
+        st.anchor = i;
+        ftwPaint(side);
+        list.children[i] && list.children[i].scrollIntoView({ block: 'nearest' });
+        e.preventDefault();
+      } else if (e.key === 'Enter' && st.anchor >= 0) {
+        const ent = st.entries[st.anchor];
+        if (ent.is_dir && st.sel.size === 1) ftwList(side, ent.path);
+        else ftwTransfer(side, st.entries.filter((x) => st.sel.has(x.path)));
+        e.preventDefault();
+      } else if (e.key === 'Backspace') {
+        pane.querySelector('[data-act="up"]').click();
+        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === 'a' || e.key === 'A')) {
+        st.entries.forEach((x) => st.sel.add(x.path));
+        ftwPaint(side);
+        e.preventDefault();
+      }
+    });
+    // Drag across to the other pane (pointer events, which work in every
+    // webview, unlike HTML5 drag and drop).
+    list.addEventListener('pointerdown', (e) => {
+      const row = e.target.closest('.ftw-row');
+      if (!row || e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey) return;
+      const x0 = e.clientX, y0 = e.clientY;
+      let ghost = null, target = null;
+      const otherList = ftwPane(other).querySelector('.ftw-list');
+      const move = (ev) => {
+        if (!ghost) {
+          if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+          const n = st.sel.size || 1;
+          ghost = document.createElement('div');
+          ghost.className = 'ftw-ghost';
+          ghost.textContent = n === 1 ? (st.entries[+row.dataset.i] || {}).name : n + ' items';
+          document.body.appendChild(ghost);
+        }
+        ghost.style.left = ev.clientX + 12 + 'px';
+        ghost.style.top = ev.clientY + 10 + 'px';
+        const r = otherList.getBoundingClientRect();
+        target = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+        otherList.classList.toggle('drop-ok', target);
+      };
+      const up = () => {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        otherList.classList.remove('drop-ok');
+        if (ghost) {
+          ghost.remove();
+          if (target) ftwTransfer(side, st.entries.filter((x) => st.sel.has(x.path)));
+        }
+      };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+    });
+  }
+}
+
+// Drag a window by its title bar, kept on screen (Settings and Files).
+function dragByTitlebar(win, bar) {
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button, label, input')) return;
+    const [tx, ty] = (win.style.translate || '0px 0px').split(' ').map((v) => parseFloat(v) || 0);
+    const r = win.getBoundingClientRect();
+    const x0 = e.clientX, y0 = e.clientY;
+    bar.setPointerCapture(e.pointerId);
+    win.classList.add('dragging');
+    const move = (ev) => {
+      const dx = Math.max(-r.left, Math.min(window.innerWidth - r.right, ev.clientX - x0));
+      const dy = Math.max(-r.top, Math.min(window.innerHeight - r.bottom, ev.clientY - y0));
+      win.style.translate = (tx + dx) + 'px ' + (ty + dy) + 'px';
+    };
+    const up = () => {
+      win.classList.remove('dragging');
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+      bar.removeEventListener('pointercancel', up);
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+    bar.addEventListener('pointercancel', up);
+  });
 }
 
 function setNoteMode(on) {
@@ -4416,18 +4645,17 @@ function wireNoteDrag(el, handle, note) {
 
 // Activate a sidebar tab (chat / notes / files) and reveal its panel.
 function activateSidebarTab(name) {
+  sidebarTab = name;
   document.querySelectorAll('.sidebar-tabs .tab').forEach((t) => {
     t.classList.toggle('active', t.dataset.tab === name);
   });
   $('panelChat').hidden = name !== 'chat';
   $('panelNotes').hidden = name !== 'notes';
-  $('panelFiles').hidden = name !== 'files';
   $('panelTerm').hidden = name !== 'term';
   $('sidebar').classList.toggle('wide', name === 'term');
   document.body.classList.toggle('sidebar-wide', name === 'term');
-  if (name === 'files') ftOpenPanel();
   if (name === 'term') termOpenPanel();
-  $('termBtn').classList.toggle('active', name === 'term' && sidebarOpen());
+  syncPanelButtons();
 }
 
 // ============================================================
@@ -4475,6 +4703,11 @@ function termListen() {
   ev.listen('video-settings', (e) => {
     const s = expandedSession();
     if (s && s.sid === e.payload.sid) pictureApply(e.payload, true);
+  });
+  // A host's MCP switch changed (or the host refused our change).
+  ev.listen('mcp-state', (e) => {
+    const s = expandedSession();
+    if (s && s.sid === e.payload.sid && !$('settingsModal').hidden) renderModules();
   });
   ev.listen('command-notice', (e) => {
     const p = e.payload;
@@ -5525,6 +5758,8 @@ document.addEventListener('DOMContentLoaded', () => {
   $('drawModeBtn').addEventListener('click', () => setDrawMode(!drawMode));
   $('collabBtn').addEventListener('click', () => setLayoutScaled(!sidebarOpen()));
   $('termBtn').addEventListener('click', toggleTermPanel);
+  $('filesBtn').addEventListener('click', toggleFilesPanel);
+  wireFtWindow();
   wireSettings();
   $('sidebarHideBtn').addEventListener('click', () => setLayoutScaled(false));
   $('cadBtn').addEventListener('click', sendCtrlAltDel);
@@ -5581,16 +5816,6 @@ document.addEventListener('DOMContentLoaded', () => {
   for (const tab of document.querySelectorAll('.sidebar-tabs .tab')) {
     tab.addEventListener('click', () => activateSidebarTab(tab.dataset.tab));
   }
-
-  // File transfer controls
-  $('ftUpBtn').addEventListener('click', () => ftList(ftParent(ftPath)));
-  $('ftGoBtn').addEventListener('click', () => ftList($('ftPathInput').value.trim()));
-  $('ftPathInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') ftList(e.target.value.trim()); });
-  $('ftUploadInput').addEventListener('change', (e) => {
-    const f = e.target.files && e.target.files[0];
-    e.target.value = '';
-    if (f) ftUploadFile(f);
-  });
 
   wireExpandedInput();
   wireDeskmap();

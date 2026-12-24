@@ -336,7 +336,9 @@ The application follows a clean, modular architecture:
 
 ## 🤖 AI Agents and MCP
 
-The server is also an MCP server, off unless started with `--mcp`. An AI
+The server is also an MCP server, off until it's turned on: with `--mcp`, or
+live from a client's **Settings → Modules → AI agents (MCP)** by someone who
+logged in with the host's password (the host remembers the switch). An AI
 agent such as Claude connects straight to the computer it should work on,
 with no VNC client in between, and runs commands, uses files and apps, and
 works alongside the people watching the same screen.
@@ -439,7 +441,7 @@ MIT OR Apache-2.0
   unencrypted, so they stay fast
 - [x] **Screen sharing**: `collabvnc-server` hosts its own screen, with
   hardware H.264 video on Windows and macOS
-- [x] **File transfer**: in both clients and the CLI
+- [x] **File transfer**: in both clients and the CLI, as its own module (the Files button); in the desktop app it opens a two-pane window, this computer on the left and the host on the right
 - [x] **Multi-session management**: workspaces of connections, shown as live
   tiles
 - [x] **API for integrations**: the collaboration protocol, the `collabvnc`
