@@ -1,0 +1,44 @@
+[package]
+name = "collabvnc-tray"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The CollabVNC Server icon in the menu bar (macOS) or notification area (Windows)"
+
+[[bin]]
+name = "collabvnc-tray"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+
+# The icon and its menu. Only macOS and Windows: Linux servers run headless.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tray-icon = { version = "0.29", default-features = false }
+
+# macOS: an AppKit run loop for the menu bar, and the main queue for the timer.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSApplication", "NSResponder", "NSRunningApplication",
+] }
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+
+# Windows: the message loop, UAC, the Run key and the service's state.
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.59"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-resource = "2.5"

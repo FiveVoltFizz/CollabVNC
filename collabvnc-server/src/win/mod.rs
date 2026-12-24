@@ -29,6 +29,7 @@ mod mfenc;
 pub mod audio;
 mod pump;
 pub mod selftest;
+pub mod service;
 
 pub use pump::spawn_capture;
 

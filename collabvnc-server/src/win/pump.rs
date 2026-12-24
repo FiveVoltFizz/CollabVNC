@@ -65,6 +65,10 @@ pub fn spawn_capture(
             let mut backoff = Duration::from_millis(500);
             let mut unified_failures = 0;
             loop {
+                // With full access, capture whichever desktop is showing: the
+                // lock screen and UAC prompts are on their own (Winlogon), and
+                // switching to it ends the duplication, which lands back here.
+                super::service::follow_input_desktop(false);
                 let target = monitor.load(Ordering::Relaxed);
                 match pump.run(target, &monitor) {
                     End::TargetChanged => {

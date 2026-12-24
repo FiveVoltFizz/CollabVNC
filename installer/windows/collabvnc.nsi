@@ -23,8 +23,8 @@ RequestExecutionLevel user
 !include nsDialogs.nsh
 !include TextFunc.nsh
 
-!ifndef VERSION | CLIENT_EXE | SERVER_EXE | CLI_EXE | WEBVIEW2_SETUP | OUTFILE
-  !error "Build this with installer\windows\build.ps1 (VERSION, CLIENT_EXE, SERVER_EXE, CLI_EXE, WEBVIEW2_SETUP and OUTFILE must be defined)"
+!ifndef VERSION | CLIENT_EXE | SERVER_EXE | TRAY_EXE | CLI_EXE | WEBVIEW2_SETUP | OUTFILE
+  !error "Build this with installer\windows\build.ps1 (VERSION, CLIENT_EXE, SERVER_EXE, TRAY_EXE, CLI_EXE, WEBVIEW2_SETUP and OUTFILE must be defined)"
 !endif
 !ifndef VIVERSION
   !define VIVERSION "${VERSION}.0"
@@ -38,6 +38,11 @@ RequestExecutionLevel user
 !define APP_NAME     "CollabVNC"
 !define CLIENT_FILE  "CollabVNC.exe"
 !define SERVER_FILE  "collabvnc-server.exe"
+!define TRAY_FILE    "collabvnc-tray.exe"
+; "Open at sign-in": the same Run value the tray icon's menu switches.
+!define REG_RUN      "Software\Microsoft\Windows\CurrentVersion\Run"
+!define RUN_VALUE    "CollabVNC Server"
+!define SERVICE      "CollabVNCServer"
 ; The command-line tool (scripts, AI agents): installed with the server, in
 ; its own folder. Windows file names ignore case, so next to the client it
 ; would be the same file as CollabVNC.exe and replace it.
@@ -91,7 +96,7 @@ Var ServerArgs
 !define MUI_COMPONENTSPAGE_SMALLDESC
 
 !define MUI_WELCOMEPAGE_TITLE "Install ${APP_NAME} ${DISPLAY_VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This is a test build of CollabVNC for finding bugs and giving feedback. It isn't signed, which is why Windows warned you before it opened.$\r$\n$\r$\nOn the next page, choose what to install:$\r$\n$\r$\n  - the client, to view and control other computers$\r$\n  - the server, to share this computer's screen$\r$\n  - or both.$\r$\n$\r$\nNo administrator rights are needed."
+!define MUI_WELCOMEPAGE_TEXT "This is a test build of CollabVNC for finding bugs and giving feedback. It isn't signed, which is why Windows warned you before it opened.$\r$\n$\r$\nOn the next page, choose what to install:$\r$\n$\r$\n  - the client, to view and control other computers$\r$\n  - the server, to share this computer's screen$\r$\n  - or both.$\r$\n$\r$\nNo administrator rights are needed, unless you tick the server's Full access."
 !insertmacro MUI_PAGE_WELCOME
 
 !define MUI_PAGE_HEADER_TEXT "Choose what to install"
@@ -138,7 +143,7 @@ Function ${UN}WaitClosed
       FileClose $0
       Return
     ${EndIf}
-    ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$R1 is running.$\r$\n$\r$\nClose it (for the server, close its window), then click Retry." /SD IDCANCEL IDCANCEL`
+    ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$R1 is running.$\r$\n$\r$\nClose it (for the server: its icon in the notification area, then Quit), then click Retry." /SD IDCANCEL IDCANCEL`
       Abort
     ${EndIf}
   ${Loop}
@@ -154,6 +159,8 @@ FunctionEnd
 !macroend
 !macro REMOVE_SERVER
   Delete "$INSTDIR\${SERVER_FILE}"
+  Delete "$INSTDIR\${TRAY_FILE}"
+  DeleteRegValue HKCU "${REG_RUN}" "${RUN_VALUE}"
   Delete "$INSTDIR\${CLI_FILE}"
   RMDir "$INSTDIR\${CLI_DIR}"
   Delete "${SM_DIR}\CollabVNC Server - AI agents (MCP).lnk"
@@ -168,6 +175,9 @@ Section "-Prepare"
   SetShellVarContext current
   StrCpy $R0 "${CLIENT_FILE}"
   StrCpy $R1 "CollabVNC"
+  Call WaitClosed
+  StrCpy $R0 "${TRAY_FILE}"
+  StrCpy $R1 "CollabVNC Server"
   Call WaitClosed
   StrCpy $R0 "${SERVER_FILE}"
   StrCpy $R1 "CollabVNC Server"
@@ -195,22 +205,36 @@ SectionGroup /e "CollabVNC server" SecServerGroup
     SectionIn 1 3
     SetOutPath "$INSTDIR"
     File "/oname=${SERVER_FILE}" "${SERVER_EXE}"
+    File "/oname=${TRAY_FILE}" "${TRAY_EXE}"
     CreateDirectory "$INSTDIR\${CLI_DIR}"
     File "/oname=${CLI_FILE}" "${CLI_EXE}"
     CreateDirectory "${SERVER_DATA}"
     Call ApplySecurity
-    ; The shortcut starts in the data folder (CreateShortcut takes the current
+    ; The shortcut opens the icon in the notification area, which runs the
+    ; server. It starts in the data folder (CreateShortcut takes the current
     ; SetOutPath as the working directory), and names it too, so the store and
     ; any logs stay out of the program folder.
     SetOutPath "${SERVER_DATA}"
-    CreateShortcut "${SM_DIR}\CollabVNC Server.lnk" "$INSTDIR\${SERVER_FILE}" "$ServerArgs" "$INSTDIR\${SERVER_FILE}" 0 SW_SHOWNORMAL "" "Share this computer's screen with CollabVNC"
+    CreateShortcut "${SM_DIR}\CollabVNC Server.lnk" "$INSTDIR\${TRAY_FILE}" "$ServerArgs" "$INSTDIR\${TRAY_FILE}" 0 SW_SHOWNORMAL "" "Share this computer's screen with CollabVNC"
     SetOutPath "$INSTDIR"
+    ; Earlier versions started the server itself at sign-in, from here.
+    Delete "$SMSTARTUP\CollabVNC Server.lnk"
   SectionEnd
 
-  Section /o "Start the server when I sign in" SecStartup
-    SetOutPath "${SERVER_DATA}"
-    CreateShortcut "$SMSTARTUP\CollabVNC Server.lnk" "$INSTDIR\${SERVER_FILE}" "$ServerArgs" "$INSTDIR\${SERVER_FILE}" 0 SW_SHOWMINIMIZED
-    SetOutPath "$INSTDIR"
+  Section /o "Open at sign-in" SecStartup
+    WriteRegStr HKCU "${REG_RUN}" "${RUN_VALUE}" '"$INSTDIR\${TRAY_FILE}" $ServerArgs'
+  SectionEnd
+
+  ; The one part that needs administrator rights: Windows asks (UAC) here,
+  ; only if it's ticked. The tray icon's menu switches it later too.
+  Section /o "Full access (lock screen, Ctrl+Alt+Del)" SecFull
+    DetailPrint "Turning on full access (Windows asks for permission)..."
+    ExecShellWait "runas" "$INSTDIR\${SERVER_FILE}" "--install-service $ServerArgs" SW_HIDE
+    Call ServiceInstalled
+    Pop $0
+    ${If} $0 != 1
+      MessageBox MB_ICONINFORMATION "Full access wasn't turned on (Windows didn't give permission, or it failed). Turn it on later from the CollabVNC Server icon in the notification area." /SD IDOK
+    ${EndIf}
   SectionEnd
 SectionGroupEnd
 
@@ -226,7 +250,16 @@ Section "-Finish"
     !insertmacro REMOVE_SERVER
   ${EndIf}
   ${IfNot} ${SectionIsSelected} ${SecStartup}
-    Delete "$SMSTARTUP\CollabVNC Server.lnk"
+    DeleteRegValue HKCU "${REG_RUN}" "${RUN_VALUE}"
+  ${EndIf}
+  ; Full access unticked while it's on: turn it off (Windows asks).
+  ${IfNot} ${SectionIsSelected} ${SecFull}
+    Call ServiceInstalled
+    Pop $0
+    ${If} $0 == 1
+      DetailPrint "Turning off full access (Windows asks for permission)..."
+      ExecShellWait "runas" "$INSTDIR\${SERVER_FILE}" "--uninstall-service" SW_HIDE
+    ${EndIf}
   ${EndIf}
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -260,8 +293,9 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecClient} "The desktop app for viewing and controlling other computers, alone or together. Installs Microsoft's WebView2 runtime too if this PC doesn't have it."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "A CollabVNC shortcut on the desktop."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecServerGroup} "Shares this computer's screen, with chat, notes and drawing for everyone connected."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "Shares this computer's screen (ports 5900-5902, sound offered on 5903 (viewers turn it on; --no-audio to stop offering it), browser client on 8080). Runs in its own window; close it to stop sharing. Windows Firewall asks to allow it the first time. Includes the collabvnc command-line tool. The next pages offer a password, AI agents and commands."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup} "Starts the server, minimised, every time you sign in to Windows."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "Shares this computer's screen (ports 5900-5902, sound offered on 5903 (viewers turn it on; --no-audio to stop offering it), browser client on 8080). Its icon in the notification area switches sharing on and off. Windows Firewall asks to allow it the first time. Includes the collabvnc command-line tool. The next pages offer a password, AI agents and commands."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup} "Opens the CollabVNC Server icon, and shares if sharing was on, every time you sign in to Windows."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFull} "Lets viewers use the lock screen, Ctrl+Alt+Del, the sign-in screen and administrator (UAC) prompts. Runs the server as a Windows service with full rights on this computer (so do commands, terminals and file transfer, where allowed). Needs administrator rights: Windows asks."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------- Server security (a page of its own) ----------
@@ -491,8 +525,15 @@ Function .onInit
     ${IfNot} ${FileExists} "$0\${SERVER_FILE}"
       !insertmacro UnselectSection ${SecServer}
     ${EndIf}
-    ${If} ${FileExists} "$SMSTARTUP\CollabVNC Server.lnk"
+    ReadRegStr $1 HKCU "${REG_RUN}" "${RUN_VALUE}"
+    ${If} $1 != ""
+    ${OrIf} ${FileExists} "$SMSTARTUP\CollabVNC Server.lnk"
       !insertmacro SelectSection ${SecStartup}
+    ${EndIf}
+    Call ServiceInstalled
+    Pop $1
+    ${If} $1 == 1
+      !insertmacro SelectSection ${SecFull}
     ${EndIf}
   ${EndIf}
   !insertmacro REMEMBER_PARTS
@@ -504,8 +545,25 @@ FunctionEnd
 Function .onSelChange
   !insertmacro TIE_EXTRA ${SecClient} ${SecDesktop} $ClientWas
   !insertmacro TIE_EXTRA ${SecServer} ${SecStartup} $ServerWas
+  !insertmacro TIE_EXTRA ${SecServer} ${SecFull} $ServerWas
   !insertmacro REMEMBER_PARTS
 FunctionEnd
+
+; Pushes 1 if the full-access service is installed, else 0.
+!macro SERVICE_INSTALLED UN
+Function ${UN}ServiceInstalled
+  nsExec::ExecToStack 'sc.exe query ${SERVICE}'
+  Pop $0
+  Pop $1
+  ${If} $0 == 0
+    Push 1
+  ${Else}
+    Push 0
+  ${EndIf}
+FunctionEnd
+!macroend
+!insertmacro SERVICE_INSTALLED ""
+!insertmacro SERVICE_INSTALLED "un."
 
 Function ComponentsLeave
   ${IfNot} ${SectionIsSelected} ${SecClient}
@@ -569,9 +627,18 @@ Section "Uninstall"
   StrCpy $R0 "${CLIENT_FILE}"
   StrCpy $R1 "CollabVNC"
   Call un.WaitClosed
+  StrCpy $R0 "${TRAY_FILE}"
+  StrCpy $R1 "CollabVNC Server"
+  Call un.WaitClosed
   StrCpy $R0 "${SERVER_FILE}"
   StrCpy $R1 "CollabVNC Server"
   Call un.WaitClosed
+  ; Full access: remove the service first (Windows asks).
+  Call un.ServiceInstalled
+  Pop $0
+  ${If} $0 == 1
+    ExecShellWait "runas" "$INSTDIR\${SERVER_FILE}" "--uninstall-service" SW_HIDE
+  ${EndIf}
 
   !insertmacro REMOVE_CLIENT
   !insertmacro REMOVE_SERVER

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the CollabVNC macOS installer: target/installer/CollabVNC-<version>-macos-universal.pkg
 #
-#   installer/macos/build-pkg.sh [path/to/CollabVNC.app] [path/to/collabvnc-server] [path/to/collabvnc]
+#   installer/macos/build-pkg.sh [path/to/CollabVNC.app] [path/to/collabvnc-server] [path/to/collabvnc] [path/to/collabvnc-tray]
 #
 # Runs on a Mac (or the release workflow's macOS runner). With no arguments it
 # builds both programs as universal (Apple silicon + Intel) binaries first; pass
@@ -22,18 +22,21 @@ echo "CollabVNC $DISPLAY_VERSION"
 APP="${1:-}"
 SERVER="${2:-}"
 CLI="${3:-}"
+TRAY="${4:-}"
 if [ -z "$APP" ]; then
     (cd collabvnc-tauri && cargo tauri build --target universal-apple-darwin --bundles app)
     APP="$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app | head -1)"
 fi
-if [ -z "$SERVER" ] || [ -z "$CLI" ]; then
-    # The server and the command-line tool (scripts, AI agents), both universal.
-    cargo build --release -p collabvnc-server -p collabvnc-cli --target aarch64-apple-darwin
-    cargo build --release -p collabvnc-server -p collabvnc-cli --target x86_64-apple-darwin
+if [ -z "$SERVER" ] || [ -z "$CLI" ] || [ -z "$TRAY" ]; then
+    # The server, its menu bar icon and the command-line tool (scripts, AI
+    # agents), all universal.
+    cargo build --release -p collabvnc-server -p collabvnc-tray -p collabvnc-cli --target aarch64-apple-darwin
+    cargo build --release -p collabvnc-server -p collabvnc-tray -p collabvnc-cli --target x86_64-apple-darwin
     mkdir -p target/universal-apple-darwin/release
     SERVER=target/universal-apple-darwin/release/collabvnc-server
     CLI=target/universal-apple-darwin/release/collabvnc
-    for bin in collabvnc-server collabvnc; do
+    TRAY=target/universal-apple-darwin/release/collabvnc-tray
+    for bin in collabvnc-server collabvnc-tray collabvnc; do
         lipo -create -output "target/universal-apple-darwin/release/$bin" \
             "target/aarch64-apple-darwin/release/$bin" \
             "target/x86_64-apple-darwin/release/$bin"
@@ -42,6 +45,7 @@ fi
 [ -d "$APP" ] || { echo "No app at $APP" >&2; exit 1; }
 [ -f "$SERVER" ] || { echo "No server at $SERVER" >&2; exit 1; }
 [ -f "$CLI" ] || { echo "No command-line tool at $CLI" >&2; exit 1; }
+[ -f "$TRAY" ] || { echo "No menu bar icon at $TRAY" >&2; exit 1; }
 
 WORK="target/installer/macos-work"
 rm -rf "$WORK"
@@ -59,7 +63,7 @@ pkgbuild --root "$WORK/client-root" --component-plist "$WORK/client-components.p
     --identifier com.collabvnc.pkg.client --version "$VERSION" --install-location / \
     "$WORK/packages/client.pkg"
 
-# ---- The server: a folder in /Applications with the binary and its launcher ----
+# ---- The server: a folder in /Applications with the binary and its launchers ----
 SRV="$WORK/server-root/Applications/CollabVNC Server"
 cp "$SERVER" "$SRV/collabvnc-server"
 cp "$CLI" "$SRV/collabvnc"
@@ -69,6 +73,34 @@ chmod 755 "$SRV/collabvnc-server" "$SRV/collabvnc" "$SRV/Start CollabVNC Server.
 # ad-hoc signature (no identity, so no developer account).
 codesign --force --sign - "$SRV/collabvnc-server"
 codesign --force --sign - "$SRV/collabvnc"
+# CollabVNC Server.app: the menu bar icon (no Dock icon), which runs the
+# server next to it. macOS asks for Screen Recording and Accessibility for
+# this app, rather than for Terminal.
+TRAY_APP="$SRV/CollabVNC Server.app"
+mkdir -p "$TRAY_APP/Contents/MacOS" "$TRAY_APP/Contents/Resources"
+cp "$TRAY" "$TRAY_APP/Contents/MacOS/collabvnc-tray"
+chmod 755 "$TRAY_APP/Contents/MacOS/collabvnc-tray"
+cp collabvnc-tauri/icons/icon.icns "$TRAY_APP/Contents/Resources/icon.icns"
+cat > "$TRAY_APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>CollabVNC Server</string>
+    <key>CFBundleDisplayName</key><string>CollabVNC Server</string>
+    <key>CFBundleIdentifier</key><string>com.collabvnc.server</string>
+    <key>CFBundleExecutable</key><string>collabvnc-tray</string>
+    <key>CFBundleIconFile</key><string>icon</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>LSMinimumSystemVersion</key><string>12.3</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+codesign --force --sign - "$TRAY_APP"
 # Before the server is installed, its options from an earlier install go:
 # the option packages that follow put back the ones ticked this time.
 mkdir -p "$WORK/server-scripts"
@@ -81,7 +113,12 @@ rm -f "/Applications/CollabVNC Server/.require-password" \
 exit 0
 PRE
 chmod 755 "$WORK/server-scripts/preinstall"
-pkgbuild --root "$WORK/server-root" --scripts "$WORK/server-scripts" \
+# CollabVNC Server.app stays in the folder, next to the server it runs (see
+# the client above).
+pkgbuild --analyze --root "$WORK/server-root" "$WORK/server-components.plist"
+plutil -replace 0.BundleIsRelocatable -bool NO "$WORK/server-components.plist"
+pkgbuild --root "$WORK/server-root" --component-plist "$WORK/server-components.plist" \
+    --scripts "$WORK/server-scripts" \
     --identifier com.collabvnc.pkg.server --version "$VERSION" --install-location / \
     "$WORK/packages/server.pkg"
 

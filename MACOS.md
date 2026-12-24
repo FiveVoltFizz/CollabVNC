@@ -204,7 +204,10 @@ which one is missing:
   (needed to inject mouse and keyboard events)
 
 Launching from a terminal grants the permission to the *terminal app*, so if you
-later run the binary another way you'll be asked again.
+later run the binary another way you'll be asked again. Opened from
+**CollabVNC Server.app** (the menu bar icon, see
+[SERVER.md](SERVER.md#the-icon-menu-bar-macos-and-notification-area-windows)),
+the permission goes to that app instead.
 
 ### Multiple displays
 

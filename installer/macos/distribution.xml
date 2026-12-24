@@ -27,20 +27,20 @@
 
     <!-- ScreenCaptureKit needs macOS 12.3: on older systems the box is off and greyed out. -->
     <choice id="server" title="CollabVNC server"
-            description="Shares this Mac's screen, with chat, notes and drawing for everyone connected. Installs the CollabVNC Server folder in Applications; open Start CollabVNC Server in it to share. Needs macOS 12.3 or later."
+            description="Shares this Mac's screen, with chat, notes and drawing for everyone connected. Installs the CollabVNC Server folder in Applications; open CollabVNC Server in it, and switch sharing on and off from its icon in the menu bar. Needs macOS 12.3 or later."
             selected="serverSupported()" enabled="serverSupported()">
         <pkg-ref id="com.collabvnc.pkg.server"/>
     </choice>
 
     <!-- Server options: all off unless ticked. Each leaves a marker file that
-         Start CollabVNC Server reads; installing the server again without one
+         CollabVNC Server (and Start CollabVNC Server) reads; installing the server again without one
          removes it. -->
     <choice id="password" title="Require a password" start_selected="false"
-            description="Everyone connecting is asked for a password, once per connection. Start CollabVNC Server asks you to choose it the first time it runs.">
+            description="Everyone connecting is asked for a password, once per connection. CollabVNC Server asks you to choose it the first time it runs.">
         <pkg-ref id="com.collabvnc.pkg.opt.password"/>
     </choice>
     <choice id="mcp" title="Let AI agents connect (MCP)" start_selected="false"
-            description="AI agents such as Claude connect straight to the server at http://this-mac:8080/mcp, with a token that Start CollabVNC Server shows. Use it on a network you trust.">
+            description="AI agents such as Claude connect straight to the server at http://this-mac:8080/mcp, with a token that the menu bar icon copies for you (Copy the AI agent token). Use it on a network you trust.">
         <pkg-ref id="com.collabvnc.pkg.opt.mcp"/>
     </choice>
     <choice id="commands" title="Allow commands and terminals" start_selected="false"

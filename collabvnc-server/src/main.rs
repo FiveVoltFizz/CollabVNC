@@ -1203,6 +1203,9 @@ fn parse_args() -> Result<Args> {
             "--no-web" => args.no_web = true,
             "--theme" => args.theme = it.next().context("--theme needs a value")?.to_lowercase(),
             "--no-file-transfer" => args.no_file_transfer = true,
+            // From the CollabVNC Server icon (collabvnc-tray): stop when it
+            // goes, however it goes, so nothing's left holding the ports.
+            "--exit-with-parent" => exit_with_parent(),
             "--allow-commands" => args.allow_commands = true,
             "--mcp" => args.mcp = true,
             "--mcp-trace" => args.mcp_trace = Some(PathBuf::from(it.next().context("--mcp-trace needs a file")?)),
@@ -1305,6 +1308,41 @@ fn parse_args() -> Result<Args> {
         }
     }
     Ok(args)
+}
+
+/// `--service`, `--install-service <args>` and `--uninstall-service`: full
+/// access on Windows (see `win::service`). Returns the exit code if one ran.
+#[cfg(windows)]
+fn service_command() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let first = args.first().map(String::as_str)?;
+    let result = match first {
+        "--service" => win::service::run(),
+        "--install-service" => win::service::install(&args[1..]),
+        "--uninstall-service" => win::service::uninstall(),
+        _ => return None,
+    };
+    Some(match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e:#}");
+            1
+        }
+    })
+}
+
+/// `--exit-with-parent`: exit when standard input closes, which it does when
+/// the program that started this one (the tray icon, holding the other end)
+/// exits or is killed.
+fn exit_with_parent() {
+    std::thread::spawn(|| {
+        use std::io::Read;
+        let mut buf = [0u8; 64];
+        let mut stdin = std::io::stdin();
+        while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
+        info!("the CollabVNC Server icon closed: stopping");
+        std::process::exit(0);
+    });
 }
 
 /// `--set-password`, `--clear-password` and `--password-status`: do that and
@@ -1445,6 +1483,10 @@ async fn start_video(_args: &Args, _security: &Arc<security::Security>) -> Optio
 #[tokio::main]
 async fn main() -> Result<()> {
     set_dpi_aware();
+    #[cfg(windows)]
+    if let Some(code) = service_command() {
+        std::process::exit(code);
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter(

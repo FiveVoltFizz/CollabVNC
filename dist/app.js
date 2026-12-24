@@ -1799,6 +1799,7 @@ function closeExpand() {
   $('monitorWrap').hidden = true;
   $('deskSwitch').hidden = true;
   hostOs = '';
+  syncCadButton();
   resetZoom();
   dockThumbs.clear();
   $('expandDock').innerHTML = '';
@@ -2433,11 +2434,14 @@ function keysymFor(e) {
 }
 
 // Send Ctrl+Alt+Del to the host as one chord (Ctrl+Alt held, Del tapped).
+// A Mac has no Ctrl+Alt+Del: its nearest, Force Quit, is ⌘⌥Esc.
 function sendCtrlAltDel() {
   const s = expandedSession();
   if (!s) return;
-  const C = 0xffe3, A = 0xffe9, DEL = 0xffff;
-  const seq = [[C, true], [A, true], [DEL, true], [DEL, false], [A, false], [C, false]];
+  const C = 0xffe3, A = 0xffe9, DEL = 0xffff, CMD = 0xffeb, ESC = 0xff1b;
+  const seq = hostOs === 'macos'
+    ? [[CMD, true], [A, true], [ESC, true], [ESC, false], [A, false], [CMD, false]]
+    : [[C, true], [A, true], [DEL, true], [DEL, false], [A, false], [C, false]];
   for (const [keysym, down] of seq) invoke('send_key', { sid: s.sid, down, keysym }).catch(() => {});
 }
 
@@ -3705,6 +3709,12 @@ let monCount = 0, monCur = 0;
 let deskLayout = [];
 let deskCap = null;
 let hostOs = '';   // the host's OS ("macos", "windows", "linux"), if it said
+// The Ctrl+Alt+Del button is Force Quit (⌘⌥Esc) on a Mac host.
+function syncCadButton() {
+  const mac = hostOs === 'macos';
+  $('cadLabel').textContent = mac ? 'Force Quit' : 'Ctrl+Alt+Del';
+  $('cadBtn').title = mac ? 'Open Force Quit on the host (⌘⌥Esc)' : 'Send Ctrl+Alt+Del to the host';
+}
 
 async function refreshMonitors() {
   const s = expandedSession();
@@ -3718,6 +3728,7 @@ async function refreshMonitors() {
     deskCap = info.captured || null;
     hostOs = info.host_os || '';
     $('deskSwitch').hidden = hostOs !== 'macos';
+    syncCadButton();
     if (dmOpen) drawDeskmap();
     // Only offer the picker when the host has multiple displays to switch between.
     if (!count || count < 2) { wrap.hidden = true; return; }

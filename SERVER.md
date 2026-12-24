@@ -20,6 +20,68 @@ The client connects on port 5900 unchanged. It auto-discovers the collab hub at
 VNC port + 1 (`5901`). If you serve VNC on a non-default port, set the
 connection's **Collab port** field to that port + 1.
 
+## The icon: menu bar (macOS) and notification area (Windows)
+
+`collabvnc-tray` puts CollabVNC Server's icon in the macOS menu bar or the
+Windows notification area, and runs the server for you. The installers open it
+from **Start → CollabVNC Server** and **Applications → CollabVNC Server →
+CollabVNC Server**. Its menu:
+
+- **Share this computer**: switches sharing on and off. The choice is kept, so
+  after a restart it's as you left it.
+- What the server is doing (sharing, starting, or why it stopped), and the
+  address viewers connect to.
+- **Open the web client**, and on macOS with MCP on, **Copy the AI agent token**.
+- **Full access (lock screen, Ctrl+Alt+Del)** on Windows (below).
+- **Open at sign-in**, **Show the log**, and **Quit**, which stops sharing.
+
+The icon shows the state: on macOS, rings with dots while sharing and faint
+rings while not; on Windows, a green dot while sharing and an amber one while
+starting or stopped by a problem.
+
+Arguments to `collabvnc-tray` go to the server as they are; without
+`--data-dir` it uses the installers' folder. The server's output goes to
+`server.log` there. If the icon is closed or killed, the server stops with it.
+
+```bash
+cargo run --release -p collabvnc-tray -- --mcp     # builds the icon; it runs the server next to it
+```
+
+### Full access on Windows: the lock screen and Ctrl+Alt+Del
+
+A program you start can't see or use Windows' secure desktop: the lock screen,
+the sign-in screen, the Ctrl+Alt+Del screen and UAC prompts. Windows also takes
+a software Ctrl+Alt+Del only from a service. **Full access**, in the icon's menu
+or as an installer option, runs the server as a Windows service. Windows asks for
+administrator permission (UAC) to turn it on or off.
+
+- The service (`CollabVNCServer`, running as the system) starts the server in
+  whichever session has the screen, starts it again if it stops, and presses
+  Ctrl+Alt+Del when a viewer asks. The server follows the screen between the
+  normal desktop and the secure one, so viewers can unlock the computer, sign
+  in after a restart and answer UAC prompts.
+- The server then runs **with full rights on the computer**, and so do
+  commands, terminals and file transfer where they're allowed. Set a password.
+- The service runs its own copy of the server, in `%ProgramFiles%\CollabVNC`,
+  so no program you could replace runs with full rights. Its log and state are
+  in `%ProgramData%\CollabVNC`. The data folder (password, chat, notes) stays
+  where it was.
+- The switch in the menu still works: sharing off means the service runs no
+  server.
+- Turning it on lets services generate Ctrl+Alt+Del (the
+  `SoftwareSASGeneration` policy). Turning it off leaves that setting as it is.
+
+From a command line, as administrator:
+
+```powershell
+collabvnc-server --install-service --data-dir "$env:LOCALAPPDATA\CollabVNC\Server" [server options]
+collabvnc-server --uninstall-service
+```
+
+Without full access, the Ctrl+Alt+Del button does nothing on Windows, and the
+server can't control the lock screen or UAC prompts. On a Mac host the button
+is **Force Quit** (⌘⌥Esc), the nearest Mac equivalent.
+
 ## Password, AI agents and commands
 
 All three are **off** unless you turn them on. The installers offer them as

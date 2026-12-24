@@ -29,7 +29,7 @@ Write-Host "CollabVNC $display"
 if (-not $SkipBuild) {
     # Only a copy running from this build's folder is in the way.
     $outDir = [IO.Path]::GetFullPath((Join-Path $root $TargetDir))
-    foreach ($exe in "collabvnc-tauri", "collabvnc-server", "collabvnc") {
+    foreach ($exe in "collabvnc-tauri", "collabvnc-server", "collabvnc-tray", "collabvnc") {
         $running = Get-Process $exe -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -and $_.Path.StartsWith($outDir, [StringComparison]::OrdinalIgnoreCase) }
         if ($running) {
@@ -40,13 +40,14 @@ if (-not $SkipBuild) {
     # serves its bundled frontend (distDir).
     cargo build --release -p collabvnc-tauri --features custom-protocol --target-dir $TargetDir
     if ($LASTEXITCODE) { throw "Client build failed" }
-    cargo build --release -p collabvnc-server -p collabvnc-cli --target-dir $TargetDir
+    cargo build --release -p collabvnc-server -p collabvnc-tray -p collabvnc-cli --target-dir $TargetDir
     if ($LASTEXITCODE) { throw "Server build failed" }
 }
 $client = Join-Path $root "$TargetDir\release\collabvnc-tauri.exe"
 $server = Join-Path $root "$TargetDir\release\collabvnc-server.exe"
+$tray = Join-Path $root "$TargetDir\release\collabvnc-tray.exe"
 $cli = Join-Path $root "$TargetDir\release\collabvnc.exe"
-foreach ($f in $client, $server, $cli) { if (-not (Test-Path $f)) { throw "Missing $f" } }
+foreach ($f in $client, $server, $tray, $cli) { if (-not (Test-Path $f)) { throw "Missing $f" } }
 
 # ---- 2. Tools ----
 $tools = Join-Path $root "target\installer-tools"
@@ -87,7 +88,7 @@ $vi = (($version -split '[-+]')[0] + ".0.0.0").Split('.')[0..3] -join '.'
 
 $nsisArgs = @("/V2", "/INPUTCHARSET", "UTF8",
     "/DVERSION=$version", "/DVIVERSION=$vi",
-    "/DCLIENT_EXE=$client", "/DSERVER_EXE=$server", "/DCLI_EXE=$cli", "/DWEBVIEW2_SETUP=$wv2",
+    "/DCLIENT_EXE=$client", "/DSERVER_EXE=$server", "/DTRAY_EXE=$tray", "/DCLI_EXE=$cli", "/DWEBVIEW2_SETUP=$wv2",
     "/DOUTFILE=$out")
 if ($Channel) { $nsisArgs += "/DCHANNEL=$Channel" }
 & $Makensis @nsisArgs (Join-Path $PSScriptRoot "collabvnc.nsi")

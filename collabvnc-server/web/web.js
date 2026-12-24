@@ -2684,9 +2684,12 @@ for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) {
 }
 
 // Send Ctrl+Alt+Del to the host as a single chord (Ctrl+Alt held, Del tapped).
+// A Mac has no Ctrl+Alt+Del: its nearest, Force Quit, is ⌘⌥Esc.
 function sendCtrlAltDel() {
-  const C = 0xffe3, A = 0xffe9, DEL = 0xffff;
-  const seq = [[C, true], [A, true], [DEL, true], [DEL, false], [A, false], [C, false]];
+  const C = 0xffe3, A = 0xffe9, DEL = 0xffff, CMD = 0xffeb, ESC = 0xff1b;
+  const seq = hostOs === 'macos'
+    ? [[CMD, true], [A, true], [ESC, true], [ESC, false], [A, false], [CMD, false]]
+    : [[C, true], [A, true], [DEL, true], [DEL, false], [A, false], [C, false]];
   for (const [keysym, down] of seq) send({ t: 'key', down, keysym });
 }
 document.getElementById('vbCad').addEventListener('click', sendCtrlAltDel);
@@ -2699,6 +2702,9 @@ let hostOs = '';
 function setHostOs(os) {
   hostOs = os || '';
   document.getElementById('vbDesk').classList.toggle('hidden', hostOs !== 'macos');
+  const mac = hostOs === 'macos';
+  document.getElementById('vbCadLabel').textContent = mac ? 'Force Quit' : 'Ctrl+Alt+Del';
+  document.getElementById('vbCad').title = mac ? 'Open Force Quit on the host (⌘⌥Esc)' : 'Send Ctrl+Alt+Del to the host';
 }
 // dir: -1 = the desktop to the left, +1 = the one to the right.
 function switchDesktop(dir) {

@@ -174,6 +174,9 @@ impl InputSink for EnigoInput {
 }
 
 fn input_thread(rx: &Receiver<Cmd>, mon_pos: &MonitorPos, busy: &AtomicU64) {
+    // With full access, start on whichever desktop has the keyboard.
+    #[cfg(windows)]
+    crate::win::service::follow_input_desktop(false);
     let mut enigo = match Enigo::new(&Settings::default()) {
         Ok(e) => e,
         Err(e) => {
@@ -191,6 +194,9 @@ fn input_thread(rx: &Receiver<Cmd>, mon_pos: &MonitorPos, busy: &AtomicU64) {
 
     while let Ok(cmd) = rx.recv() {
         busy.store(now_ms(), Ordering::Relaxed);
+        // With full access: follow the lock screen, Ctrl+Alt+Del and UAC.
+        #[cfg(windows)]
+        crate::win::service::follow_input_desktop(true);
         health.probe();
         let input = !matches!(cmd, Cmd::Gone { .. });
         handle(cmd, &mut enigo, mon_pos, &mut buttons_down, &mut last_pos, &mut moved_at, &mut health, &mut keys);
@@ -576,12 +582,17 @@ pub(crate) fn blocker() -> Option<String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
     unsafe {
+        // With full access the server follows the secure desktop, and runs as
+        // the system, so neither it nor an administrator's window stops input.
+        if crate::win::service::under_service() {
+            return None;
+        }
         let desk = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
         if desk == 0 {
             return Some(
                 "the host is on a secure screen (locked, a UAC prompt, or Ctrl+Alt+Del), which \
-                 takes no injected input; it's dismissed at the host, or by running the server as a \
-                 service"
+                 takes no injected input; it's dismissed at the host, or with full access (the \
+                 CollabVNC Server icon in the notification area)"
                     .into(),
             );
         }
@@ -693,25 +704,29 @@ pub(crate) fn blocker() -> Option<String> {
 
 /// Generate a software Secure Attention Sequence (the real Ctrl+Alt+Del) on the
 /// host. Plain key injection can't do this on Windows — the SAS is reserved by
-/// the OS — so we call `SendSAS` from sas.dll. For this to work when the server
-/// is NOT running as LocalSystem, the machine's group policy
-/// `SoftwareSASGeneration` must permit software-generated SAS
-/// (Computer Config → Admin Templates → Windows Components → Windows Logon
-/// Options → "Disable or enable software Secure Attention Sequence" → enable for
-/// "Services and Ease of Access applications"); otherwise the call is ignored.
+/// the OS — and `SendSAS` works only from a service. With full access the
+/// CollabVNC service presses it for us (see `win::service`); without, the
+/// screen can't be shown.
 #[cfg(windows)]
 fn secure_attention() {
+    if crate::win::service::request_sas() {
+        tracing::info!("Ctrl+Alt+Del: asked the CollabVNC service to press it");
+        return;
+    }
+    tracing::warn!(
+        "Ctrl+Alt+Del needs full access (the CollabVNC Server icon in the notification area → Full \
+         access); trying without it, which Windows usually ignores"
+    );
+    secure_attention_direct();
+}
+
+#[cfg(windows)]
+fn secure_attention_direct() {
     #[link(name = "sas")]
     extern "system" {
         fn SendSAS(as_user: i32);
     }
-    // SendSAS returns void and fails SILENTLY if the SoftwareSASGeneration
-    // policy doesn't permit it, so log that we tried — if you see this line but
-    // the secure screen doesn't appear, it's the Windows policy, not our code.
-    tracing::info!(
-        "Ctrl+Alt+Del chord received → calling SendSAS (needs SoftwareSASGeneration \
-         policy = 'Services and Ease of Access applications', or run as LocalSystem)"
-    );
+    // Returns nothing, and does nothing unless this process may (see above).
     unsafe { SendSAS(1) }; // 1 = generate in the current (interactive) user's session
 }
 
