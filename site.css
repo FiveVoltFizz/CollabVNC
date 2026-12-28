@@ -42,7 +42,7 @@ figure { position:relative; } figure img { width:100%; border:1px solid var(--li
 /* Features */
 .reel { margin-top:44px; } .reel article+article { margin-top:72px; } .txt p { margin-top:16px; font-size:clamp(17px,1.35vw,21px); }
 .pic { position:relative; overflow:hidden; aspect-ratio:4/3; margin-top:24px; border:1px solid var(--line); border-radius:12px; background:var(--panel); } .pic img { position:absolute; left:0; top:0; max-width:none; transform-origin:0 0; }
-.names { display:none; }
+.names,.chips,#down { display:none; }
 
 /* How data moves */
 #paths { width:100%; margin-top:26px; } #paths text { fill:var(--text); font:500 16px Geist,sans-serif; } #paths .d { fill:var(--dim); font-size:14px; font-weight:400; } #paths .m { font-family:"Geist Mono",monospace; }

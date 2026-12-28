@@ -14,6 +14,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400;500&display=swap">
 <link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="phone.css" media="(max-width:900px) and (orientation:portrait)">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -58,35 +59,35 @@
   <div class="stick">
     <h2>Features</h2>
     <div class="reel">
-    <article data-cam="1,0,.5">
+    <article data-cam="1,0,.5" data-near="0,0,.5,1/.5,0,1,1">
       <div class="txt"><h3>All your shared machines</h3><p>Each one is a live tile, so you can see what it’s doing without opening it. An orange border means someone is using it. Lilac means an agent is.</p></div>
       <div class="pic"><img src="assets/machines.webp" width="2880" height="1460" alt="Six machines as live tiles, including a simulation, a GPU monitor, a drawing and a logic analyzer."></div>
     </article>
-    <article data-cam="1.5,.42,.4">
+    <article data-cam="1.5,.42,.4" data-near=".1,.08,.73,.95/.34,.15,.73,.62">
       <div class="txt"><h3>Point at the problem</h3><p>Circle it, draw an arrow or pin a note to the screen. Your marks stay in the session, so the next person to join sees them too.</p></div>
       <div class="pic"><img src="assets/session.webp" width="2880" height="1460" alt="A circle and arrow drawn on the simulation, with a note from tomas."></div>
     </article>
-    <article data-cam="1.9,.92,.2">
+    <article data-cam="1.9,.92,.2" data-near=".5,0,1,.8/.785,.03,1,.45">
       <div class="txt"><h3>Talk where the work is</h3><p>Chat sits beside the machine and stays with it. If someone is already using the machine, you’re told who before you take over.</p></div>
       <div class="pic"><img src="assets/session.webp" width="2880" height="1460" alt="The chat between tomas, dana and priya about the stress at the hole." loading="lazy"></div>
     </article>
-    <article data-cam="1.75,.78,.24">
+    <article data-cam="1.75,.78,.24" data-near=".2,.08,.8,.95/.53,.03,.8,.52">
       <div class="txt"><h3>Open a terminal beside it</h3><p>Run commands on the machine from the same window. Or use <code class="nb">collabvnc run sim-01</code> in a script. Commands are off until you allow them.</p></div>
       <div class="pic"><img src="assets/terminal.webp" width="2880" height="1460" alt="A terminal on sim-01 beside its screen, showing two runs of a stress calculation." loading="lazy"></div>
     </article>
-    <article data-cam="1.22,.47,.42">
+    <article data-cam="1.22,.47,.42" data-near=".165,.09,.49,.5/.505,.09,.84,.5">
       <div class="txt"><h3>Move files both ways</h3><p>Your files on the left, the shared machine’s on the right. Drag them across. The clipboard is shared as well.</p></div>
       <div class="pic"><img src="assets/files.webp" width="2880" height="1460" alt="The two-pane file window, with this computer on the left and sim-01 on the right." loading="lazy"></div>
     </article>
-    <article data-cam="1.4,.51,.5">
+    <article data-cam="1.4,.51,.5" data-near=".22,.28,.6,.76/.215,.1,.81,.94">
       <div class="txt"><h3>Find your way around every display</h3><p>Hold <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Shift</kbd> for a map of the machine’s displays, then click the one you want.</p></div>
       <div class="pic"><img src="assets/map.webp" width="2880" height="1460" alt="A map of the machine’s two displays with the shared one outlined." loading="lazy"></div>
     </article>
-    <article data-cam="2,.1,.88">
+    <article data-cam="2,.1,.88" data-near="0,.1,.6,1/0,.56,.27,.92">
       <div class="txt"><h3>Set it sharp or smooth</h3><p>H.264 video, encoded on the machine’s graphics hardware. Go from 15 fps at its sharpest up to 120 on a 120 Hz display. Each person can turn on sound.</p></div>
       <div class="pic"><img src="assets/picture.webp" width="2880" height="1460" alt="The picture control, set between sharper and smoother." loading="lazy"></div>
     </article>
-    <article data-cam="1.2,.72,.36">
+    <article data-cam="1.2,.72,.36" data-near=".2,.15,.68,.85/.795,.03,1,.66">
       <div class="txt"><h3>Bring an agent in</h3><p>Claude, or any MCP client, joins the same session with its own named pointer. It can ask in the chat and wait for your answer. It’s off until you turn it on.</p></div>
       <div class="pic"><img src="assets/agent.webp" width="2880" height="1460" alt="Claude’s pointer on the simulation, and its question in the chat about refining the mesh." loading="lazy"></div>
     </article>
@@ -157,7 +158,7 @@ collabvnc-server</code></pre><button class="copy">Copy</button></div></li>
 </main>
 
 <footer>
-  <p>© 2026 Greg Stokfisz and FiveVoltFizz. Open source, under MIT or Apache-2.0. Screenshots show the real interface with sample machines and people.</p>
+  <p>© 2026 Greg Stokfisz (FiveVoltFizz). Open source, under MIT or Apache-2.0. Screenshots show the real interface with sample machines and people.</p>
   <nav><a href="https://github.com/FiveVoltFizz/CollabVNC">GitHub</a><a href="https://github.com/FiveVoltFizz/CollabVNC/releases">Releases</a><a href="https://github.com/FiveVoltFizz/CollabVNC/issues">Issues</a></nav>
 </footer>
 <script src="site.js"></script>
