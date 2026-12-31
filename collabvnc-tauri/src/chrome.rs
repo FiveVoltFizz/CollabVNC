@@ -29,7 +29,7 @@ pub fn init(window: &tauri::WebviewWindow) {
 /// Colours the window border (`#rrggbb`). Windows 11 only; elsewhere, and on
 /// Windows 10, nothing happens.
 #[tauri::command]
-pub fn set_window_frame(window: tauri::Window, color: String) -> Result<(), String> {
+pub fn set_window_frame(window: tauri::WebviewWindow, color: String) -> Result<(), String> {
     let hex = color.strip_prefix('#').filter(|h| h.len() == 6);
     let rgb = hex
         .and_then(|h| u32::from_str_radix(h, 16).ok())
@@ -60,11 +60,11 @@ mod imp {
     const APP_ICON_ID: u16 = 32512;
 
     /// The window's handle, if it's one we draw the title bar for.
-    fn hwnd(window: &tauri::Window) -> Option<isize> {
+    fn hwnd(window: &tauri::WebviewWindow) -> Option<isize> {
         if window.is_decorated().unwrap_or(true) {
             return None;
         }
-        window.hwnd().ok().map(|h| h.0)
+        window.hwnd().ok().map(|h| h.0 as isize)
     }
 
     fn set_attribute<T>(hwnd: isize, attribute: i32, value: &T) {
@@ -79,7 +79,7 @@ mod imp {
         }
     }
 
-    pub fn init(window: &tauri::Window) {
+    pub fn init(window: &tauri::WebviewWindow) {
         let Some(hwnd) = hwnd(window) else { return };
         // A one-pixel sliver of DWM frame is enough for the system to draw the
         // shadow (and, on Windows 11, round the corners); the page covers it.
@@ -94,8 +94,8 @@ mod imp {
     /// taskbar and title shrink into a blur. Load the exe's own icon at the
     /// sizes this display wants instead, so Windows picks the matching image
     /// out of the .ico.
-    pub fn set_icons(window: &tauri::Window) {
-        let Ok(hwnd) = window.hwnd().map(|h| h.0) else { return };
+    pub fn set_icons(window: &tauri::WebviewWindow) {
+        let Ok(hwnd) = window.hwnd().map(|h| h.0 as isize) else { return };
         unsafe {
             let module = GetModuleHandleW(std::ptr::null());
             let dpi = GetDpiForWindow(hwnd);
@@ -109,7 +109,7 @@ mod imp {
         }
     }
 
-    pub fn set_border(window: &tauri::Window, rgb: u32) {
+    pub fn set_border(window: &tauri::WebviewWindow, rgb: u32) {
         let Some(hwnd) = hwnd(window) else { return };
         // COLORREF is 0x00BBGGRR.
         let colorref = ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff);
