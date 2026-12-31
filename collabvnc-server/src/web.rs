@@ -30,6 +30,14 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
+const PAIR_HTML: &str = include_str!("../web/pair.html");
+
+/// What a phone needs to add this server: shown as a QR code at `/pair`
+/// (the tray's "Connect a phone").
+pub struct Pairing {
+    pub vnc_port: u16,
+    pub collab_port: u16,
+}
 const WEB_JS: &str = include_str!("../web/web.js");
 // The module registry (Settings → Modules), shared with the desktop app.
 const MODULES_JS: &str = include_str!("../../dist/modules.js");
@@ -100,15 +108,25 @@ pub async fn start_web(
     security: Arc<Security>,
     // The MCP endpoint for AI agents at /mcp, when it's on.
     mcp: Option<Arc<crate::mcp::Mcp>>,
+    pairing: Arc<Pairing>,
 ) -> Result<()> {
+    let http_security = security.clone();
     let http = TcpListener::bind(http_addr)
         .await
         .with_context(|| format!("cannot bind web HTTP listener on {}", http_addr))?;
     tokio::spawn(async move {
         loop {
             match http.accept().await {
-                Ok((stream, _)) => {
-                    tokio::spawn(serve_http(stream, ws_port, themes.clone(), mcp.clone()));
+                Ok((stream, peer)) => {
+                    tokio::spawn(serve_http(
+                        stream,
+                        peer,
+                        ws_port,
+                        themes.clone(),
+                        mcp.clone(),
+                        pairing.clone(),
+                        http_security.clone(),
+                    ));
                 }
                 Err(e) => {
                     warn!("web http accept error: {}", e);
@@ -157,7 +175,15 @@ pub async fn start_web(
     Ok(())
 }
 
-async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>, mcp: Option<Arc<crate::mcp::Mcp>>) {
+async fn serve_http(
+    mut stream: TcpStream,
+    peer: std::net::SocketAddr,
+    ws_port: u16,
+    themes: Arc<WebThemes>,
+    mcp: Option<Arc<crate::mcp::Mcp>>,
+    pairing: Arc<Pairing>,
+    security: Arc<Security>,
+) {
     let mut buf = [0u8; 2048];
     let n = match stream.read(&mut buf).await {
         Ok(n) if n > 0 => n,
@@ -193,6 +219,11 @@ async fn serve_http(mut stream: TcpStream, ws_port: u16, themes: Arc<WebThemes>,
     }
 
     let (content_type, body): (&str, Vec<u8>) = match path {
+        // Only for the person at this computer: the tray opens it here.
+        "/pair" if peer.ip().is_loopback() => (
+            "text/html; charset=utf-8",
+            pair_page(&pairing, &security, &themes.style).into_bytes(),
+        ),
         "/" | "/index.html" => (
             "text/html; charset=utf-8",
             INDEX_HTML
@@ -576,4 +607,75 @@ where
         }
     }
     Ok(())
+}
+
+/// The `/pair` page: a QR code holding a `collabvnc://pair` link with this
+/// computer's address, ports, name and TLS identity, which the phone app
+/// reads to add the server and trust it without asking.
+fn pair_page(p: &Pairing, security: &Security, theme_style: &str) -> String {
+    let address = lan_address().unwrap_or_else(|| "this-computer".into());
+    let name = sysinfo::System::host_name().unwrap_or_else(|| "CollabVNC server".into());
+    let fp_hex = security.fingerprint.as_deref().unwrap_or("").replace(':', "");
+    let mut link = format!(
+        "collabvnc://pair?h={}&p={}&c={}&n={}",
+        address,
+        p.vnc_port,
+        p.collab_port,
+        pct(&name)
+    );
+    if !fp_hex.is_empty() {
+        link.push_str("&fp=");
+        link.push_str(&fp_hex);
+    }
+    if security.required() {
+        link.push_str("&pw=1");
+    }
+    let qr = qrcode::QrCode::with_error_correction_level(link.as_bytes(), qrcode::EcLevel::M)
+        .map(|c| {
+            c.render::<qrcode::render::svg::Color>()
+                .quiet_zone(false)
+                .dark_color(qrcode::render::svg::Color("#000"))
+                .light_color(qrcode::render::svg::Color("#fff"))
+                .build()
+        })
+        .unwrap_or_default();
+    let note = if security.required() {
+        "The phone asks for this server's password once, when it connects."
+    } else {
+        "<span class=\"warn\">This server has no password:</span> anyone on the network can connect. \
+         Set one with collabvnc-server --set-password."
+    };
+    PAIR_HTML
+        .replace("<!--__HOST_THEME__-->", theme_style)
+        .replace("__QR_SVG__", &qr)
+        .replace("__NAME__", &html_escape(&name))
+        .replace("__ADDRESS__", &format!("{}:{}", address, p.vnc_port))
+        .replace(
+            "__FINGERPRINT__",
+            &security.fingerprint.clone().unwrap_or_else(|| "none (not encrypted)".into()),
+        )
+        .replace("__NOTE__", note)
+}
+
+/// This computer's address on the local network: the one its traffic leaves
+/// from (no packet is sent).
+fn lan_address() -> Option<String> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("8.8.8.8:80").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then(|| ip.to_string())
+}
+
+/// Percent-encodes a URL query value.
+fn pct(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{:02X}", b),
+        })
+        .collect()
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }

@@ -210,6 +210,11 @@ let _invoke = null;
 function findTauriBridge() {
   if (typeof window.__TAURI_INVOKE__ === 'function') { _invoke = window.__TAURI_INVOKE__; return true; }
   if (window.__TAURI__) {
+    // Tauri 2
+    if (window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') {
+      _invoke = window.__TAURI__.core.invoke; return true;
+    }
+    // Tauri 1
     if (window.__TAURI__.tauri && typeof window.__TAURI__.tauri.invoke === 'function') {
       _invoke = window.__TAURI__.tauri.invoke; return true;
     }
@@ -338,7 +343,9 @@ const dockThumbs = new Map();
 const ftTransfers = new Map();   // transfer_id → last TransferStatus
 let ftPollTimer = null;
 
-const FRAME_URLS = ['https://frame.localhost/poll', 'frame://localhost/poll'];
+// Where the app serves frames: https on Windows, http on Android, its own
+// scheme on macOS and Linux.
+const FRAME_URLS = ['https://frame.localhost/poll', 'http://frame.localhost/poll', 'frame://localhost/poll'];
 
 let bigCanvas, bigCtx;
 
@@ -1109,7 +1116,8 @@ async function resolveFrameUrl() {
   return null;
 }
 
-async function connectConn(connId) {
+// `quiet`: a reconnect attempt, which reports its own outcome.
+async function connectConn(connId, quiet = false) {
   const conn = findConn(connId);
   if (!conn) return;
   const existing = live.get(connId);
@@ -1171,10 +1179,16 @@ async function connectConn(connId) {
       if (!frameUrl) toast('Frame transport unavailable', 'error');
       else log('frame transport: ' + frameUrl);
     }
-    toast((conn.label || conn.host) + ' connected', 'success');
+    if (!quiet) toast((conn.label || conn.host) + ' connected', 'success');
   } catch (err) {
     live.delete(connId);
     const msg = String(err.message || err);
+    if (quiet) {
+      log('reconnect failed (' + conn.host + '): ' + msg);
+      updateStatusUI();
+      renderTabs();
+      return;
+    }
     if (/needs a password|wrong password/.test(msg)) {
       const why = /wrong/.test(msg) ? 'The password is wrong' : 'This server needs a password';
       toastAction(why + ' for ' + (conn.label || conn.host) + '.', 'Enter it', () => openConnModal(connId), 'error');
@@ -1256,11 +1270,51 @@ setInterval(async () => {
       const st = bySid.get(s.sid);
       if (!st || !st.running) {
         log('session ' + s.sid + ' ended');
-        disconnectConn(connId);
+        const reopen = expandedConn === connId;
+        disconnectConn(connId, autoReconnect);
+        if (autoReconnect) reconnectSoon(connId, reopen);
       }
     }
   } catch (_) {}
 }, 3000);
+
+// Reconnecting by itself (phone.js turns it on: a phone's network comes and
+// goes, Wi-Fi to mobile data and back). Tries for about two minutes, sooner
+// when the network returns, and reopens the session if it was open.
+let autoReconnect = false;
+const reconnecting = new Map(); // connId → { timer, reopen, attempt }
+function reconnectSoon(connId, reopen, attempt = 0) {
+  const conn = findConn(connId);
+  if (!conn) return;
+  const name = conn.label || conn.host;
+  if (attempt === 0) {
+    if (reconnecting.has(connId)) return;
+    toast('Lost ' + name + '; reconnecting…');
+  }
+  const delay = Math.min(15000, 1000 * 2 ** attempt);
+  const timer = setTimeout(() => reconnectNow(connId), delay);
+  reconnecting.set(connId, { timer, reopen, attempt });
+}
+async function reconnectNow(connId) {
+  const r = reconnecting.get(connId);
+  if (!r) return;
+  clearTimeout(r.timer);
+  reconnecting.delete(connId);
+  const conn = findConn(connId);
+  // Removed meanwhile, or connected by hand.
+  if (!conn || live.has(connId)) return;
+  await connectConn(connId, true);
+  const s = live.get(connId);
+  if (s && s.status === 'connected') {
+    toast((conn.label || conn.host) + ' reconnected', 'success');
+    if (r.reopen && !expandedConn) openExpand(connId);
+  } else if (r.attempt < 9) {
+    reconnectSoon(connId, r.reopen, r.attempt + 1);
+  } else {
+    toastAction('Could not reconnect to ' + (conn.label || conn.host) + '.', 'Try again', () => connectConn(connId), 'error');
+  }
+}
+window.addEventListener('online', () => { for (const id of [...reconnecting.keys()]) reconnectNow(id); });
 
 // Surface new chat messages from every connected session (badges + toasts).
 setInterval(pollAllChats, 2500);
@@ -3428,7 +3482,7 @@ function renderDockThumbs() {
 // tauri.macos.conf.json lays it over the page, keeping the traffic lights. On
 // Linux, or with this page open in a browser, the system's stays.
 const IS_WIN = /Win/i.test(navigator.platform || '');
-const IN_APP = !!window.__TAURI__ || location.protocol === 'tauri:' ||
+const IN_APP = !!window.__TAURI__ || !!window.__TAURI_INTERNALS__ || location.protocol === 'tauri:' ||
                location.hostname === 'tauri.localhost';
 const HAS_TITLEBAR = IN_APP && (IS_WIN || IS_MAC);
 
@@ -3515,6 +3569,7 @@ function tauriAppWindow() {
   try {
     const t = window.__TAURI__;
     if (t && t.window) {
+      if (typeof t.window.getCurrentWindow === 'function') return t.window.getCurrentWindow(); // Tauri 2
       if (t.window.appWindow) return t.window.appWindow;
       if (typeof t.window.getCurrent === 'function') return t.window.getCurrent();
     }
@@ -3525,6 +3580,10 @@ function tauriAppWindow() {
 function isFullscreen() { return fsActive || !!document.fullscreenElement; }
 
 async function setOsFullscreen(on) {
+  // Android: Tauri's window can't go full screen there, so the app's own
+  // activity hides the system bars.
+  const android = window.CollabVNCAndroid;
+  if (android && typeof android.fullscreen === 'function') { android.fullscreen(on); return true; }
   const win = tauriAppWindow();
   if (win && typeof win.setFullscreen === 'function') {
     await win.setFullscreen(on);          // true OS-window fullscreen
@@ -4939,6 +4998,47 @@ function openConnModal(connId) {
   $('cCollabPort').value = conn && conn.collab_port ? conn.collab_port : '';
   $('connModal').hidden = false;
   $('cLabel').focus();
+  findServers();
+}
+
+// Servers on the local network (they announce themselves), listed above the
+// Add form: picking one fills it in. Not when editing, nor ones already here.
+let findGen = 0;
+async function findServers() {
+  const box = $('cFound'), list = $('cFoundList'), gen = ++findGen;
+  box.hidden = true;
+  list.innerHTML = '';
+  if (editingConnId) return;
+  let found = [];
+  try { found = (await invoke('discover_servers')) || []; } catch (_) { return; }
+  if (gen !== findGen || $('connModal').hidden || editingConnId) return;
+  const ws = activeWs();
+  const have = new Set((ws ? ws.connections : []).map((c) => c.host + ':' + c.port));
+  found = found.filter((f) => !have.has(f.host + ':' + f.port));
+  for (const f of found) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'found-row';
+    row.innerHTML = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span class="found-name"></span><span class="found-addr"></span>';
+    row.querySelector('.found-name').textContent = f.name;
+    row.querySelector('.found-addr').textContent = f.host + ':' + f.port;
+    row.title = f.password ? 'Has a password' : 'No password';
+    row.addEventListener('click', () => {
+      for (const r of list.children) r.classList.toggle('picked', r === row);
+      $('cLabel').value = f.name;
+      $('cHost').value = f.host;
+      $('cPort').value = f.port;
+      $('cCollabPort').value = f.collab_port === f.port + 1 ? '' : f.collab_port;
+      // The identity it announced, unless one is already trusted for it
+      // (an announcement could be faked; that's no weaker than first use).
+      if (f.fingerprint) {
+        invoke('pin_server_identity', { host: f.host, port: f.collab_port, fingerprint: f.fingerprint, onlyIfNew: true }).catch(() => {});
+      }
+      (f.password ? $('cPassword') : $('connSaveBtn')).focus();
+    });
+    list.appendChild(row);
+  }
+  box.hidden = !found.length;
 }
 
 function saveConnModal() {
@@ -5469,6 +5569,7 @@ const TOUR_SEEN = {
 };
 
 function appTourSteps() {
+  if (document.body.classList.contains('phone')) return phoneAppTourSteps();
   return [
     { title: 'Welcome to CollabVNC',
       body: 'Watch and control many remote screens at once, and work on them together with other people. Here’s a one-minute look around.' },
@@ -5492,8 +5593,40 @@ function appTourSteps() {
   ];
 }
 
+// On a phone (phone.js): the same tour for what's on its screen.
+function phoneAppTourSteps() {
+  return [
+    { title: 'Welcome to CollabVNC',
+      body: 'Watch and control remote screens, and work on them together with other people. Here’s a one-minute look around.' },
+    { title: 'Your CollabNAME',
+      body: 'What should others call you? On CollabVNC servers it’s shown in chat, on your notes and in who’s online. You can change it later in the bottom bar.',
+      field: { placeholder: 'Your name', value: () => userName || accountName, save: setUserName } },
+    { target: '#wsTabs', title: 'Workspaces',
+      body: 'Each tab is a workspace: a set of connections that all run live. Opening a tab connects its screens. Double-tap a tab to rename it.' },
+    { target: '.phone-add', title: 'Add a server',
+      body: 'Add any VNC server by its address and port. A CollabVNC server also gives everyone connected chat, sticky notes, drawing and file transfer.' },
+    { target: '#grid > .tile:first-child', title: 'Your screens',
+      body: 'Every connection gets a live tile. Tap ⤢ on one to open it and take control.' },
+    { target: '#settingsBtn', title: 'Settings',
+      body: 'Choose a theme, turn modules on or off, export and import workspaces, and take this tour again.' },
+  ];
+}
+function phoneSessionTourSteps() {
+  return [
+    { target: '#sessionBar', title: 'The session bar',
+      body: 'Back to your screens, the keyboard, people and chat, files and drawing. ⋯ More has the rest: the desktop map, sound, picture, fit, full screen, Ctrl+Alt+Del and the pointer mode.' },
+    { title: 'Touch',
+      body: 'Tap to click; drag to drag. Two fingers pinch to zoom and move the view, or scroll when it isn’t zoomed in. A two-finger tap right-clicks, and a three-finger tap opens the keyboard. More switches to a trackpad pointer.' },
+    { collab: true, target: '#collabBtn, #drawModeBtn', title: 'Work together',
+      body: 'This is a CollabVNC server. People opens chat and sticky notes in a sheet: drag its handle up for more room, or down to close it. Draw marks up the screen for everyone.' },
+    { target: '.win-controls', title: 'Back to your screens',
+      body: 'Return to all your screens, or use the back gesture. The session stays connected.' },
+  ];
+}
+
 // `collab` steps are about a CollabVNC server's tools.
 function sessionTourSteps() {
+  if (document.body.classList.contains('phone')) return phoneSessionTourSteps();
   return [
     { target: '#sessionBar', title: 'Move the toolbar', demo: toolbarTourDemo,
       body: 'The toolbar docks to any edge of the window, or floats over the screen and collapses to a small bubble. To move it, drag the grip at its start (⠿) to an edge, or drop it anywhere else to float it. A click on the grip steps to the next place.' },

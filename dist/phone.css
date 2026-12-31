@@ -1,0 +1,313 @@
+/* ============================================================
+   CollabVNC — the phone layout
+   The desktop app's design, rearranged for a phone held in one hand. Applies
+   only with body.phone (set by phone.js below about 700 px wide, or on a short
+   touch screen), so the desktop layout is untouched. Same surfaces, colours,
+   radii and type as styles.css; only placement and touch sizes change.
+   ============================================================ */
+
+body.phone {
+  --phone-bar: 52px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  height: 100dvh;
+  /* Touch never selects page text or shows the long-press callout. */
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+body.phone input, body.phone textarea, body.phone .chat-list, body.phone .term-box { -webkit-user-select: text; user-select: text; }
+
+/* ---------- Home: workspaces and tiles ---------- */
+
+/* The brand and settings on one row, the workspace tabs on their own row
+   under it, full width and scrollable. */
+body.phone .tabbar {
+  flex-wrap: wrap;
+  height: auto;
+  padding: calc(6px + var(--safe-top)) calc(10px + var(--safe-right)) 8px calc(10px + var(--safe-left));
+  row-gap: 8px;
+}
+body.phone .tabbar .brand { flex: 1; }
+body.phone .tabbar .brand-logo { height: 19px; }
+body.phone .tabbar .brand-name { font-size: 15px; }
+body.phone .tabbar-right { order: 2; margin-left: 0; }
+body.phone .tabbar .icon-btn { width: 40px; height: 40px; }
+body.phone .tabbar .icon-btn svg { width: 20px; height: 20px; }
+body.phone .ws-tabs { order: 3; flex: 1 1 auto; max-width: calc(100% - 50px); }
+body.phone .ws-add { order: 4; width: 38px; height: 38px; font-size: 18px; }
+body.phone .ws-tab { height: 32px; padding: 0 14px; font-size: 13.5px; }
+
+/* One column of tiles, each the full width. */
+body.phone .gridpane { padding: 10px calc(10px + var(--safe-right)) 10px calc(10px + var(--safe-left)); }
+body.phone .grid { grid-template-columns: 1fr; gap: 10px; }
+body.phone .connrail, body.phone #railToggleBtn, body.phone .tile-size-ctl { display: none !important; }
+
+/* Tile controls big enough for a thumb. */
+body.phone .tile .icon-btn, body.phone .tile button { min-width: 36px; min-height: 36px; }
+
+/* The bottom bar: your name, then a large Add button. */
+body.phone .toolbar {
+  min-height: var(--phone-bar);
+  padding: 6px calc(10px + var(--safe-right)) calc(6px + var(--safe-bottom)) calc(10px + var(--safe-left));
+  gap: 8px;
+}
+body.phone .toolbar .name-input { flex: 1; width: auto; min-width: 0; height: 38px; font-size: 15px; }
+body.phone .name-label { font-size: 13px; }
+.phone-add { display: none; }
+body.phone .phone-add { display: inline-flex; height: 38px; padding: 0 14px; font-size: 14px; gap: 6px; }
+body.phone .phone-add svg { width: 16px; height: 16px; }
+
+/* ---------- The session ---------- */
+
+body.phone .expand-view { inset: 0; }
+/* The screen runs edge to edge; the gutter and rounded frame are for windows. */
+body.phone .expand-stage { padding: 0; }
+body.phone .canvas-wrap { border-radius: 0; box-shadow: none; }
+body.phone .canvas-wrap:focus { box-shadow: none; }
+body.phone #bigCanvas, body.phone .anno-canvas { touch-action: none; }
+
+/* The bar sits along the bottom, inside the safe area: a handful of large
+   buttons, the rest under More. The grip, collapse, title and zoom controls
+   give way to gestures. */
+body.phone .expand-top {
+  order: 1;
+  gap: 2px;
+  min-height: var(--phone-bar);
+  padding: 4px calc(6px + var(--safe-right)) calc(4px + var(--safe-bottom)) calc(6px + var(--safe-left));
+  border-top: 1px solid var(--border);
+  border-bottom: none;
+  justify-content: space-around;
+  overflow: hidden;
+}
+body.phone .expand-top > * { display: none !important; }
+body.phone .expand-top > .phone-keep:not([hidden]) { display: inline-flex !important; }
+body.phone .expand-top .phone-keep {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 76px;
+  height: 44px;
+  padding: 0;
+  gap: 0;
+  font-size: 0;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-dim);
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+body.phone .expand-top .phone-keep svg { width: 22px; height: 22px; }
+body.phone .expand-top .phone-keep.active { background: var(--accent-soft); color: var(--accent); }
+body.phone .expand-top .phone-keep:active { background: var(--glass-light); }
+body.phone .expand-top .win-controls.phone-keep { padding: 0; margin: 0; border: none; }
+body.phone .expand-top .win-controls .win-ctl { width: 100%; height: 100%; padding: 0; border: none; background: transparent; color: inherit; }
+body.phone .expand-top .win-controls .win-ctl span { display: none; }
+body.phone .expand-top .win-controls .win-ctl svg { width: 22px; height: 22px; }
+body.phone .expand-top .viewers-count { position: absolute; top: 4px; right: calc(50% - 20px); font-size: 10px; }
+/* More is the phone's: the desktop bar has room for everything. */
+#phoneMoreBtn { display: none; }
+body.phone #phoneMoreBtn { display: inline-flex; }
+
+/* Back first, then the keyboard, people, files, drawing, and More last. */
+body.phone .expand-top .win-controls { order: 1; }
+body.phone #oskBtn { order: 2; }
+body.phone #collabBtn, body.phone #termBtn { order: 3; }
+body.phone #filesBtn { order: 4; }
+body.phone #drawModeBtn { order: 5; }
+body.phone #phoneMoreBtn { order: 6; }
+.phone-handle.phone-only { display: none; }
+body.phone .phone-handle.phone-only { display: flex; }
+
+/* ---------- Sheets: More, chat and notes, the picture setting ---------- */
+
+.phone-sheet-scrim {
+  position: fixed; inset: 0; z-index: 140;
+  background: rgba(0, 0, 0, 0.35);
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.18s;
+}
+.phone-sheet-scrim.show { opacity: 1; pointer-events: auto; }
+
+.phone-sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 150;
+  max-height: 78dvh;
+  display: flex; flex-direction: column;
+  padding: 0 calc(8px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(8px + var(--safe-left));
+  border-radius: 14px 14px 0 0;
+  border-bottom: none;
+  transform: translateY(105%);
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  overflow: hidden;
+}
+.phone-sheet.open { transform: none; }
+.phone-sheet.dragging { transition: none; }
+.phone-handle {
+  flex: none; align-self: stretch;
+  height: 22px; display: flex; align-items: center; justify-content: center;
+  touch-action: none; cursor: grab;
+}
+.phone-handle::before {
+  content: ''; width: 38px; height: 4px; border-radius: 2px;
+  background: var(--border-strong);
+}
+.phone-sheet-title { padding: 0 8px 8px; font-weight: 650; font-size: 14px; color: var(--text); }
+
+/* More: the session's other controls, as a list of labelled rows. */
+.phone-more-list { overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 0 2px 2px; }
+.phone-row {
+  display: flex; align-items: center; gap: 12px;
+  min-height: 52px; padding: 0 14px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--field1); color: var(--text);
+  font: inherit; font-size: 14px; text-align: left;
+}
+.phone-row:active { background: var(--glass-light); }
+.phone-row svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--text-dim); }
+.phone-row.active { border-color: var(--accent); background: var(--accent-soft); }
+.phone-row.active svg { color: var(--accent); }
+.phone-row[hidden] { display: none; }
+.phone-row.wide { grid-column: 1 / -1; }
+.phone-row select { flex: 1; min-width: 0; height: 36px; font: inherit; color: var(--text); background: transparent; border: none; }
+.phone-row input[type=range] { flex: 1; accent-color: var(--accent); }
+
+/* Chat, notes and terminal: the side panel becomes a sheet over the screen. */
+body.phone .sidebar {
+  position: fixed; top: auto; left: 0; right: 0; bottom: 0; width: auto !important;
+  height: 62dvh; z-index: 130;
+  border: 1px solid var(--border-strong); border-bottom: none;
+  border-radius: 14px 14px 0 0;
+  padding-bottom: var(--safe-bottom);
+  box-shadow: var(--shadow-lg);
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), height 0.22s;
+}
+body.phone .sidebar.dragging { transition: none; }
+body.phone .sidebar.full { height: calc(100dvh - 40px - var(--safe-top)); }
+body.phone.sidebar-closed .sidebar { display: flex; transform: translateY(105%); pointer-events: none; }
+body.phone .sidebar-tabs { padding: 0 10px; gap: 6px; }
+body.phone .sidebar-tabs .tab { height: 40px; padding: 0 14px; font-size: 14px; }
+body.phone .sidebar-hide { width: 40px; height: 40px; }
+body.phone .sidebar-hide svg { transform: rotate(90deg); }
+body.phone .chat-input input { height: 42px; font-size: 15px; }
+body.phone .chat-input .btn { min-width: 44px; min-height: 42px; }
+body.phone .chat-list { font-size: 14px; }
+
+/* The picture setting: a sheet along the bottom instead of a pop-up beside a
+   button. */
+body.phone #picturePop {
+  left: calc(8px + var(--safe-left)) !important; right: calc(8px + var(--safe-right));
+  top: auto !important; bottom: calc(var(--phone-bar) + var(--safe-bottom) + 8px);
+  width: auto; padding: 14px 16px; font-size: 14px; z-index: 160;
+}
+body.phone #picturePop input[type=range] { height: 32px; }
+
+/* ---------- Keyboard: the system one, with a row of keys it lacks ---------- */
+
+.phone-keys {
+  position: fixed; left: 0; right: 0; z-index: 120;
+  bottom: calc(var(--phone-bar) + var(--safe-bottom));
+  display: none; gap: 4px; padding: 5px calc(6px + var(--safe-right)) 5px calc(6px + var(--safe-left));
+  overflow-x: auto; scrollbar-width: none;
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.phone-keys::-webkit-scrollbar { display: none; }
+body.phone.phone-typing .phone-keys { display: flex; }
+.phone-key {
+  flex: none; min-width: 46px; height: 40px; padding: 0 10px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--field1); color: var(--text);
+  font: inherit; font-size: 13.5px; font-weight: 550;
+  touch-action: manipulation;
+}
+.phone-key:active, .phone-key.pressed { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.phone-key.mod.active { background: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--on-accent); border-color: var(--accent); }
+.phone-key.mod.locked { background: var(--accent); color: var(--on-accent); border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent); }
+.phone-key svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+/* Off screen but focusable, so the system keyboard opens for it. */
+.phone-ime {
+  position: fixed; left: 0; bottom: 0; width: 1px; height: 1px;
+  opacity: 0; border: none; padding: 0; resize: none; font-size: 16px;
+}
+/* The app's own full keyboard, when chosen instead, sits above the bar. */
+body.phone #osk {
+  width: auto; left: calc(4px + var(--safe-left)); right: calc(4px + var(--safe-right)); transform: none;
+  bottom: calc(var(--phone-bar) + var(--safe-bottom) + 4px);
+  padding: 6px; gap: 4px; border-radius: 12px;
+}
+body.phone .osk-row { gap: 4px; }
+body.phone .osk-key { height: 44px; font-size: 16px; }
+
+/* ---------- Touch: the trackpad pointer ---------- */
+
+.phone-pointer-hint {
+  position: fixed; left: 50%; top: calc(12px + var(--safe-top)); transform: translateX(-50%);
+  z-index: 125; padding: 6px 12px; border-radius: 999px;
+  background: var(--glass-strong); border: 1px solid var(--border-strong);
+  font-size: 12.5px; color: var(--text-dim);
+  pointer-events: none; opacity: 0; transition: opacity 0.2s;
+}
+.phone-pointer-hint.show { opacity: 1; }
+
+/* ---------- Dialogs, settings and files ---------- */
+
+body.phone .modal-card { width: calc(100vw - 20px - var(--safe-left) - var(--safe-right)); max-width: none; max-height: calc(100dvh - 40px); overflow-y: auto; }
+body.phone .modal-card input, body.phone .modal-card select { height: 40px; font-size: 15px; }
+body.phone .modal-actions .btn { min-height: 42px; padding: 0 16px; font-size: 14px; }
+
+/* Settings and Files take the whole screen; the section list runs across. */
+body.phone .settings-window {
+  position: fixed; inset: 0; width: auto !important; height: auto !important; max-width: none; max-height: none;
+  min-width: 0; min-height: 0; resize: none;
+  border-radius: 0; border: none;
+  padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
+  display: flex; flex-direction: column;
+}
+body.phone .settings-titlebar { min-height: 48px; }
+body.phone .settings-close { width: 40px; height: 40px; }
+body.phone .settings-body { flex-direction: column; flex: 1; min-height: 0; }
+body.phone .settings-nav {
+  flex-direction: row; width: auto; overflow-x: auto; scrollbar-width: none;
+  border-right: none; border-bottom: 1px solid var(--border); padding: 6px 8px; gap: 4px;
+}
+body.phone .settings-nav button { flex: none; height: 38px; padding: 0 14px; font-size: 14px; }
+body.phone .settings-panes { flex: 1; overflow-y: auto; padding: 14px calc(14px + var(--safe-right)) 20px calc(14px + var(--safe-left)); }
+body.phone .settings-item { flex-wrap: wrap; gap: 10px; }
+
+/* Files: this phone above, the host below, the arrows between them pointing
+   down (send) and up (fetch). */
+body.phone .ftw-body { flex-direction: column; }
+body.phone .ftw-pane { min-height: 0; flex: 1; }
+body.phone .ftw-mid { flex-direction: row; justify-content: center; width: auto; padding: 6px; }
+body.phone .ftw-move svg { transform: rotate(90deg); }
+body.phone .ftw-cols .c-date, body.phone .ftw-list .c-date { display: none; }
+body.phone .ftw-list > * { min-height: 42px; }
+body.phone .ftw-hint { display: none; }
+
+/* ---------- Notices ---------- */
+
+/* Toasts above the bottom bar, the width of the screen. */
+body.phone .toast-region {
+  left: calc(10px + var(--safe-left)); right: calc(10px + var(--safe-right)); transform: none;
+  bottom: calc(var(--phone-bar) + var(--safe-bottom) + 10px); top: auto;
+  align-items: stretch;
+}
+body.phone .toast { max-width: none; font-size: 14px; }
+
+/* Desktop-only pieces. */
+body.phone .titlebar, body.phone .edge-hint, body.phone .expand-dock, body.phone .zoom-scroll { display: none !important; }
+
+/* ---------- Files ---------- */
+.phone-only-inline { display: none; }
+body.phone .phone-only-inline { display: inline-flex; }
+body.phone .phone-upload { margin-left: 4px; height: 34px; padding: 0 12px; gap: 6px; font-size: 13px; }
+body.phone .phone-upload svg { width: 16px; height: 16px; }
+body.phone #ftwLocal .ftw-pane-head { display: flex; align-items: center; gap: 8px; }
+
+/* No file manager to open on a phone. */
+body.android #themesFolderBtn { display: none; }
+
+/* ---------- Pairing ---------- */
+.phone-scan { gap: 6px; margin-right: auto; }
+.phone-scan svg { width: 16px; height: 16px; }

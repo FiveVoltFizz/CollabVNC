@@ -9,7 +9,7 @@
 
 /// Restores the frame's shadow and rounded corners on an undecorated window,
 /// and gives it sharp taskbar / title icons.
-pub fn init(window: &tauri::Window) {
+pub fn init(window: &tauri::WebviewWindow) {
     #[cfg(windows)]
     {
         imp::init(window);

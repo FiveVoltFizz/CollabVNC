@@ -1,7 +1,7 @@
 use crate::clipboard::ClipboardBridge;
 use crate::collab::{CollabClient, Events, MonitorInfo};
 use collabvnc_core::collab_conn::{CollabError, KnownHosts};
-use tauri::Manager;
+use tauri::Emitter;
 use base64::Engine;
 use collabvnc_core::collab_wire::{
     ClientMsg, CollabChatMsg as ChatMsg, CollabNote as Note, CollabStroke as Stroke, FileEntry,
@@ -233,17 +233,19 @@ pub async fn connect_vnc(
 
     // Browser-side decode: only for our own server (whose Tight subset the JS
     // decoder understands). General TightVNC servers keep the in-Rust decode.
-    let (tiles, tiles_paused) = if browser_decode.unwrap_or(false)
-        && client.server_name().as_deref() == Some("CollabVNC")
-    {
+    let tiles = if browser_decode.unwrap_or(false) && client.server_name().as_deref() == Some("CollabVNC") {
         let q = Arc::new(TileQueue::new(Vec::new()));
         client.set_tile_queue(q.clone());
-        let (pause_tx, pause_rx) = tokio::sync::watch::channel(false);
-        client.set_pause_channel(pause_rx);
-        (Some(q), Some(pause_tx))
+        Some(q)
     } else {
-        (None, None)
+        None
     };
+    // Pausing stops asking the host for pictures (none are sent meanwhile),
+    // and resuming brings a whole one. For tiles nobody reads, and for every
+    // session while the phone app is in the background.
+    let (pause_tx, pause_rx) = tokio::sync::watch::channel(false);
+    client.set_pause_channel(pause_rx);
+    let tiles_paused = Some(pause_tx);
     let has_browser_decode = tiles.is_some();
 
     // Clipboard sync (both directions) with the local OS clipboard.
@@ -287,7 +289,7 @@ pub async fn connect_vnc(
         let app = app.clone();
         Arc::new(move |name: &str, mut payload: serde_json::Value| {
             payload["sid"] = serde_json::json!(sid);
-            let _ = app.emit_all(name, payload);
+            let _ = app.emit(name, payload);
         })
     };
     let known = known_hosts(&state);
@@ -363,6 +365,82 @@ pub async fn connect_vnc(
         audio_port,
         file_transfer,
     })
+}
+
+/// Trust a server's TLS identity before the first connection: from a pairing
+/// QR code, which the person at the server showed. `fingerprint` is the
+/// SHA-256 in hex, with or without colons; `port` is the collab port.
+/// `only_if_new` (a server found on the network, whose announcement anyone
+/// there could fake): only when no identity is stored for it yet, which is
+/// no weaker than trusting the first connection.
+#[tauri::command]
+pub fn pin_server_identity(
+    host: String,
+    port: u16,
+    fingerprint: String,
+    only_if_new: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let hex: String = fingerprint.chars().filter(|c| *c != ':').collect::<String>().to_uppercase();
+    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("That pairing code's identity isn't valid".into());
+    }
+    let pretty = (0..64).step_by(2).map(|i| &hex[i..i + 2]).collect::<Vec<_>>().join(":");
+    let known = known_hosts(&state);
+    let key = format!("{}:{}", host, port);
+    if only_if_new.unwrap_or(false) && known.get(&key).is_some() {
+        return Ok(());
+    }
+    known.remember(&key, &pretty);
+    Ok(())
+}
+
+/// A CollabVNC server announcing itself on the local network.
+#[derive(serde::Serialize)]
+pub struct FoundServer {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub collab_port: u16,
+    pub fingerprint: String,
+    pub password: bool,
+}
+
+/// CollabVNC servers on the local network (mDNS), listening for about a
+/// second and a half.
+#[tauri::command]
+pub async fn discover_servers() -> Vec<FoundServer> {
+    tokio::task::spawn_blocking(|| {
+        let Ok(daemon) = mdns_sd::ServiceDaemon::new() else { return Vec::new() };
+        let Ok(rx) = daemon.browse("_collabvnc._tcp.local.") else { return Vec::new() };
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let mut found: Vec<FoundServer> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+            let Ok(ev) = rx.recv_timeout(left) else { break };
+            let mdns_sd::ServiceEvent::ServiceResolved(info) = ev else { continue };
+            // The first answer can come before the address does: wait for it.
+            let Some(ip) = info.get_addresses_v4().into_iter().find(|ip| !ip.is_loopback()) else { continue };
+            if !seen.insert(info.get_fullname().to_string()) {
+                continue;
+            }
+            let port = info.get_port();
+            let name = mdns_sd::instance_name_unescaped(info.get_fullname());
+            found.push(FoundServer {
+                name: name.trim_end_matches("._collabvnc._tcp.local.").to_string(),
+                host: ip.to_string(),
+                port,
+                collab_port: info.get_property_val_str("c").and_then(|c| c.parse().ok()).unwrap_or(port + 1),
+                fingerprint: info.get_property_val_str("fp").unwrap_or("").to_string(),
+                password: info.get_property_val_str("pw") == Some("1"),
+            });
+        }
+        let _ = daemon.shutdown();
+        found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        found
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Forget a server's TLS identity, so the next connection trusts the one it
@@ -905,8 +983,14 @@ fn list_local(path: &str) -> LocalListing {
             .collect();
         return LocalListing { path: String::new(), parent: String::new(), entries, error: String::new() };
     }
+    // The starting folder: home on a computer; on a phone, where downloads
+    // go (an app's home there is its own private folder).
     let dir = if path.is_empty() {
-        tauri::api::path::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+        PHONE_DOWNLOADS
+            .get()
+            .cloned()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"))
     } else {
         PathBuf::from(path)
     };
@@ -1121,10 +1205,17 @@ pub async fn ft_cancel(
     Ok(())
 }
 
+/// The phone's shared Download folder (Android), set as the app starts:
+/// `dirs` knows nothing of Android's storage, Tauri's path resolver does.
+pub static PHONE_DOWNLOADS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// Where completed downloads are written: the OS Downloads folder, falling
 /// back to the app data dir if that can't be resolved.
 fn downloads_dir(state: &AppState) -> PathBuf {
-    tauri::api::path::download_dir()
+    PHONE_DOWNLOADS
+        .get()
+        .cloned()
+        .or_else(dirs::download_dir)
         .or_else(|| state.data_dir.lock().unwrap().clone())
         .unwrap_or_else(|| PathBuf::from("."))
 }

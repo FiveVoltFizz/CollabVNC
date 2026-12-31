@@ -14,6 +14,21 @@ touch and for speed. This is the plan; nothing here is built yet.
   feels immediate, and no battery drain while idle.
 - **Easy.** Connecting the first time takes a QR scan, not typing an IP.
 
+## Progress
+
+Work happens on the `feature/android` branch.
+
+| Phase | State |
+|---|---|
+| 0. Tauri 2 | Done. The desktop app builds and bundles on Tauri 2 (macOS checked; Windows not yet). |
+| 1. First Android build | Done: `gen/android` is generated and committed, and debug and release APKs build (Android 10 and up, arm64, about 20 MB). Not yet run on a phone, so the video and latency measurements are still to do. |
+| 2. Phone layout | Done (`dist/phone.css`, `dist/phone.js`): bottom bar, More sheet, chat as a sheet, back gesture, phone tour. |
+| 3. Input | Done: touch and trackpad modes, pinch, two-finger scroll and right-click, three-finger desktop switch, system keyboard with an extra-keys row. Checked in a browser, not yet on a phone. |
+| 4. Files, clipboard, sound | Done in code: send from the phone's picker, downloads to Download, clipboard through Tauri's plugin. Notifications are left out, as the desktop app has none. Needs a device. |
+| 5. Pairing | Done: the server's `/pair` page and the tray's **Connect a phone…**, QR scanning and `collabvnc://` links in the app, mDNS discovery on both apps. Passwords stay in the app's private storage, as on the desktop; Keystore with fingerprint unlock is left for later. |
+| 6. Staying connected | Pause in the background and reconnect by themselves: done. So are the foreground service that keeps connected desktops running in the background (with a "Connected to 2 desktops" notification) and the multicast lock that discovery needs, held while the app is on screen. The picture setting is the host's, so the phone doesn't change it. |
+| 7. Release | The Android job is in `release.yml`; the Play listing comes after testing. |
+
 ## The approach: Tauri 2, sharing the desktop app
 
 | Option | Look | Features | Speed | Work |

@@ -30,3 +30,6 @@ collabvnc-selftest.h264
 
 # Python bytecode (bench scripts)
 __pycache__/
+
+# Tauri's generated permission schemas (remade on every build)
+/collabvnc-tauri/gen/schemas/

@@ -6,11 +6,18 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+# A library too, for Tauri's mobile builds (Android loads it as a .so). Its
+# name differs from the app's so their debug files don't collide on Windows.
+[lib]
+name = "collabvnc_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [dependencies]
 collabvnc-core = { path = "../collabvnc-core" }
 collabvnc-vnc = { path = "../collabvnc-vnc" }
 collabvnc-relay = { path = "../collabvnc-relay" }
-tauri = { version = "1.5", features = ["shell-all", "window-all"] }
+tauri = { version = "2", features = [] }
+dirs = "6"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
@@ -21,8 +28,18 @@ uuid = { workspace = true }
 base64 = { workspace = true }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
-arboard = "3"
 gethostname = "1"
+# Finds CollabVNC servers on the local network for the Add form.
+mdns-sd = "0.23"
+
+# The system clipboard: arboard on desktop, Tauri's plugin on Android.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+arboard = "3"
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-barcode-scanner = "2"
+tauri-plugin-deep-link = "2"
 
 # The window frame for the app's own title bar (see src/chrome.rs).
 [target.'cfg(windows)'.dependencies]
@@ -36,9 +53,9 @@ windows-sys = { version = "0.52", features = [
 ] }
 
 [build-dependencies]
-tauri-build = { version = "1.5", features = [] }
+tauri-build = { version = "2", features = [] }
 
 # `cargo tauri build` turns this on so the release app serves the bundled
-# frontend (distDir) instead of loading devPath.
+# frontend (frontendDist) instead of a dev server.
 [features]
 custom-protocol = ["tauri/custom-protocol"]

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use tauri::Manager;
+use tauri::Emitter;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -46,7 +46,7 @@ pub async fn audio_open(app: tauri::AppHandle, url: String) -> Result<u32, Strin
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
     bridges().lock().unwrap().insert(id, tx);
     let emit = move |kind: &str, data: Option<String>| {
-        let _ = app.emit_all("audio-bridge", serde_json::json!({ "id": id, "kind": kind, "data": data }));
+        let _ = app.emit("audio-bridge", serde_json::json!({ "id": id, "kind": kind, "data": data }));
     };
     tokio::spawn(async move {
         let ws = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url.as_str())).await {

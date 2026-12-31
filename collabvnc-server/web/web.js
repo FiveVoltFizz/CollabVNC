@@ -455,9 +455,12 @@ function movePan(x, y) { stage.scrollLeft = panScrollX - (x - panSX); stage.scro
 
 // ---------- Trackpad (mouse) mode ----------
 // Touch acts like a laptop trackpad: a one-finger drag moves a visible cursor
-// (relative), a tap = left click, press-and-hold = right click. The default
-// ("touch") mode is direct manipulation (one finger = left-drag at the point).
+// (relative), a tap = left click, press-and-hold = right click. It's the
+// default; "touch" mode is direct manipulation (one finger = left-drag at the
+// point). The choice is remembered in this browser.
+const POINTER_KEY = 'collabvnc.web.pointerMode';
 let trackpadMode = false;
+let tpPlaced = false;                         // the cursor has a position yet
 let tpX = 0, tpY = 0;                         // virtual cursor, framebuffer coords
 let tpLastX = 0, tpLastY = 0, tpStartX = 0, tpStartY = 0;
 let tpMoved = false, tpHoldFired = false, tpHoldTimer = null;
@@ -496,10 +499,16 @@ function tpClickButtons(mask) {
 function tpCenterCursor() {
   const r = stage.getBoundingClientRect();
   const c = coords(r.left + r.width / 2, r.top + r.height / 2);
-  tpX = c.x; tpY = c.y; tpUpdateCursor();
+  tpX = c.x; tpY = c.y; tpPlaced = true; tpUpdateCursor();
 }
 
-canvas.addEventListener('touchstart', (e) => {
+// Touch works on the screen and on the empty stage round it (in trackpad mode
+// one finger anywhere moves the cursor), not on what sits over it: notes and
+// the drawing layer handle their own touches.
+const onStage = (t) => t === canvas || t === screenWrap || t === stage;
+
+stage.addEventListener('touchstart', (e) => {
+  if (!touchMode && !onStage(e.target)) return;
   if (!trackpadMode) cursorEl.classList.add('hidden'); // trackpad keeps its cursor
   if (touchMode === 'swiped') { e.preventDefault(); return; } // until every finger lifts
   if (e.touches.length === 3 && hostOs === 'macos') { // three-finger desktop swipe
@@ -528,9 +537,13 @@ canvas.addEventListener('touchstart', (e) => {
   }
   const tp = touchPoint(e);
   if (!tp) return;
+  // Off the screen, one finger only drives the trackpad cursor: in touch mode
+  // there's nothing there to click or pin a note to.
+  if (!trackpadMode && e.target !== canvas) return;
   if (noteMode) { placeNote({ clientX: tp.clientX, clientY: tp.clientY }); e.preventDefault(); return; }
   if (drawMode) return; // the anno overlay handles drawing via pointer events
   if (trackpadMode) {   // trackpad: relative cursor; tap = click, hold = right-click
+    if (!tpPlaced) tpCenterCursor();
     tpLastX = tpStartX = tp.clientX; tpLastY = tpStartY = tp.clientY;
     tpMoved = false; tpHoldFired = false;
     // Second touch shortly after a tap, near the same spot → click-drag: hold the
@@ -556,7 +569,8 @@ canvas.addEventListener('touchstart', (e) => {
   e.preventDefault();
 }, { passive: false });
 
-canvas.addEventListener('touchmove', (e) => {
+stage.addEventListener('touchmove', (e) => {
+  if (!touchMode) return; // not a gesture of ours (a note, the drawing layer)
   if (touchMode === 'swipe' || touchMode === 'swiped') {
     e.preventDefault();
     if (touchMode === 'swipe' && e.touches.length === 3) {
@@ -613,6 +627,7 @@ canvas.addEventListener('touchmove', (e) => {
 }, { passive: false });
 
 function endTouch(e) {
+  if (!touchMode) return; // not a gesture of ours: leave its tap alone
   if (touchMode === 'swipe') {
     // Decide on the first finger up. Fingers follow the content, as on a Mac
     // trackpad: swiping right reveals the desktop to the left.
@@ -640,8 +655,8 @@ function endTouch(e) {
   if (!e.touches || e.touches.length === 0) touchMode = null; // all fingers up
   e.preventDefault();
 }
-canvas.addEventListener('touchend', endTouch, { passive: false });
-canvas.addEventListener('touchcancel', endTouch, { passive: false });
+stage.addEventListener('touchend', endTouch, { passive: false });
+stage.addEventListener('touchcancel', endTouch, { passive: false });
 
 // ---------- Platform ----------
 // macOS needs its own keyboard translation (keysymFor / onKey) and its own
@@ -2264,7 +2279,7 @@ document.getElementById('vbPan').addEventListener('click', () => setPanView(!pan
 // native touch, a trackpad for trackpad mode.
 const TP_ICON_TOUCH = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M10 9.5V5.5a1.5 1.5 0 0 1 3 0v5"/><path d="M13 10.5v-1a1.5 1.5 0 0 1 3 0v1"/><path d="M16 10.5a1.5 1.5 0 0 1 3 0V16a4 4 0 0 1-4 4h-2.2a4 4 0 0 1-2.9-1.2l-3.3-3.4a1.5 1.5 0 0 1 2.1-2.1l1.3 1.2"/></svg>';
 const TP_ICON_TRACKPAD = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M3 15.5h18M12 15.5v4"/></svg>';
-function setMouseMode(tp) {
+function setMouseMode(tp, atStart = false) {
   trackpadMode = tp;
   const btn = document.getElementById('vbMouse');
   btn.classList.toggle('active', tp);
@@ -2272,10 +2287,13 @@ function setMouseMode(tp) {
   btn.title = tp
     ? 'Trackpad mode: drag = move cursor, tap = click, hold = right-click (tap to switch to touch)'
     : 'Touch mode: direct touch (tap to switch to trackpad)';
+  if (atStart) return; // the trackpad cursor appears on the first touch
+  try { localStorage.setItem(POINTER_KEY, tp ? 'trackpad' : 'touch'); } catch (_) {}
   if (tp) tpCenterCursor(); else cursorEl.classList.add('hidden');
 }
 document.getElementById('vbMouse').addEventListener('click', () => setMouseMode(!trackpadMode));
-setMouseMode(false); // start in touch mode (sets the icon)
+// Trackpad unless this browser chose touch (sets the icon too).
+setMouseMode((() => { try { return localStorage.getItem(POINTER_KEY) !== 'touch'; } catch (_) { return true; } })(), true);
 
 // Collapse / expand the control bar. Collapsed = a small round bubble that can
 // be dragged anywhere; tapping it re-opens the full bar at the top.

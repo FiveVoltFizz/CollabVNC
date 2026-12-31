@@ -7,6 +7,7 @@
 //!   ─────
 //!   ✓ Share this computer                 the switch
 //!   Open the web client
+//!   Connect a phone…                      (a QR code for the phone app)
 //!   Copy the AI agent address             (MCP's address, for agents)
 //!   ─────
 //!   ✓ Full access (lock screen, Ctrl+Alt+Del)…   (Windows)
@@ -37,6 +38,7 @@ pub struct App {
     address: MenuItem,
     share: CheckMenuItem,
     web: MenuItem,
+    phone: MenuItem,
     token: Option<MenuItem>,
     #[cfg(windows)]
     full: CheckMenuItem,
@@ -99,6 +101,7 @@ pub fn start(mut ctl: Ctl) -> Result<()> {
     let address = MenuItem::new(address_text(&ctl), false, None);
     let share = CheckMenuItem::new("Share this computer", true, ctl.wants_sharing(), None);
     let web = MenuItem::new("Open the web client", true, None);
+    let phone = MenuItem::new("Connect a phone…", true, None);
     let token = Some(MenuItem::new("Copy the AI agent address", true, None));
     #[cfg(windows)]
     let full = CheckMenuItem::new("Full access (lock screen, Ctrl+Alt+Del)…", true, ctl.service, None);
@@ -107,7 +110,7 @@ pub fn start(mut ctl: Ctl) -> Result<()> {
     let quit = MenuItem::new("Quit CollabVNC Server", true, None);
 
     let menu = Menu::new();
-    menu.append_items(&[&status, &address, &PredefinedMenuItem::separator(), &share, &web])?;
+    menu.append_items(&[&status, &address, &PredefinedMenuItem::separator(), &share, &web, &phone])?;
     if let Some(t) = &token {
         menu.append(t)?;
     }
@@ -138,6 +141,7 @@ pub fn start(mut ctl: Ctl) -> Result<()> {
             address,
             share,
             web,
+            phone,
             token,
             #[cfg(windows)]
             full,
@@ -250,6 +254,9 @@ fn on_menu(id: MenuId) {
             }
         } else if id == *app.web.id() {
             os::open_url(&format!("http://localhost:{}/", app.ctl.web_port));
+        } else if id == *app.phone.id() {
+            // The server's pairing page: a QR code the phone app scans.
+            os::open_url(&format!("http://localhost:{}/pair", app.ctl.web_port));
         } else if app.token.as_ref().is_some_and(|t| id == *t.id()) {
             if app.ctl.mcp_on() {
                 let url = format!(

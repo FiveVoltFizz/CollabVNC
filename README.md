@@ -35,6 +35,8 @@ for Windows and macOS, and a browser client that needs no install.
 
 **Clients**
 - Desktop app: workspaces of connections, shown as live tiles.
+- Android app (in testing): the desktop app arranged for a phone, with touch
+  gestures, a trackpad mode, and the system keyboard plus the keys it lacks.
 - Browser client at `http://<host>:8080`, including phones and tablets with
   touch input and an on-screen keyboard.
 - Latching Shift, Ctrl and Alt, for key combinations one key at a time.
@@ -43,6 +45,9 @@ for Windows and macOS, and a browser client that needs no install.
 **Hosting**
 - A menu bar (macOS) or notification area (Windows) icon to switch sharing on
   and off.
+- Servers announce themselves on the local network, so the apps list them
+  under Add. **Connect a phone…** in the icon's menu shows a QR code that adds
+  the server to the phone app and trusts its identity in one step.
 - On Windows, optional full access: the lock screen, sign-in, Ctrl+Alt+Del and
   UAC prompts.
 - The `collabvnc` command-line tool runs commands, transfers files and takes
@@ -50,7 +55,7 @@ for Windows and macOS, and a browser client that needs no install.
 
 ## Install
 
-Installers for Windows and macOS are on the
+Installers for Windows and macOS, and the Android app, are on the
 [releases page](https://github.com/FiveVoltFizz/CollabVNC/releases). Each one
 can install the desktop app, the server, or both, with optional password, AI
 agent and command settings. As they aren't signed yet, Windows and macOS warn
@@ -129,12 +134,12 @@ Everything here is optional and off by default.
 
 ## Building from source
 
-Requires Rust 1.75 or later. The desktop app also needs the Tauri 1 CLI.
+Requires Rust 1.92 or later. The desktop app also needs the Tauri 2 CLI.
 
 ```bash
 cargo build --release -p collabvnc-server -p collabvnc-tray -p collabvnc-cli
 
-cargo install tauri-cli --version "^1"
+cargo install tauri-cli --version "^2"
 cd collabvnc-tauri && cargo tauri build
 
 cargo test

@@ -93,6 +93,20 @@ instead.
 To remove it, drag `CollabVNC.app` and the `CollabVNC Server` folder from
 Applications to the Bin.
 
+### Android: `CollabVNC-<version>-android-arm64.apk`
+
+The client only, for Android 10 or later on a 64-bit ARM phone or tablet.
+
+1. Open the file on the phone (download it there, or copy it across).
+2. Android asks to allow installing apps from your browser or file manager:
+   allow it for that app, then tap **Install**.
+3. To add a computer, open its server menu and choose **Connect a phone…**,
+   then in the app tap **Add → Scan QR code**. Computers on the same network
+   are also listed under **Add**.
+
+Test builds that weren't signed with the project's key can't update each
+other: uninstall the old one first (your connections go with it).
+
 ### Updating
 
 Run the new installer over the old one; there's no need to quit anything
@@ -128,7 +142,7 @@ The installer itself is [`windows/collabvnc.nsi`](windows/collabvnc.nsi).
 ### macOS
 
 On a Mac with Xcode's command-line tools, both Rust Apple targets and the
-Tauri 1.x CLI (see [MACOS.md](../MACOS.md#build)):
+Tauri 2 CLI (see [MACOS.md](../MACOS.md#build)):
 
 ```bash
 sh installer/macos/build-pkg.sh
@@ -138,13 +152,33 @@ That writes `target/installer/CollabVNC-<version>-alpha-macos-universal.pkg`.
 The Client / Server choice is defined in
 [`macos/distribution.xml`](macos/distribution.xml).
 
+### Android
+
+Needs the Android SDK (platform-tools, a platform and build-tools) and NDK,
+Java 17, the Rust target `aarch64-linux-android` and the Tauri 2 CLI. Set
+`JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME`, then:
+
+```bash
+cd collabvnc-tauri
+cargo tauri android build --apk --target aarch64
+```
+
+The Android project is committed under `gen/android`: the manifest, and
+`MainActivity.kt` and `SessionService.kt` (the multicast lock for finding
+servers, and staying connected in the background) are CollabVNC's own. Don't
+re-run `cargo tauri android init` over it.
+
+The APK under `gen/android/app/build/outputs/apk` is unsigned; sign it with
+`apksigner` to install it. `cargo tauri android dev` runs it on a connected
+phone instead.
+
 ### Releases
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) builds both
-installers on GitHub's Windows and macOS runners:
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) builds the
+installers on GitHub's Windows and macOS runners, and the Android APK on Linux:
 
 - **Push a version tag** (`v0.0.7-alpha`) to get a **draft pre-release** with
-  both installers attached. Check it, then publish it.
+  the installers attached. Check it, then publish it.
 - **Run it by hand** (Actions → Release installers → Run workflow) to build the
   installers as workflow artifacts only.
 

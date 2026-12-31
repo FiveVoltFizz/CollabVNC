@@ -1,5 +1,5 @@
 {
-  "tauri": {
+  "app": {
     "windows": [
       {
         "label": "main",
@@ -8,7 +8,8 @@
         "title": "CollabVNC",
         "width": 1024,
         "height": 768,
-        "decorations": false
+        "decorations": false,
+        "useHttpsScheme": true
       }
     ]
   }

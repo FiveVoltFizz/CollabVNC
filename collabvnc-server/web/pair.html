@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect a phone · CollabVNC</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+  :root {
+    --bg: #0b0b0c; --panel: #141416; --border: rgba(255, 255, 255, 0.09);
+    --text: #ececee; --text-dim: #a1a1aa; --text-faint: #63636b;
+    --font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text); font: 14px/1.5 var(--font);
+    display: flex; align-items: center; justify-content: center; padding: 24px;
+  }
+  .card {
+    width: 100%; max-width: 420px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 10px; padding: 28px 28px 22px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .brand img { width: 26px; height: 26px; }
+  .brand b { font-weight: 600; }
+  .brand span { color: var(--text-dim); }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 6px; }
+  p { margin: 0 0 16px; color: var(--text-dim); }
+  .qr {
+    background: #fff; border-radius: 8px; padding: 14px; margin: 0 auto 16px;
+    width: 260px; height: 260px;
+  }
+  .qr svg { width: 100%; height: 100%; display: block; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0 0 14px; font-size: 13px; }
+  dt { color: var(--text-faint); }
+  dd { margin: 0; font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  .note { font-size: 12px; color: var(--text-faint); margin: 0; }
+  .warn { color: #f0b86e; }
+</style>
+<!--__HOST_THEME__-->
+</head>
+<body>
+  <main class="card">
+    <div class="brand"><img src="/icon.png" alt=""><div><b>Collab</b><span>VNC</span></div></div>
+    <h1>Connect a phone</h1>
+    <p>In the CollabVNC app on your phone, tap <b>Add</b>, then <b>Scan QR code</b>. Or scan it with the phone's camera.</p>
+    <div class="qr">__QR_SVG__</div>
+    <dl>
+      <dt>Computer</dt><dd>__NAME__</dd>
+      <dt>Address</dt><dd>__ADDRESS__</dd>
+      <dt>Identity</dt><dd>__FINGERPRINT__</dd>
+    </dl>
+    <p class="note">__NOTE__</p>
+  </main>
+</body>
+</html>

@@ -31,6 +31,12 @@ arboard = "3"
 # disks, network. Only used when an agent calls a tool; nothing runs otherwise.
 sysinfo = { version = "0.38", default-features = false, features = ["system", "disk", "network"] }
 
+# The QR code a phone scans to add this server (web.rs, /pair).
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+# Announces the server on the local network, so the apps list it (announce.rs).
+mdns-sd = "0.23"
+
 # The optional login and the encrypted collaboration channel (security.rs):
 # a self-signed TLS certificate, made on first start. ring, not aws-lc-rs, so
 # no CMake or NASM is needed to build.

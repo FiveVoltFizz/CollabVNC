@@ -1861,6 +1861,21 @@ body.module-off-terminal #termBtn { display: none !important; }
 .field input:focus { border-color: var(--accent); }
 
 .field-row { display: flex; gap: 8px; }
+
+/* Servers announcing themselves on the local network, above the Add form. */
+.found { display: flex; flex-direction: column; gap: 4px; margin-bottom: 11px; }
+.found-head { font-size: 11.5px; font-weight: 550; color: var(--text-dim); }
+.found-list { display: flex; flex-direction: column; gap: 4px; max-height: 168px; overflow-y: auto; }
+.found-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  padding: 7px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font: inherit; cursor: pointer;
+}
+.found-row:hover { background: var(--surface-hover); }
+.found-row.picked { border-color: var(--accent); background: var(--accent-soft); }
+.found-row svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; color: var(--text-dim); }
+.found-name { font-size: 12.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.found-addr { margin-left: auto; font: 11px var(--mono, ui-monospace, monospace); color: var(--text-faint); white-space: nowrap; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
 
 /* ---------- Toasts ---------- */

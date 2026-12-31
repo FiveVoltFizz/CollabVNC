@@ -5,6 +5,9 @@
 #   collabvnc-server/web/      favicon.ico (also the server's and the tray's
 #                              Windows icon), icon.png
 #   dist/favicon.ico
+#   collabvnc-tauri/gen/android/app/src/main/res/mipmap-*/ic_launcher_foreground.png
+#                              the Android adaptive icon's ∞ (its dark
+#                              background is drawable/ic_launcher_background.xml)
 #   collabvnc-tauri/Assets.car  the macOS 26+ icon (needs Xcode's actool):
 #                              AppIcon.icon here, with the ∞ as its layer
 # macOS gets Apple's icon grid (a rounded square of 824 in 1024, with a
@@ -50,4 +53,8 @@ cp "$WORK/out/mac-256.png" "$ICONS/128x128@2x.png"
 cp "$WORK/out/win-32.png" "$ICONS/32x32.png"
 cp "$WORK/out/win-192.png" "$ROOT/collabvnc-server/web/icon.png"
 cp "$ROOT/collabvnc-server/web/favicon.ico" "$ROOT/dist/favicon.ico"
+RES="$ROOT/collabvnc-tauri/gen/android/app/src/main/res"
+for dpi in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+    cp "$WORK/out/android-$dpi.png" "$RES/mipmap-$dpi/ic_launcher_foreground.png"
+done
 echo "Icons written."

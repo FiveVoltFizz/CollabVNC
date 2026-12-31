@@ -1,6 +1,7 @@
 # Builds the test installers and attaches them to a GitHub pre-release:
 #   CollabVNC-Setup-<version>-x64.exe          Windows (NSIS; client, server or both)
 #   CollabVNC-<version>-macos-universal.pkg    macOS (Apple silicon + Intel; client, server or both)
+#   CollabVNC-<version>-android-arm64.apk      Android 10+ (the client)
 #
 # Runs when a version tag (v0.0.5-alpha, ...) is pushed, making a draft
 # pre-release for that tag to check and publish. Run it by hand (Actions ->
@@ -10,6 +11,9 @@
 # Nothing is code-signed (see installer/README.md for what testers see). The
 # macOS signing secrets are passed through, so setting them later
 # (APPLE_CERTIFICATE etc., see MACOS.md) signs the app with no other change.
+# The Android app is signed with ANDROID_KEYSTORE (base64 of a .jks) and
+# ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS when they're set; without
+# them each build gets a key of its own, so testers uninstall before updating.
 name: Release installers
 
 on:
@@ -61,8 +65,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-universal
-      - name: Tauri CLI (1.x, matching the tauri 1.5 crate)
-        run: cargo install tauri-cli --version "^1.5" --locked
+      - name: Tauri CLI (2.x, matching the tauri 2 crate)
+        run: cargo install tauri-cli --version "^2" --locked
       - name: Build the installer
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -91,9 +95,66 @@ jobs:
           path: target/installer/*.pkg
           if-no-files-found: error
 
+  android:
+    runs-on: ubuntu-latest   # the image has the Android SDK and NDK
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-release
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Tauri CLI (2.x, matching the tauri 2 crate)
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Build the APK
+        working-directory: collabvnc-tauri
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          # The Android project (gen/android) is committed, with the app's
+          # own manifest and Kotlin code.
+          cargo tauri android build --apk --target aarch64
+      - name: Sign the APK
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          unsigned="$(find collabvnc-tauri/gen/android/app/build/outputs/apk -name '*release-unsigned.apk' | head -1)"
+          [ -n "$unsigned" ] || { echo "no unsigned APK was built"; exit 1; }
+          key="$RUNNER_TEMP/release.jks"
+          if [ -n "$ANDROID_KEYSTORE" ]; then
+            echo "$ANDROID_KEYSTORE" | base64 -d > "$key"
+            pass="$ANDROID_KEYSTORE_PASSWORD"; alias="$ANDROID_KEY_ALIAS"
+          else
+            echo "::warning::No ANDROID_KEYSTORE secret: signing with a one-off key (testers uninstall before updating)"
+            pass="$(openssl rand -hex 16)"; alias=collabvnc
+            keytool -genkeypair -keystore "$key" -storepass "$pass" -keypass "$pass" -alias "$alias" \
+              -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=CollabVNC test build"
+          fi
+          version="$(jq -r .version collabvnc-tauri/tauri.conf.json)"
+          mkdir -p target/installer
+          out="target/installer/CollabVNC-$version-android-arm64.apk"
+          "$tools/zipalign" -p -f 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$key" --ks-pass "pass:$pass" --ks-key-alias "$alias" \
+            --out "$out" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CollabVNC-android
+          path: target/installer/*.apk
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos]
+    needs: [windows, macos, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -110,5 +171,6 @@ jobs:
 
             **Windows:** `CollabVNC-Setup-…-x64.exe`. SmartScreen says "Windows protected your PC": click **More info → Run anyway**.
             **macOS:** `CollabVNC-…-macos-universal.pkg`. macOS says it can't verify the developer: open **System Settings → Privacy & Security** and click **Open Anyway**.
+            **Android:** `CollabVNC-…-android-arm64.apk` (Android 10 or later). Open it on the phone and allow installing from your browser or file manager when asked.
 
             Both installers ask whether to install the client, the server or both.

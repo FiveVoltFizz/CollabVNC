@@ -2,9 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>CollabVNC</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="phone.css">
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
 </head>
 <body class="rail-closed no-collab">
@@ -295,6 +296,10 @@
 <div class="modal-backdrop" id="connModal" hidden>
   <div class="modal-card glass-strong">
     <h3 id="connModalTitle">Add connection</h3>
+    <div class="found" id="cFound" hidden>
+      <span class="found-head">On this network</span>
+      <div class="found-list" id="cFoundList"></div>
+    </div>
     <label class="field">
       <span>Label</span>
       <input type="text" id="cLabel" placeholder="e.g. Build server" maxlength="40">
@@ -445,5 +450,6 @@
 <script src="vendor/xterm/addon-fit.js"></script>
 <script src="modules.js"></script>
 <script src="app.js"></script>
+<script src="phone.js"></script>
 </body>
 </html>

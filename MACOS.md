@@ -22,7 +22,7 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ```
 
 ```bash
-cargo install tauri-cli --version "^1.5" --locked
+cargo install tauri-cli --version "^2" --locked
 ```
 
 Then, from `collabvnc-tauri/`:

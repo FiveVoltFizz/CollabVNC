@@ -1,0 +1,14 @@
+{
+  "identifier": "main",
+  "description": "What the page may ask of the app: its own commands, events, and the window controls the custom title bar uses.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-start-dragging"
+  ]
+}

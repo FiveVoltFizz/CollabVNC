@@ -1,6 +1,7 @@
 // Makes CollabVNC's app icons from the original artwork's ∞ logo.
 //   swift make-icons.swift <artwork.png> <out-dir>   (make-icons.sh runs it)
 // glyph.png: the ∞ alone, the layer of the macOS 26+ icon (AppIcon.icon).
+// android-<dpi>.png: the ∞ alone, the Android adaptive icon's foreground.
 // mac-<n>.png: Apple's icon grid (an 824/1024 continuous rounded square,
 // centred, with a soft shadow); win-<n>.png: a tile that nearly fills.
 import CoreGraphics; import ImageIO; import Foundation; import UniformTypeIdentifiers
@@ -17,6 +18,17 @@ let gray = CGContext(data: nil, width: crop.width, height: crop.height, bitsPerC
 gray.setFillColor(gray: 0, alpha: 1); gray.fill(CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
 gray.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
 let mask = gray.makeImage()!
+// The same with the artwork's near-black background cut to nothing, so no
+// faint box shows round the ∞ on a coloured or lighter tile.
+let cleanMask: CGImage = {
+    let w = crop.width, h = crop.height
+    let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+    c.draw(mask, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let px = c.data!.bindMemory(to: UInt8.self, capacity: w * h)
+    for i in 0..<(w * h) { px[i] = UInt8(max(0, min(255, (Int(px[i]) - 48) * 255 / (255 - 48)))) }
+    return c.makeImage()!
+}()
 let maskAspect = CGFloat(crop.width) / CGFloat(crop.height)
 
 // A superellipse (n = 5), close to Apple's continuous-corner icon shape.
@@ -73,15 +85,25 @@ func save(_ img: CGImage, _ name: String) {
     CGImageDestinationAddImage(d, img, nil); CGImageDestinationFinalize(d)
 }
 
-// The ∞ alone, white on transparent, for the macOS 26+ layered icon.
-do {
-    let ctx = CGContext(data: nil, width: 1024, height: 1024, bitsPerComponent: 8, bytesPerRow: 0,
+// The ∞ alone, white on transparent, centred, glyphWidth of the width across.
+func glyph(size: Int, glyphWidth: CGFloat, mask: CGImage = mask) -> CGImage {
+    let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
                         space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    let gw: CGFloat = 740, gh = gw / maskAspect
-    let g = CGRect(x: 512 - gw / 2, y: 512 - gh / 2, width: gw, height: gh)
+    let c = CGFloat(size) / 2, gw = CGFloat(size) * glyphWidth, gh = gw / maskAspect
+    let g = CGRect(x: c - gw / 2, y: c - gh / 2, width: gw, height: gh)
     ctx.interpolationQuality = .high
     ctx.clip(to: g, mask: mask); ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(g)
-    save(ctx.makeImage()!, "glyph.png")
+    return ctx.makeImage()!
+}
+
+// The layer of the macOS 26+ icon.
+save(glyph(size: 1024, glyphWidth: 740.0 / 1024), "glyph.png")
+
+// Android: the adaptive icon's foreground (and its themed-icon layer), on a
+// 108 dp canvas. The launcher may crop to the 66 dp circle in the middle, so
+// the ∞ fits inside it.
+for (dpi, n) in [("mdpi", 108), ("hdpi", 162), ("xhdpi", 216), ("xxhdpi", 324), ("xxxhdpi", 432)] {
+    save(glyph(size: n, glyphWidth: 0.53, mask: cleanMask), "android-\(dpi).png")
 }
 
 let macTile = CGRect(x: 100, y: 100, width: 824, height: 824)

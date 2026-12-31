@@ -1,5 +1,5 @@
 {
-  "tauri": {
+  "app": {
     "windows": [
       {
         "label": "main",
@@ -11,11 +11,11 @@
         "titleBarStyle": "Overlay",
         "hiddenTitle": true
       }
-    ],
-    "bundle": {
-      "resources": [
-        "Assets.car"
-      ]
-    }
+    ]
+  },
+  "bundle": {
+    "resources": [
+      "Assets.car"
+    ]
   }
 }

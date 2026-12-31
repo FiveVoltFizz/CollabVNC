@@ -31,6 +31,7 @@ mod macos;
 use macos as capture;
 #[cfg(windows)]
 mod win;
+mod announce;
 mod clipboard;
 mod desktop;
 mod exec;
@@ -1065,6 +1066,8 @@ struct Args {
     web_ws_port: u16,
     /// Disable the browser web client entirely.
     no_web: bool,
+    /// Don't announce on the local network (mDNS).
+    no_mdns: bool,
     /// Disable file transfer (clients can otherwise read/write host paths).
     no_file_transfer: bool,
     /// Run the hardware video pipeline self-test and exit (macOS, Windows).
@@ -1113,6 +1116,7 @@ fn parse_args() -> Result<Args> {
         web_port: 8080,
         web_ws_port: 8081,
         no_web: false,
+        no_mdns: false,
         no_file_transfer: false,
         hw_selftest: false,
         cpu_capture: false,
@@ -1204,6 +1208,7 @@ fn parse_args() -> Result<Args> {
                     .context("--web-ws-port must be a number")?
             }
             "--no-web" => args.no_web = true,
+            "--no-mdns" => args.no_mdns = true,
             "--theme" => args.theme = it.next().context("--theme needs a value")?.to_lowercase(),
             "--no-file-transfer" => args.no_file_transfer = true,
             // From the CollabVNC Server icon (collabvnc-tray): stop when it
@@ -1273,6 +1278,8 @@ fn parse_args() -> Result<Args> {
                      \x20 --web-port <n>      browser web client HTTP port (default 8080)\n\
                      \x20 --web-ws-port <n>   web client WebSocket port    (default 8081)\n\
                      \x20 --no-web            disable the browser web client\n\
+                     \x20 --no-mdns           don't announce this server on the local network (the apps\n\
+                     \x20                     list announced servers under Add)\n\
                      \x20 --theme <id>        browser client theme for viewers who haven't picked one\n\
                      \x20                     (default graphite; add your own as <data-dir>/themes/<id>.toml)\n\
                      \x20 --no-file-transfer  disable file transfer (clients can otherwise read/write host paths)\n\
@@ -1611,6 +1618,17 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("cannot bind VNC listener on {}", args.listen_vnc))?;
 
+    // Listed in the apps' Add form, unless it only listens on this computer.
+    let listen_port = |a: &str, d: u16| a.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(d);
+    if !args.no_mdns && !args.listen_vnc.starts_with("127.") && !args.listen_vnc.starts_with("localhost") {
+        announce::start(
+            listen_port(&args.listen_vnc, 5900),
+            listen_port(&args.listen_collab, 5901),
+            security.fingerprint.as_deref(),
+            security.required(),
+        );
+    }
+
     if let Some(upstream) = args.upstream.clone() {
         // Proxy mode: zero-parse passthrough to a real VNC server.
         info!("VNC proxy:  {} → {}", args.listen_vnc, upstream);
@@ -1813,6 +1831,10 @@ async fn main() -> Result<()> {
                 themes,
                 security.clone(),
                 mcp,
+                Arc::new(web::Pairing {
+                    vnc_port: args.listen_vnc.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(5900),
+                    collab_port: collab_port.parse().unwrap_or(5901),
+                }),
             )
             .await
             {
