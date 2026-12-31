@@ -227,7 +227,7 @@ impl Usage {
 
 /// How long since the last input at the computer itself, macOS.
 #[cfg(target_os = "macos")]
-mod idle {
+pub(crate) mod idle {
     use std::time::Duration;
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -241,8 +241,21 @@ mod idle {
     const ANY_INPUT: u32 = !0;
 
     pub fn since_last_input() -> Option<Duration> {
+        since(ANY_INPUT)
+    }
+
+    /// How long since the last key press, click or scroll, at the computer or
+    /// from a viewer: input that nearly always changes the screen. Moving the
+    /// pointer alone doesn't count (the cursor isn't part of the capture).
+    pub fn since_last_action() -> Option<Duration> {
+        // kCGEventLeftMouseDown, RightMouseDown, KeyDown, ScrollWheel,
+        // OtherMouseDown.
+        [1, 3, 10, 22, 25].into_iter().filter_map(since).min()
+    }
+
+    fn since(event_type: u32) -> Option<Duration> {
         // SAFETY: a plain query with no pointers.
-        let secs = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, ANY_INPUT) };
+        let secs = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, event_type) };
         (secs.is_finite() && secs >= 0.0).then(|| Duration::from_secs_f64(secs))
     }
 }

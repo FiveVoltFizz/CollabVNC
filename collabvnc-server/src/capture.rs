@@ -168,6 +168,26 @@ fn build_mode(monitor: usize, mon_pos: &crate::MonitorPos) -> Result<Mode> {
     }
 }
 
+/// How long to wait before trying to open the capture again.
+const RETRY: Duration = Duration::from_secs(1);
+
+/// Open the capture target. Entire-desktop capture can fail to start on some
+/// GPUs and drivers (multi-output duplication), so that falls back to the
+/// primary display, which needs a single, more widely supported duplication;
+/// if that fails too, the target stays as it was for the next try.
+fn open_target(cur_mon: &mut usize, monitor: &AtomicUsize, mon_pos: &crate::MonitorPos) -> Result<Mode> {
+    match build_mode(*cur_mon, mon_pos) {
+        Err(e) if *cur_mon == UNIFIED => {
+            let m = build_mode(0, mon_pos)?;
+            warn!("entire-desktop capture init failed ({e:#}); falling back to primary display");
+            *cur_mon = 0;
+            monitor.store(0, Ordering::Relaxed);
+            Ok(m)
+        }
+        r => r,
+    }
+}
+
 /// Spawn the capture thread. Captures either a single display or the entire
 /// virtual desktop (see [`UNIFIED`]); switching `monitor` at runtime rebuilds
 /// the capture set, and the surface auto-resizes. `mon_pos` tracks the captured
@@ -188,26 +208,10 @@ pub fn spawn_capture(
         // Option so we can DROP the current capture set (releasing its DXGI
         // duplications) BEFORE opening the new one — a display can only be
         // duplicated once at a time, so unified→single would otherwise fail.
-        let mut mode: Option<Mode> = match build_mode(cur_mon, &mon_pos) {
-            Ok(m) => Some(m),
-            Err(e) => {
-                // Entire-desktop capture can fail to initialize on some GPUs/
-                // drivers (multi-output duplication). Fall back to the primary
-                // display, which uses a single, more widely-supported duplication.
-                if cur_mon == UNIFIED {
-                    warn!("entire-desktop capture init failed ({e:#}); falling back to primary display");
-                    cur_mon = 0;
-                    monitor.store(0, Ordering::Relaxed);
-                    match build_mode(cur_mon, &mon_pos) {
-                        Ok(m) => Some(m),
-                        Err(e2) => { error!("screen capture unavailable: {e2:#}"); return; }
-                    }
-                } else {
-                    error!("screen capture unavailable: {e:#}");
-                    return;
-                }
-            }
-        };
+        // None while there's nothing to capture from; the loop keeps trying.
+        let mut mode: Option<Mode> = None;
+        let mut last_try: Option<Instant> = None;
+        let mut last_problem = String::new();
 
         let mut ok_frames = 0u64;
         let mut changed_frames = 0u64;
@@ -226,9 +230,28 @@ pub fn spawn_capture(
                 cur_mon = want_mon;
                 got_first = false;
                 cap_errors = 0;
-                match build_mode(cur_mon, &mon_pos) {
-                    Ok(m) => mode = Some(m),
-                    Err(e) => warn!("cannot switch capture to {}: {e:#}", cur_mon),
+                last_try = None;
+            }
+
+            // Open the target, now or again after a failure: Windows refuses
+            // for a while when the computer starts, and around the lock screen
+            // and UAC prompts, so a failure is never final.
+            if mode.is_none() && last_try.map_or(true, |t| t.elapsed() >= RETRY) {
+                last_try = Some(Instant::now());
+                #[cfg(windows)]
+                crate::win::service::follow_input_desktop(false);
+                match open_target(&mut cur_mon, &monitor, &mon_pos) {
+                    Ok(m) => {
+                        mode = Some(m);
+                        last_problem.clear();
+                    }
+                    Err(e) => {
+                        let why = format!("{e:#}");
+                        if why != last_problem {
+                            error!("screen capture unavailable: {why}; trying again every second");
+                            last_problem = why;
+                        }
+                    }
                 }
             }
 
@@ -292,12 +315,14 @@ pub fn spawn_capture(
                         cap_errors = 0;
                     }
                 }
-                mode = build_mode(cur_mon, &mon_pos).ok();
+                last_try = None;
                 got_first = false;
             }
 
             if last_log.elapsed() >= Duration::from_secs(1) {
-                if !got_first {
+                if mode.is_none() {
+                    // Said already, when it failed to open.
+                } else if !got_first {
                     warn!(
                         "no frames captured yet ({} idle); screen static or capturer not delivering",
                         wouldblock

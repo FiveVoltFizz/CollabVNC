@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use collabvnc_vnc::Surface;
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
+use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT,
     D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
@@ -64,6 +65,7 @@ pub fn spawn_capture(
             };
             let mut backoff = Duration::from_millis(500);
             let mut unified_failures = 0;
+            let mut waiting = false;
             loop {
                 // With full access, capture whichever desktop is showing: the
                 // lock screen and UAC prompts are on their own (Winlogon), and
@@ -74,6 +76,22 @@ pub fn spawn_capture(
                     End::TargetChanged => {
                         backoff = Duration::from_millis(500);
                         unified_failures = 0;
+                    }
+                    // Windows won't show this desktop to us yet: the sign-in
+                    // screen while the computer starts, or a switch between
+                    // desktops. It passes, so keep asking. Giving up here once
+                    // left a server started at boot black for good, and CPU
+                    // capture asks the same way, so it's no way out.
+                    End::Denied(why) => {
+                        if let Some(init) = pump.init.take() {
+                            let _ = init.send(Ok(()));
+                        }
+                        if !waiting {
+                            warn!("GPU capture: {why}; trying again every second until Windows allows it");
+                            waiting = true;
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                        continue;
                     }
                     End::Failed { why, had_frames } => {
                         if let Some(init) = pump.init.take() {
@@ -98,6 +116,7 @@ pub fn spawn_capture(
                         backoff = (backoff * 2).min(Duration::from_secs(10));
                     }
                 }
+                waiting = false;
             }
         })
         .context("could not start the capture thread")?;
@@ -111,6 +130,8 @@ pub fn spawn_capture(
 enum End {
     TargetChanged,
     Failed { why: String, had_frames: bool },
+    /// Windows refused access to the desktop that's showing.
+    Denied(String),
 }
 
 /// One display in the current capture, and where it goes in the frame.
@@ -192,6 +213,9 @@ impl Pump {
                     h: o.h,
                     turns: o.turns(self.rotate_cw),
                 }),
+                Err(e) if e.downcast_ref::<windows::core::Error>().is_some_and(|w| w.code() == E_ACCESSDENIED) => {
+                    return End::Denied(format!("{e:#}"));
+                }
                 Err(e) => return fail(format!("{e:#}")),
             }
         }
