@@ -57,6 +57,10 @@ pub struct Ctl {
     /// Windows: a UAC-elevated install or uninstall still running.
     #[cfg(windows)]
     pending: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// Windows: when the service was last looked for, and how many looks in a
+    /// row disagreed with `service`.
+    #[cfg(windows)]
+    looked: (Instant, u32),
     _lock: File,
 }
 
@@ -152,6 +156,8 @@ impl Ctl {
             service: false,
             #[cfg(windows)]
             pending: None,
+            #[cfg(windows)]
+            looked: (Instant::now(), 0),
             _lock: lock,
         };
         #[cfg(windows)]
@@ -296,7 +302,10 @@ impl Ctl {
     /// (a port in use, missing permission: retrying won't help).
     pub fn tick(&mut self) {
         #[cfg(windows)]
-        self.check_pending();
+        {
+            self.check_pending();
+            self.check_service();
+        }
         if let Some((c, started)) = &mut self.child {
             if let Ok(Some(exit)) = c.try_wait() {
                 let ran = started.elapsed();
@@ -371,6 +380,33 @@ impl Ctl {
         };
         self.problem = None;
         self.pending = Some(crate::win::run_elevated(self.server.clone(), params));
+    }
+
+    /// The service can come and go without this icon: the installer, or a
+    /// command. Without it, nothing shares this computer until this does, so
+    /// take over; with it, get out of its way (the ports). Two looks have to
+    /// agree, in case Windows was only busy.
+    #[cfg(windows)]
+    fn check_service(&mut self) {
+        if self.pending.is_some() || self.looked.0.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        let there = crate::win::service_installed();
+        let differs = if there == self.service { 0 } else { self.looked.1 + 1 };
+        self.looked = (Instant::now(), differs);
+        if differs < 2 {
+            return;
+        }
+        self.looked.1 = 0;
+        self.service = there;
+        self.problem = None;
+        self.quick_exits = 0;
+        self.retry_at = None;
+        if there {
+            self.kill_child();
+        } else {
+            self.start();
+        }
     }
 
     #[cfg(windows)]

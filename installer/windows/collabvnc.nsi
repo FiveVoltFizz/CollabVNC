@@ -563,11 +563,15 @@ Function .onInit
     ${OrIf} ${FileExists} "$SMSTARTUP\CollabVNC Server.lnk"
       !insertmacro SelectSection ${SecStartup}
     ${EndIf}
-    Call ServiceInstalled
-    Pop $1
-    ${If} $1 == 1
-      !insertmacro SelectSection ${SecFull}
-    ${EndIf}
+  ${EndIf}
+  ; Full access on already, whoever set it up (a copy that wasn't installed
+  ; from here can too): keep it, with the server it needs. Left unticked, the
+  ; last section would remove the service, and this PC would stop sharing.
+  Call ServiceInstalled
+  Pop $1
+  ${If} $1 == 1
+    !insertmacro SelectSection ${SecServer}
+    !insertmacro SelectSection ${SecFull}
   ${EndIf}
   !insertmacro REMEMBER_PARTS
 FunctionEnd
