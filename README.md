@@ -8,7 +8,7 @@ built-in MCP endpoint.
 CollabVNC is a server that shares a Windows or macOS computer, a desktop app
 for Windows and macOS, and a browser client that needs no install.
 
-![Version](https://img.shields.io/badge/version-alpha%200.0.7-333333)
+![Version](https://img.shields.io/badge/version-alpha%200.0.8-333333)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 > **Alpha.** Expect rough edges. The installers aren't code-signed yet.

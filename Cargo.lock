@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-cli"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-core"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-relay"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "axum",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-server"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-tauri"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-tray"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "dispatch2",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-vnc"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "collabvnc-core",
