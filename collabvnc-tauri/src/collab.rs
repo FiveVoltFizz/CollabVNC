@@ -120,6 +120,9 @@ pub struct CollabClient {
     pub video: Arc<Mutex<Option<serde_json::Value>>>,
     /// When this client last told the server its person used the screen.
     last_activity: Mutex<Option<Instant>>,
+    /// Copies pictures and files between this clipboard and the host's.
+    #[cfg(desktop)]
+    pub clip: Arc<collabvnc_clip::Peer>,
     tx: mpsc::UnboundedSender<ClientMsg>,
 }
 
@@ -133,6 +136,13 @@ pub struct InUse {
 /// How often, at most, a client reports that its person is using the screen.
 const ACTIVITY_EVERY: Duration = Duration::from_secs(5);
 
+/// The Advanced clipboard module: pictures and files both ways, and the host's
+/// log, or none of it. The host has its own say.
+#[cfg(desktop)]
+pub fn clip_policy(on: bool) -> collabvnc_clip::Policy {
+    collabvnc_clip::Policy { send_pictures: on, send_files: on, take_pictures: on, take_files: on, want_log: on, show_log: false }
+}
+
 impl CollabClient {
     /// Connect to a collab hub and complete the handshake: TLS when the server
     /// has it, the login when it asks (with `password`), then the first Sync.
@@ -145,6 +155,9 @@ impl CollabClient {
         password: Option<&str>,
         known: &KnownHosts,
         events: Events,
+        #[cfg(desktop)] engine: Arc<collabvnc_clip::Engine>,
+        #[cfg(desktop)] clip_on: bool,
+        #[cfg(desktop)] label: &str,
     ) -> Result<Self, CollabError> {
         let addr = format!("{}:{}", host, port);
         let conn = collab_conn::connect(host, port, password, known).await?;
@@ -193,6 +206,23 @@ impl CollabClient {
             }
             conn_w.store(false, Ordering::Relaxed);
         });
+
+        #[cfg(desktop)]
+        let clip = {
+            let (tx, events) = (tx.clone(), events.clone());
+            collabvnc_clip::Peer::new(
+                engine,
+                label,
+                clip_policy(clip_on),
+                false,
+                Box::new(move |msg| {
+                    let _ = tx.send(ClientMsg::Clip { msg });
+                }),
+                Box::new(move |e| events("clipboard-copy", serde_json::to_value(&e).unwrap_or_default())),
+            )
+        };
+        #[cfg(desktop)]
+        let clip_r = clip.clone();
 
         // Reader task: apply server pushes to the mirrors.
         let notes_r = notes.clone();
@@ -344,6 +374,12 @@ impl CollabClient {
                             serde_json::json!({ "agent": agent, "x": x, "y": y, "action": action, "rect": rect }),
                         );
                     }
+                    ServerMsg::Clip { msg } => {
+                        #[cfg(desktop)]
+                        clip_r.handle(msg);
+                        #[cfg(mobile)]
+                        let _ = msg; // never said Hello, so never sent any
+                    }
                     // One-off commands are the CLI's; the login is over by now.
                     ServerMsg::ExecOutput { .. }
                     | ServerMsg::ExecExit { .. }
@@ -354,12 +390,17 @@ impl CollabClient {
             }
             warn!("collab hub connection closed");
             conn_r.store(false, Ordering::Relaxed);
+            #[cfg(desktop)]
+            clip_r.cancel();
         });
 
         // Introduce ourselves for presence.
         let _ = tx.send(ClientMsg::Hello {
             name: name.to_string(),
         });
+        // And say we can copy pictures and files; an older server ignores it.
+        #[cfg(desktop)]
+        clip.hello();
 
         Ok(Self {
             notes,
@@ -377,6 +418,8 @@ impl CollabClient {
             in_use,
             video,
             last_activity: Mutex::new(None),
+            #[cfg(desktop)]
+            clip,
             tx,
         })
     }

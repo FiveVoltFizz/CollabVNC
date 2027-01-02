@@ -41,17 +41,21 @@ pub struct AppState {
     pub clipboard: Arc<ClipboardBridge>,
     /// Fires when the local clipboard changes (→ ClientCutText per session).
     pub clip_rx: tokio::sync::watch::Receiver<String>,
+    /// The Advanced clipboard module is on: pictures and files, and a history.
+    pub clip_media: std::sync::atomic::AtomicBool,
 }
 
 impl AppState {
-    pub fn new() -> Self {
-        let (clipboard, clip_rx) = ClipboardBridge::start();
+    pub fn new(data_dir: Option<PathBuf>) -> Self {
+        let (clipboard, clip_rx) =
+            ClipboardBridge::start(&data_dir.clone().unwrap_or_else(|| std::env::temp_dir().join("CollabVNC")));
         Self {
             sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             next_sid: AtomicU32::new(1),
-            data_dir: Arc::new(std::sync::Mutex::new(None)),
+            data_dir: Arc::new(std::sync::Mutex::new(data_dir)),
             clipboard,
             clip_rx,
+            clip_media: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -206,6 +210,7 @@ pub async fn connect_vnc(
     collab_port: Option<u16>,
     name: Option<String>,
     browser_decode: Option<bool>,
+    label: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ConnectResult, String> {
@@ -248,15 +253,19 @@ pub async fn connect_vnc(
     let tiles_paused = Some(pause_tx);
     let has_browser_decode = tiles.is_some();
 
+    // What the clipboard history calls this host.
+    let label = label.filter(|l| !l.trim().is_empty()).unwrap_or_else(|| host.clone());
+
     // Clipboard sync (both directions) with the local OS clipboard.
     // Remote → local: ServerCutText drains into the bridge.
     let (clip_in_tx, mut clip_in_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     client.set_clipboard_sink(clip_in_tx);
     {
         let cb = state.clipboard.clone();
+        let label = label.clone();
         tokio::spawn(async move {
             while let Some(text) = clip_in_rx.recv().await {
-                cb.set(text);
+                cb.set(text, &label);
             }
         });
     }
@@ -294,7 +303,22 @@ pub async fn connect_vnc(
     };
     let known = known_hosts(&state);
     let (collab, collab_error, collab_error_kind) =
-        match CollabClient::connect(&host, hub_port, &user, password.as_deref(), &known, events).await {
+        match CollabClient::connect(
+            &host,
+            hub_port,
+            &user,
+            password.as_deref(),
+            &known,
+            events,
+            #[cfg(desktop)]
+            state.clipboard.engine.clone(),
+            #[cfg(desktop)]
+            state.clip_media.load(Ordering::Relaxed),
+            #[cfg(desktop)]
+            &label,
+        )
+        .await
+        {
             Ok(c) => (Some(Arc::new(c)), None, None),
             Err(CollabError::NotHub) => {
                 tracing::info!("no collab hub at {}:{}", host, hub_port);
@@ -365,6 +389,108 @@ pub async fn connect_vnc(
         audio_port,
         file_transfer,
     })
+}
+
+/// Which session the person is at (None: the grid, or another program). Only
+/// that one trades pictures and files with this clipboard, so a copy doesn't
+/// go to every host that happens to be connected.
+#[tauri::command]
+pub fn clip_here(sid: Option<u32>, state: State<'_, AppState>) {
+    #[cfg(desktop)]
+    for (id, c) in clip_sessions(&state) {
+        c.clip.set_here(Some(id) == sid);
+    }
+    #[cfg(mobile)]
+    let _ = (sid, state);
+}
+
+/// Turn the Advanced clipboard module on or off, for every session: copying
+/// pictures and files, the history and the log. Off, nothing is kept.
+#[tauri::command]
+pub fn clip_media(on: bool, state: State<'_, AppState>) {
+    state.clip_media.store(on, Ordering::Relaxed);
+    #[cfg(desktop)]
+    state.clipboard.engine.history.keep(collabvnc_clip::Keep { history: on, log: on });
+    #[cfg(desktop)]
+    for (_, c) in clip_sessions(&state) {
+        if !on {
+            c.clip.cancel();
+        }
+        c.clip.set_policy(crate::collab::clip_policy(on));
+    }
+}
+
+/// Stop the copy a session is making.
+#[tauri::command]
+pub fn clip_stop(sid: u32, state: State<'_, AppState>) {
+    #[cfg(desktop)]
+    if let Some(c) = collab_of(&state, sid) {
+        c.clip.cancel();
+    }
+    #[cfg(mobile)]
+    let _ = (sid, state);
+}
+
+/// What the Clipboard panel shows: the history, and what was done with this
+/// computer's clipboard and with the host's of session `sid`.
+#[tauri::command]
+pub async fn clip_history(sid: u32, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    #[cfg(desktop)]
+    {
+        let history = state.clipboard.engine.history.clone();
+        let host = collab_of(&state, sid).map(|c| c.clip.their_log()).unwrap_or_default();
+        // It looks whether copied files are still there.
+        tokio::task::spawn_blocking(move || {
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let items: Vec<serde_json::Value> = history
+                .items()
+                .into_iter()
+                .map(|i| {
+                    let thumb = i.thumb.as_ref().map(|t| format!("data:image/png;base64,{}", b64.encode(t)));
+                    let mut v = serde_json::to_value(&i).unwrap_or_default();
+                    v["thumb"] = serde_json::json!(thumb);
+                    v
+                })
+                .collect();
+            serde_json::json!({ "items": items, "here": history.actions(), "host": host })
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (sid, state);
+        Ok(serde_json::json!({ "items": [], "here": [], "host": [] }))
+    }
+}
+
+/// Copy an item of the history again.
+#[tauri::command]
+pub async fn clip_again(id: u64, state: State<'_, AppState>) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        let engine = state.clipboard.engine.clone();
+        engine.copy_again(id).await
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (id, state);
+        Ok(())
+    }
+}
+
+/// Take one item out of the history, or (no `id`) clear it and the log.
+#[tauri::command]
+pub fn clip_forget(id: Option<u64>, state: State<'_, AppState>) {
+    #[cfg(desktop)]
+    state.clipboard.engine.history.forget(id);
+    #[cfg(mobile)]
+    let _ = (id, state);
+}
+
+#[cfg(desktop)]
+fn clip_sessions(state: &AppState) -> Vec<(u32, Arc<CollabClient>)> {
+    state.sessions.lock().unwrap().iter().filter_map(|(id, h)| Some((*id, h.collab.clone()?))).collect()
 }
 
 /// Trust a server's TLS identity before the first connection: from a pairing

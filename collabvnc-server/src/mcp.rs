@@ -23,7 +23,7 @@
 //! looking at the screen), and nothing here sits on the capture or stream
 //! paths. Tools run on blocking threads, the heavy ones below normal priority.
 
-use crate::clipboard::ClipboardBridge;
+use collabvnc_clip::Engine as Clipboard;
 use crate::host;
 use crate::security::Security;
 use crate::{desktop, Hub, MonitorPos};
@@ -110,7 +110,7 @@ pub struct ScreenParts {
     pub surface: Arc<Mutex<Surface>>,
     pub input: Arc<dyn InputSink>,
     pub view_only: bool,
-    pub clipboard: Arc<ClipboardBridge>,
+    pub clipboard: Arc<Clipboard>,
     /// Where the framebuffer sits on the desktop, to place windows and
     /// controls on the screenshot.
     pub mon_pos: Arc<MonitorPos>,
@@ -1329,7 +1329,7 @@ impl Mcp {
                 if paste {
                     self.check_input()?;
                 }
-                self.screen()?.clipboard.set(t.clone());
+                self.screen()?.clipboard.set_text(t.clone(), "an AI agent");
                 // The clipboard thread sets it; wait until it has, so a paste
                 // doesn't paste what was there before.
                 let mut set = false;

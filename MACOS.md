@@ -290,6 +290,7 @@ Alt+Del is Windows-only on the host side, and a Mac has no equivalent sequence.
 | Latching Ctrl / Alt / Shift | ✓ | ✓ | ✓ |
 | On-screen keyboard | ✓ | ✓ | ✓ |
 | Clipboard sync | ✓ | ✓ | ✓ |
+| Pictures and files on the clipboard, and its history | ✓ | ✓ | text only |
 | Fullscreen | ✓ | ✓ | ✓ |
 | H.264 hardware decode | ✓ | ✓ (VideoToolbox) | — (tiles only) |
 | Hosting: H.264 hardware encode | ✓ (Media Foundation) | ✓ (VideoToolbox) | n/a |

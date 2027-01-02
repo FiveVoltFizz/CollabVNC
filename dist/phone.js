@@ -52,7 +52,7 @@
 
   // ---------- The session bar: a few big buttons, the rest under More ----------
 
-  const KEEP = ['expandCloseBtn', 'oskBtn', 'collabBtn', 'termBtn', 'filesBtn', 'drawModeBtn'];
+  const KEEP = ['expandCloseBtn', 'oskBtn', 'collabBtn', 'termBtn', 'clipBtn', 'filesBtn', 'drawModeBtn'];
   let moreBtn, moreSheet, scrim;
   // Each More row's refresh, run as the sheet opens (what's shown on the bar
   // changes while it's closed, and while the session view was hidden).

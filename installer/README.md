@@ -177,7 +177,7 @@ phone instead.
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds the
 installers on GitHub's Windows and macOS runners, and the Android APK on Linux:
 
-- **Push a version tag** (`v0.0.7-alpha`) to get a **draft pre-release** with
+- **Push a version tag** (`v0.0.9-alpha`) to get a **draft pre-release** with
   the installers attached. Check it, then publish it.
 - **Run it by hand** (Actions → Release installers → Run workflow) to build the
   installers as workflow artifacts only.

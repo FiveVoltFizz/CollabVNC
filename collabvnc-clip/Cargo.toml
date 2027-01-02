@@ -1,0 +1,31 @@
+[package]
+name = "collabvnc-clip"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# The clipboard on computers, for the server and the desktop app alike: text,
+# pictures and files. (Android has its own, text only, in collabvnc-tauri.)
+[dependencies]
+collabvnc-core = { path = "../collabvnc-core" }
+arboard = "3.6"
+png = "0.18"
+sha2 = "0.10"
+base64 = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_DataExchange"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

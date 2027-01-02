@@ -17,7 +17,7 @@ use enigo::{
 };
 use tracing::{error, info, warn};
 
-use crate::clipboard::ClipboardBridge;
+use collabvnc_clip::Engine as Clipboard;
 use crate::MonitorPos;
 
 enum Cmd {
@@ -102,10 +102,10 @@ fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
-/// [`InputSink`] backed by `enigo` (+ clipboard via the [`ClipboardBridge`]).
+/// [`InputSink`] backed by `enigo` (+ clipboard via the [`Clipboard`]).
 pub struct EnigoInput {
     tx: std::sync::mpsc::Sender<Cmd>,
-    clip: Arc<ClipboardBridge>,
+    clip: Arc<Clipboard>,
     /// When the input thread started on the event it's handling ([`now_ms`]),
     /// or 0 while it waits for one.
     busy: Arc<AtomicU64>,
@@ -113,7 +113,7 @@ pub struct EnigoInput {
 }
 
 impl EnigoInput {
-    pub fn spawn(clip: Arc<ClipboardBridge>, mon_pos: Arc<MonitorPos>) -> Self {
+    pub fn spawn(clip: Arc<Clipboard>, mon_pos: Arc<MonitorPos>) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
         let busy = Arc::new(AtomicU64::new(0));
         let thread_busy = busy.clone();
@@ -166,7 +166,7 @@ impl InputSink for EnigoInput {
         self.send(Cmd::Key { client, down, keysym });
     }
     fn clipboard(&self, text: String) {
-        self.clip.set(text);
+        self.clip.set_text(text, "a viewer");
     }
     fn client_gone(&self, client: u64) {
         self.send(Cmd::Gone { client });

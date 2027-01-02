@@ -44,7 +44,7 @@
   },
   "productName": "CollabVNC",
   "mainBinaryName": "CollabVNC",
-  "version": "0.0.7",
+  "version": "0.0.9",
   "identifier": "com.collabvnc.app",
   "plugins": {},
   "app": {

@@ -8,7 +8,7 @@ built-in MCP endpoint.
 CollabVNC is a server that shares a Windows or macOS computer, a desktop app
 for Windows and macOS, and a browser client that needs no install.
 
-![Version](https://img.shields.io/badge/version-alpha%200.0.7-333333)
+![Version](https://img.shields.io/badge/version-alpha%200.0.9-333333)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 > **Alpha.** Expect rough edges. The installers aren't code-signed yet.
@@ -27,7 +27,9 @@ for Windows and macOS, and a browser client that needs no install.
 **Working together**
 - Live cursors for everyone, each in their own colour.
 - Chat, sticky notes, and a whiteboard drawn over the screen.
-- Clipboard sync between viewers and the host.
+- Clipboard sync between viewers and the host: text everywhere, and pictures,
+  files and folders (up to 100 MB at a time) with the desktop app, which also
+  keeps a clipboard history. Turn that off in Settings → Modules.
 - File transfer, in a two-pane window in the desktop app.
 - A terminal on the host for logged-in viewers, when the server allows it.
 - Shows who has been using the computer recently, when you join or when

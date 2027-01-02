@@ -91,6 +91,119 @@ pub struct FileEntry {
     pub modified: Option<i64>,
 }
 
+/// What kind of thing was copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipKind {
+    Picture,
+    Files,
+}
+
+/// One file or folder of a clipboard copy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClipEntry {
+    /// Relative, with `/` between folders. The receiver checks it: never
+    /// trusted as a path.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dir: bool,
+    #[serde(default)]
+    pub size: u64,
+    /// Milliseconds since 1970: as fine as every system keeps, so a copy has
+    /// the same date as what it was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<i64>,
+    /// May be run as a program (macOS and Linux).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exec: bool,
+}
+
+/// Something done with a clipboard, for the people using it: no contents.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClipAction {
+    /// How long ago, in milliseconds (two computers' clocks may differ).
+    pub ago_ms: u64,
+    /// "copied" (at that computer), "received", "sent", "failed", "too_big"
+    /// or "stopped".
+    pub what: String,
+    /// The other side; empty when it was done at that computer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub who: String,
+    /// It was coming to that computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incoming: bool,
+    /// "text", "picture" or "files".
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default)]
+    pub count: u32,
+    /// Bytes; characters for text. 0: not known.
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Copying pictures and files through the clipboard (text goes with the
+/// screen, as VNC's cut text). The same messages both ways. Nothing is sent
+/// to a side that hasn't said Hello, so older versions never see any.
+///
+/// A copy is announced with its name and size only (Offer). The other side
+/// asks for it (Want) and gets Manifest, then every file's bytes end to end
+/// in that order as Data, then End. It answers with Ack as it goes, which is
+/// what keeps the sender from flooding the channel, and Done once the copy is
+/// on its clipboard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ClipMsg {
+    /// What this side takes. Sent again when that changes.
+    /// `log`: and wants to hear what's done with the other's clipboard.
+    Hello {
+        pictures: bool,
+        files: bool,
+        #[serde(default)]
+        log: bool,
+    },
+    /// What was done with this side's clipboard: everything it remembers in
+    /// answer to a Hello, then each new action. Oldest first.
+    Log { items: Vec<ClipAction> },
+    /// The text with this digest (SHA-256) came from a password manager or the
+    /// like: it mustn't be kept in a history.
+    Private { digest: String },
+    Offer {
+        id: String,
+        kind: ClipKind,
+        /// The first item's name.
+        name: String,
+        /// How many items were copied (a folder is one).
+        count: u32,
+        size: u64,
+        /// Tells two copies of the same thing apart from a new one.
+        digest: String,
+        /// Why it can't be copied (too big, unreadable). Nothing to ask for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+    },
+    Want { id: String },
+    Manifest { id: String, entries: Vec<ClipEntry> },
+    /// Base64.
+    Data { id: String, data: String },
+    End {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Ack { id: String, received: u64 },
+    Done {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Either side: the offer is out of date, or the copy was stopped.
+    Cancel { id: String },
+}
+
 /// Client → server messages.
 ///
 /// File-transfer messages are point-to-point between a client and the host
@@ -193,6 +306,9 @@ pub enum ClientMsg {
     /// Ask who has used the computer recently: the server replies `InUse`
     /// to this client.
     WhoIsUsing,
+
+    /// Pictures and files on the clipboard.
+    Clip { msg: ClipMsg },
 }
 
 /// Someone who has used the shared computer's mouse or keyboard recently.
@@ -404,4 +520,8 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<(u16, u16, u16, u16)>,
     },
+
+    /// Pictures and files on the clipboard (to one client, once it has said
+    /// `ClipMsg::Hello`).
+    Clip { msg: ClipMsg },
 }

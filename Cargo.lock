@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-cli"
-version = "0.0.7"
+version = "0.0.9"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -511,8 +511,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "collabvnc-clip"
+version = "0.0.9"
+dependencies = [
+ "arboard",
+ "base64 0.21.7",
+ "collabvnc-core",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "png",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "collabvnc-core"
-version = "0.0.7"
+version = "0.0.9"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -533,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-relay"
-version = "0.0.7"
+version = "0.0.9"
 dependencies = [
  "anyhow",
  "axum",
@@ -551,12 +570,13 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-server"
-version = "0.0.7"
+version = "0.0.9"
 dependencies = [
  "anyhow",
  "arboard",
  "base64 0.21.7",
  "block2 0.6.2",
+ "collabvnc-clip",
  "collabvnc-core",
  "collabvnc-vnc",
  "dispatch2",
@@ -597,11 +617,11 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-tauri"
-version = "0.0.7"
+version = "0.0.9"
 dependencies = [
  "anyhow",
- "arboard",
  "base64 0.21.7",
+ "collabvnc-clip",
  "collabvnc-core",
  "collabvnc-relay",
  "collabvnc-vnc",
@@ -626,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-tray"
-version = "0.0.7"
+version = "0.0.9"
 dependencies = [
  "anyhow",
  "dispatch2",
@@ -639,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "collabvnc-vnc"
-version = "0.0.7"
+version = "0.0.9"
 dependencies = [
  "anyhow",
  "collabvnc-core",

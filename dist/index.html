@@ -169,6 +169,11 @@
       <svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM7 9l3 3-3 3M12 15h5"/></svg>
       Terminal
     </button>
+    <!-- Likewise the Advanced clipboard -->
+    <button class="btn btn-ghost" id="clipBtn" title="What has been copied here and on the host" hidden>
+      <svg viewBox="0 0 24 24"><path d="M9 4h6v3H9zM9 5H6v15h12V5h-3M9 12h6M9 16h4"/></svg>
+      Clipboard
+    </button>
     <!-- File transfer: its own module and button, apart from Collaboration -->
     <button class="btn btn-ghost" id="filesBtn" title="Files — send files to the host and fetch them from it" hidden>
       <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
@@ -236,6 +241,7 @@
         <button class="tab active" data-tab="chat">Chat</button>
         <button class="tab" data-tab="notes">Notes <span class="count-badge" id="noteCount" hidden>0</span></button>
         <button class="tab" data-tab="term" id="termTab" hidden title="A terminal on the host (this server allows commands)">Terminal</button>
+        <button class="tab" data-tab="clip" id="clipTab" hidden title="What has been copied here and on the host">Clipboard</button>
         <button class="sidebar-hide" id="sidebarHideBtn" title="Hide the panel" aria-label="Hide the panel">
           <svg viewBox="0 0 24 24"><path d="M6 6l6 6-6 6M12 6l6 6-6 6"/></svg>
         </button>
@@ -267,6 +273,17 @@
         </div>
         <div class="term-box" id="termBox"></div>
         <div class="panel-footer-hint">Runs as the server's user. Everyone in the session is told when a terminal opens.</div>
+      </div>
+      <div class="tab-panel" id="panelClip" hidden>
+        <div class="clip-head">
+          <div class="clip-views" role="tablist" aria-label="Clipboard view">
+            <button class="active" data-view="history" role="tab" aria-selected="true">History</button>
+            <button data-view="activity" role="tab" aria-selected="false">Activity</button>
+          </div>
+          <button class="btn btn-ghost" id="clipClearBtn" title="Forget the history and this computer's activity">Clear</button>
+        </div>
+        <div class="clip-list" id="clipList"></div>
+        <div class="panel-footer-hint" id="clipHint"></div>
       </div>
     </aside>
 

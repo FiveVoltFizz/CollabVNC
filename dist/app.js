@@ -1138,12 +1138,14 @@ async function connectConn(connId, quiet = false) {
       collabPort: conn.collab_port || null,
       name: userName || 'Guest',
       browserDecode: canBrowserDecode,
+      label: conn.label || null, // what the clipboard history calls it
     });
     const s = live.get(connId);
     if (!s) { invoke('disconnect_vnc', { sid: res.sid }).catch(() => {}); return; }
     s.sid = res.sid;
     s.inUse = undefined; // who's using the host: not heard yet
     s.status = 'connected';
+    clipHere(); // the open session, back on a new connection
     s.fbW = res.width;
     s.fbH = res.height;
     s.collab = !!res.collab;
@@ -1780,6 +1782,7 @@ function openExpand(connId) {
 
   releaseHostInput(); // nothing held carries over from another session
   expandedConn = connId;
+  clipHere();
   $('expandTitle').textContent = (conn.label || conn.host) + '  ·  ' + conn.host + ':' + conn.port;
   $('expandDot').className = 'status-dot connected';
   $('expandView').hidden = false;
@@ -1858,6 +1861,7 @@ function closeExpand() {
   oskReleaseMods();
   releaseHostInput();
   expandedConn = null;
+  clipHere();
   closeFtWindow();
   if (isFullscreen()) { setOsFullscreen(false).catch(() => {}); applyFullscreenUI(false); }
   stopVideo();
@@ -4002,7 +4006,7 @@ function setCollabAvailable(available) {
   if (noteMode) setNoteMode(false);
   if (drawMode) setDrawMode(false);
   // The terminal and the files aren't Collaboration: their tabs stay.
-  if (collabHub && sidebarOpen() && activeSidebarTab() === 'term' && terminalAvailable()) return;
+  if (collabHub && sidebarOpen() && ownTab(activeSidebarTab()) && tabAvailable(activeSidebarTab())) return;
   closeSidePanel();
 }
 function closeSidePanel() {
@@ -4023,11 +4027,20 @@ function terminalAvailable() {
   const s = expandedSession();
   return !!(s && s.commands) && CollabModules.enabled('terminal');
 }
+// The Advanced clipboard module's tab, the same way.
+function clipAvailable() { return collabHub && CollabModules.enabled('clipboard'); }
+// Tabs that aren't Collaboration's, and so stay without it.
+function ownTab(name) { return name === 'term' || name === 'clip'; }
+function tabAvailable(name) {
+  return name === 'term' ? terminalAvailable() : name === 'clip' ? clipAvailable() : !collabOff;
+}
 function updateTermUI() {
-  const avail = terminalAvailable();
-  $('termTab').hidden = !avail;
-  $('termBtn').hidden = !(avail && collabHub && !CollabModules.enabled('collab'));
-  if (!avail && activeSidebarTab() === 'term') {
+  const noCollab = collabHub && !CollabModules.enabled('collab');
+  $('termTab').hidden = !terminalAvailable();
+  $('termBtn').hidden = !(terminalAvailable() && noCollab);
+  $('clipTab').hidden = !clipAvailable();
+  $('clipBtn').hidden = !(clipAvailable() && noCollab);
+  if (ownTab(activeSidebarTab()) && !tabAvailable(activeSidebarTab())) {
     if (collabOff) closeSidePanel();
     else activateSidebarTab('chat');
   }
@@ -4042,7 +4055,8 @@ function syncPanelButtons() {
   const open = sidebarOpen(), tab = activeSidebarTab();
   $('termBtn').classList.toggle('active', open && tab === 'term');
   $('filesBtn').classList.toggle('active', !$('ftWindowModal').hidden);
-  $('collabBtn').classList.toggle('active', open && tab !== 'term');
+  $('clipBtn').classList.toggle('active', open && tab === 'clip');
+  $('collabBtn').classList.toggle('active', open && !ownTab(tab));
 }
 // ---------- Settings: turn modules on or off (see modules.js) ----------
 let settingsPane = 'appearance';
@@ -4131,6 +4145,7 @@ function wireSettings() {
   });
   // What switching a module does to the open session, straight away.
   CollabModules.onChange((id, on) => {
+    if (id === 'clipboard') { invoke('clip_media', { on }).catch(() => {}); updateTermUI(); }
     const conn = expandedConn ? findConn(expandedConn) : null;
     const s = expandedSession();
     if (id === 'video') {
@@ -4154,9 +4169,10 @@ function toggleFilesPanel() {
   else openFtWindow();
 }
 
-function toggleTermPanel() {
-  if (sidebarOpen() && activeSidebarTab() === 'term') { setLayoutScaled(false); updateTermUI(); return; }
-  activateSidebarTab('term');
+function toggleTermPanel() { toggleOwnTab('term'); }
+function toggleOwnTab(name) {
+  if (sidebarOpen() && activeSidebarTab() === name) { setLayoutScaled(false); updateTermUI(); return; }
+  activateSidebarTab(name);
   if (!sidebarOpen()) setLayoutScaled(true);
   updateTermUI();
 }
@@ -4740,9 +4756,11 @@ function activateSidebarTab(name) {
   $('panelChat').hidden = name !== 'chat';
   $('panelNotes').hidden = name !== 'notes';
   $('panelTerm').hidden = name !== 'term';
+  $('panelClip').hidden = name !== 'clip';
   $('sidebar').classList.toggle('wide', name === 'term');
   document.body.classList.toggle('sidebar-wide', name === 'term');
   if (name === 'term') termOpenPanel();
+  if (name === 'clip') clipRender();
   syncPanelButtons();
 }
 
@@ -4802,6 +4820,8 @@ function termListen() {
     const conn = findConn(connIdForSid(p.sid));
     toast((conn ? (conn.label || conn.host) + ': ' : '') + p.user + ' ' + p.what);
   });
+  ev.listen('clipboard-copy', (e) => clipCopy(e.payload));
+  ev.listen('clipboard-history', clipRender);
   // An AI agent's pointer, or the control it works, on a host.
   ev.listen('agent-pointer', (e) => {
     const s = expandedSession();
@@ -4813,6 +4833,212 @@ function termListen() {
     if (connId != null) inUseUpdate(connId, e.payload);
   });
 }
+
+// ---- Pictures and files on the clipboard ----
+// The app copies them by itself, to and from the host whose session is open
+// while this window is in front; the page says which that is, and shows how a
+// copy is getting on.
+
+const clipToasts = new Map(); // copy id -> { timer, el }
+let clipSid;
+
+function clipHere() {
+  const s = expandedSession();
+  const sid = s && s.status === 'connected' && document.hasFocus() ? s.sid : null;
+  if (sid === clipSid) return;
+  clipSid = sid;
+  invoke('clip_here', { sid }).catch(() => {});
+}
+
+function clipCopy(p) {
+  const conn = findConn(connIdForSid(p.sid));
+  const host = conn ? (conn.label || conn.host) : 'the host';
+  const what = p.kind === 'picture' ? 'the picture'
+    : p.count > 1 ? p.count + ' items' : '“' + p.name + '”';
+  const What = what[0].toUpperCase() + what.slice(1);
+  const c = clipToasts.get(p.id);
+
+  if (p.phase === 'copying') {
+    if (!c) {
+      // Most copies are done before there's anything worth showing.
+      const n = { el: null, moved: p.moved };
+      n.timer = setTimeout(() => { n.el = clipToast(p, what, host); n.show(); }, 600);
+      n.show = () => {
+        if (n.el) n.el.querySelector('.toast-bar i').style.width = Math.round(100 * n.moved / (p.size || 1)) + '%';
+      };
+      clipToasts.set(p.id, n);
+    } else {
+      c.moved = p.moved;
+      c.show();
+    }
+    return;
+  }
+
+  const shown = c && c.el;
+  if (c) { clearTimeout(c.timer); if (c.el) c.el.remove(); clipToasts.delete(p.id); }
+  if (p.phase === 'ready') {
+    // A picture that went at once needs no more said about it than text does.
+    if (shown || p.kind === 'files') {
+      toast(What + (p.count > 1 ? ' are' : ' is') + ' ready to paste ' + (p.incoming ? 'here' : 'on ' + host), 'success');
+    }
+  } else if (p.phase === 'too_big') {
+    toastAction(What + (p.count > 1 ? ' are' : ' is') + ' too big to copy and paste (100 MB at most). ' +
+      'Use the Files window instead.', 'OK', () => {}, null, false, 'clip-' + p.sid);
+  } else if (p.phase === 'failed') {
+    toast("Couldn't copy " + what + (p.error ? ': ' + p.error : ''), 'error', 6000);
+  }
+}
+
+function clipToast(p, what, host) {
+  const t = document.createElement('div');
+  t.className = 'toast has-action';
+  const text = document.createElement('span');
+  text.textContent = 'Copying ' + what + (p.incoming ? ' from ' : ' to ') + host + ' (' + fmtSize(p.size) + ')';
+  const bar = document.createElement('span');
+  bar.className = 'toast-bar';
+  bar.appendChild(document.createElement('i'));
+  const stop = document.createElement('button');
+  stop.className = 'toast-action';
+  stop.textContent = 'Stop';
+  stop.addEventListener('click', () => invoke('clip_stop', { sid: p.sid }).catch(() => {}));
+  t.append(text, bar, stop);
+  $('toastRegion').appendChild(t);
+  return t;
+}
+
+// The Clipboard tab: what was copied, to copy again, and what was done with
+// the clipboard here and on the host (the host tells us; never the contents).
+let clipView = 'history';
+let clipDrawn = ''; // what's on show, so that nothing is redrawn for nothing
+
+function clipAgo(ms) {
+  const s = Math.round(ms / 1000);
+  if (s < 5) return 'just now';
+  if (s < 60) return s + ' s ago';
+  const m = Math.round(s / 60);
+  return m < 60 ? m + ' min ago' : Math.round(m / 60) + ' h ago';
+}
+
+function clipCount(n, one) { return n.toLocaleString() + ' ' + one + (n === 1 ? '' : 's'); }
+
+async function clipRender() {
+  const s = expandedSession();
+  if (!s || $('panelClip').hidden || !clipAvailable()) return;
+  let r;
+  try { r = await invoke('clip_history', { sid: s.sid }); } catch (_) { return; }
+  if (!r || expandedSession() !== s) return;
+  const conn = findConn(expandedConn);
+  const host = conn ? (conn.label || conn.host) : 'the host';
+  const list = $('clipList');
+  const rows = clipView === 'history'
+    ? r.items.map(clipHistoryRow)
+    : r.here.map((a) => clipActivityRow(a, 'This computer'))
+      .concat(r.host.map((a) => clipActivityRow(a, host)))
+      .sort((a, b) => a.ago - b.ago);
+  $('clipHint').textContent = clipView === 'history'
+    ? 'Copy puts it on the clipboard here and on the host. Kept until the app closes; passwords copied from a password manager are left out.'
+    : 'What was copied, sent and received, here and on ' + host + '. Only names and sizes, never the contents.';
+  const drawn = clipView + rows.map((x) => x.el.outerHTML).join('');
+  if (drawn === clipDrawn) return;
+  clipDrawn = drawn;
+  const top = list.scrollTop;
+  list.replaceChildren(...rows.map((x) => x.el));
+  if (!rows.length) {
+    const p = document.createElement('div');
+    p.className = 'chat-empty';
+    p.textContent = clipView === 'history' ? 'Nothing copied yet' : 'Nothing has happened yet';
+    list.append(p);
+  }
+  list.scrollTop = top;
+}
+
+function clipHistoryRow(i) {
+  const el = document.createElement('div');
+  el.className = 'clip-item' + (i.gone ? ' gone' : '');
+  const what = document.createElement('div');
+  what.className = 'clip-what ' + i.kind;
+  const about = [];
+  if (i.kind === 'text') {
+    what.textContent = i.text;
+    if (i.chars > i.text.length) about.push(clipCount(i.chars, 'character'));
+  } else if (i.kind === 'picture') {
+    if (i.thumb) {
+      const img = document.createElement('img');
+      img.src = i.thumb;
+      img.alt = 'The copied picture';
+      what.append(img);
+    } else {
+      what.textContent = 'Picture';
+    }
+    if (i.width) about.push(i.width + ' × ' + i.height);
+  } else {
+    what.textContent = i.names.slice(0, 3).join(', ') + (i.count > 3 ? ' and ' + (i.count - 3) + ' more' : '');
+    what.title = i.names.join('\n');
+    if (i.size) about.push(fmtSize(i.size));
+  }
+  about.unshift(i.from ? 'from ' + i.from : 'copied here');
+  about.push(i.gone ? 'no longer there' : clipAgo(i.ago_ms));
+  const meta = document.createElement('div');
+  meta.className = 'clip-meta';
+  const said = document.createElement('span');
+  said.textContent = about.join(' · ');
+  const copy = document.createElement('button');
+  copy.textContent = 'Copy';
+  copy.disabled = i.gone;
+  copy.addEventListener('click', () => {
+    invoke('clip_again', { id: i.id }).then(() => toast('Copied'), (e) => toast("Couldn't copy it: " + e, 'error'));
+  });
+  const x = document.createElement('button');
+  x.textContent = '×';
+  x.title = 'Take it out of the history';
+  x.setAttribute('aria-label', x.title);
+  x.addEventListener('click', () => invoke('clip_forget', { id: i.id }).catch(() => {}));
+  meta.append(said, copy, x);
+  el.append(what, meta);
+  return { el, ago: i.ago_ms };
+}
+
+function clipActivityRow(a, where) {
+  const what = a.kind === 'text' ? 'text (' + clipCount(a.size, 'character') + ')'
+    : a.kind === 'picture' ? 'a picture'
+      : a.count > 1 ? '“' + a.name + '” and ' + (a.count - 1) + ' more' : '“' + a.name + '”';
+  const way = a.who ? (a.incoming ? ' from ' : ' to ') + a.who : '';
+  const size = a.kind !== 'text' && a.size ? ', ' + fmtSize(a.size) : '';
+  const said = {
+    copied: 'Copied ' + what + size,
+    received: 'Received ' + what + way + size,
+    sent: 'Sent ' + what + way + size,
+    stopped: 'Stopped copying ' + what + way,
+    too_big: 'Too big to copy: ' + what + way,
+    failed: "Couldn't copy " + what + way + (a.error ? ': ' + a.error : ''),
+  }[a.what];
+  const el = document.createElement('div');
+  el.className = 'clip-act' + (a.what === 'failed' ? ' bad' : '');
+  el.textContent = said || a.what;
+  const small = document.createElement('small');
+  small.textContent = where + ' · ' + clipAgo(a.ago_ms);
+  el.append(small);
+  return { el, ago: a.ago_ms };
+}
+
+function clipPanelInit() {
+  for (const b of document.querySelectorAll('.clip-views button')) {
+    b.addEventListener('click', () => {
+      clipView = b.dataset.view;
+      for (const o of document.querySelectorAll('.clip-views button')) {
+        o.classList.toggle('active', o === b);
+        o.setAttribute('aria-selected', o === b);
+      }
+      clipRender();
+    });
+  }
+  $('clipClearBtn').addEventListener('click', () => invoke('clip_forget', { id: null }).catch(() => {}));
+  // The "min ago"s, while they're on show.
+  setInterval(() => { if (!document.hidden) clipRender(); }, 30000);
+}
+
+window.addEventListener('focus', clipHere);
+window.addEventListener('blur', clipHere);
 
 // ---- Who's using a host ----
 // The server says who has used the host's mouse or keyboard in the last few
@@ -5920,6 +6146,8 @@ document.addEventListener('DOMContentLoaded', () => {
   $('drawModeBtn').addEventListener('click', () => setDrawMode(!drawMode));
   $('collabBtn').addEventListener('click', () => setLayoutScaled(!sidebarOpen()));
   $('termBtn').addEventListener('click', toggleTermPanel);
+  $('clipBtn').addEventListener('click', () => toggleOwnTab('clip'));
+  clipPanelInit();
   $('filesBtn').addEventListener('click', toggleFilesPanel);
   wireFtWindow();
   wireSettings();
@@ -6034,6 +6262,7 @@ document.addEventListener('DOMContentLoaded', () => {
   (function tryBridge() {
     if (findTauriBridge()) {
       log('Tauri bridge ready');
+      invoke('clip_media', { on: CollabModules.enabled('clipboard') }).catch(() => {});
       showVersion();
       loadAccountName();
       loadThemes();

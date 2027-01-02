@@ -133,15 +133,28 @@ pub fn run() {
     builder
         .setup(|app| {
             crate::clipboard::attach(app.handle());
-            let state = AppState::new();
-            if let Ok(dir) = app.path().app_data_dir() {
-                let _ = std::fs::create_dir_all(&dir);
-                *state.data_dir.lock().unwrap() = Some(dir);
+            let dir = app.path().app_data_dir().ok();
+            if let Some(dir) = &dir {
+                let _ = std::fs::create_dir_all(dir);
             }
+            let state = AppState::new(dir);
             #[cfg(mobile)]
             if let Ok(dir) = app.path().download_dir() {
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = crate::commands::PHONE_DOWNLOADS.set(dir);
+            }
+            // The Clipboard panel follows the history.
+            #[cfg(desktop)]
+            {
+                let mut changes = state.clipboard.engine.history.changes();
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    while changes.changed().await.is_ok() {
+                        let _ = tauri::Emitter::emit(&app, "clipboard-history", ());
+                        // Several at once, shown once.
+                        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    }
+                });
             }
             app.manage(state);
             if let Some(window) = app.get_webview_window("main") {
@@ -193,6 +206,12 @@ pub fn run() {
             send_key,
             who_is_using,
             set_tiles_paused,
+            clip_here,
+            clip_media,
+            clip_stop,
+            clip_history,
+            clip_again,
+            clip_forget,
             ping,
             list_workspaces,
             save_workspaces,

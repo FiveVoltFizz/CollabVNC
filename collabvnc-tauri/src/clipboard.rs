@@ -1,33 +1,49 @@
-//! Local OS clipboard bridge for the client. Mirrors the server's:
-//! `arboard` (desktop) or Tauri's clipboard plugin (Android) on a dedicated thread, polling for local changes (published on a
-//! `watch`) and accepting remote text to set the local clipboard.
+//! Local OS clipboard bridge for the client: changes to its text are published
+//! on a `watch`, and remote text is put on it. On desktop it's the shared
+//! engine (`collabvnc-clip`), which also copies pictures and files; on Android
+//! Tauri's clipboard plugin on a dedicated thread, text only.
 
-use std::sync::mpsc::{Receiver, Sender};
+use std::path::Path;
 use std::sync::Arc;
+#[cfg(mobile)]
+use std::sync::mpsc::{Receiver, Sender};
+#[cfg(mobile)]
 use std::time::Duration;
-
 use tokio::sync::watch;
-#[cfg(desktop)]
-use std::sync::mpsc::RecvTimeoutError;
-#[cfg(desktop)]
-use tracing::warn;
+#[cfg(mobile)]
 use tracing::info;
 
 pub struct ClipboardBridge {
+    #[cfg(mobile)]
     set_tx: Sender<String>,
+    #[cfg(desktop)]
+    pub engine: Arc<collabvnc_clip::Engine>,
 }
 
 impl ClipboardBridge {
-    pub fn start() -> (Arc<ClipboardBridge>, watch::Receiver<String>) {
+    /// `data`: the app's own folder, where files copied from a host are kept
+    /// while they can be pasted.
+    #[cfg(desktop)]
+    pub fn start(data: &Path) -> (Arc<ClipboardBridge>, watch::Receiver<String>) {
+        let (engine, text) = collabvnc_clip::Engine::start(&data.join("clipboard"), false);
+        (Arc::new(ClipboardBridge { engine }), text)
+    }
+
+    #[cfg(mobile)]
+    pub fn start(_data: &Path) -> (Arc<ClipboardBridge>, watch::Receiver<String>) {
         let (watch_tx, watch_rx) = watch::channel(String::new());
         let (set_tx, set_rx) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || clip_thread(watch_tx, set_rx));
         (Arc::new(ClipboardBridge { set_tx }), watch_rx)
     }
 
-    /// Set the local clipboard to text received from the remote (ServerCutText).
-    pub fn set(&self, text: String) {
-        let _ = self.set_tx.send(text);
+    /// Set the local clipboard to text received from the remote
+    /// (ServerCutText), which is `from`.
+    pub fn set(&self, text: String, from: &str) {
+        #[cfg(mobile)]
+        let _ = (self.set_tx.send(text), from);
+        #[cfg(desktop)]
+        self.engine.set_text(text, from);
     }
 }
 
@@ -69,38 +85,6 @@ fn clip_thread(watch_tx: watch::Sender<String>, set_rx: Receiver<String>) {
             }
             Err(RecvTimeoutError::Timeout) => {
                 if let Some(cur) = read() {
-                    if cur != last {
-                        last = cur.clone();
-                        let _ = watch_tx.send(cur);
-                    }
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-    }
-}
-
-#[cfg(desktop)]
-fn clip_thread(watch_tx: watch::Sender<String>, set_rx: Receiver<String>) {
-    let mut cb = match arboard::Clipboard::new() {
-        Ok(c) => c,
-        Err(e) => {
-            warn!("clipboard unavailable: {}", e);
-            return;
-        }
-    };
-    info!("clipboard sync started");
-    let mut last = cb.get_text().unwrap_or_default();
-
-    loop {
-        match set_rx.recv_timeout(Duration::from_millis(400)) {
-            Ok(text) => {
-                if text != last && cb.set_text(text.clone()).is_ok() {
-                    last = text; // don't echo this back out as a "local change"
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                if let Ok(cur) = cb.get_text() {
                     if cur != last {
                         last = cur.clone();
                         let _ = watch_tx.send(cur);

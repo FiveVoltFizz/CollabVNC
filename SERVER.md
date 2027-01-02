@@ -132,6 +132,31 @@ terminal opened, is written to `audit.log` in the data folder and announced to
 everyone in the session. Without a password nobody can use them, people or
 agents: anyone who can reach the computer could run programs on it.
 
+### The clipboard: text, pictures and files
+
+Text copied on this computer goes to everyone viewing it, and text they copy
+comes here. With the desktop app, so do pictures, files and folders, up to
+100 MB and 5,000 files at a time:
+
+- They go over the encrypted collaboration channel. Only the name and size are
+  announced; the app fetches the contents while that session is open and its
+  window is in front.
+- Files need file transfer, so `--no-file-transfer` stops them both ways.
+  Pictures still go, as text does. `--view-only` takes nothing from viewers.
+- Files that arrive are kept in `clipboard` in the data folder, where they're
+  pasted from. The last three copies stay; older ones are deleted.
+- A viewer on this same computer, or through an SSH tunnel to it, gets text
+  only: the server takes it for the same clipboard.
+- Links inside a copied folder are left out.
+
+The server also remembers the last 100 things done with this clipboard, and
+shows them to those viewers in the app's Clipboard tab: what was copied, sent or
+received, by whom, and how big, never the contents. It's in memory only. Text a
+password manager marks as private is copied but kept in no list.
+
+Viewers turn all of it off for themselves in **Settings → Modules → Advanced
+clipboard**; text is still copied.
+
 ### AI agents: `--mcp`
 
 The server itself is an MCP server, at `http://<host>:8080/mcp` (the browser

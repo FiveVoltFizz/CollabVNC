@@ -44,8 +44,16 @@
       clients: ['app', 'web'],
     },
     {
-      id: 'video',
-      name: 'HD video (H.264)',
+      id: 'clipboard',
+      name: 'Advanced clipboard',
+      description: 'Copy pictures, files and folders here and paste them on the host, or the other way ' +
+        'round, up to 100 MB at a time (files only where the host allows file transfer). A Clipboard tab ' +
+        'in the side panel shows what you copied, to copy again, and what was done with the clipboard here ' +
+        'and on the host. The history is forgotten when the app closes. Off, only text is copied.',
+      clients: ['app'],
+    },
+    {
+      id: 'video',      name: 'HD video (H.264)',
       description: 'A hardware-decoded video stream for the open session: smoother motion and less ' +
         'network use. Off, the screen arrives as image tiles instead, which can help on a PC ' +
         "whose video decoder misbehaves.",
@@ -251,7 +259,9 @@
         'Open a session with a CollabVNC server to see the modules on that computer, such as AI agents (MCP).');
   }
 
-  for (const m of BUILT_IN) register(m);
+  // The phone app copies text only.
+  const phone = /Android/i.test(navigator.userAgent);
+  for (const m of BUILT_IN) if (!(phone && m.id === 'clipboard')) register(m);
 
   global.CollabModules = { API_VERSION, register, enabled, setEnabled, bind, onChange, list, renderList };
 })(window);

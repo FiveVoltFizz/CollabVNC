@@ -32,7 +32,6 @@ use macos as capture;
 #[cfg(windows)]
 mod win;
 mod announce;
-mod clipboard;
 mod desktop;
 mod exec;
 mod host;
@@ -62,7 +61,7 @@ use base64::Engine;
 use collabvnc_core::auth;
 use collabvnc_core::collab_conn::BoxIo;
 use collabvnc_core::collab_wire::{
-    ClientMsg, CollabChatMsg, CollabNote, CollabStroke, FileEntry, MonitorRect, ServerMsg, VideoPresetInfo,
+    ClientMsg, ClipMsg, CollabChatMsg, CollabNote, CollabStroke, FileEntry, MonitorRect, ServerMsg, VideoPresetInfo,
 };
 use collabvnc_vnc::{serve_vnc, InputSink, NullInput, ServeOpts, Surface};
 use serde::{Deserialize, Serialize};
@@ -177,6 +176,14 @@ struct Hub {
     audio_port: AtomicU32,
     /// Whether MCP's endpoint for AI agents answers (switchable live).
     mcp: Arc<mcp::McpSwitch>,
+    /// This computer's clipboard, for copying pictures and files. Never set in
+    /// proxy mode: the clipboard is the upstream server's.
+    clip: std::sync::OnceLock<ClipHost>,
+}
+
+struct ClipHost {
+    engine: Arc<collabvnc_clip::Engine>,
+    view_only: bool,
 }
 
 /// An agent counts as working (shown with the people connected) until it has
@@ -240,7 +247,45 @@ impl Hub {
             agents: Mutex::new(HashMap::new()),
             audio_port: AtomicU32::new(0),
             mcp,
+            clip: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Start copying pictures and files with a viewer that says it can. As
+    /// with text, a view-only server takes nothing. Files need file transfer.
+    fn clip_peer(&self, who: String, ptx: &mpsc::UnboundedSender<String>) -> Option<Arc<collabvnc_clip::Peer>> {
+        let c = self.clip.get()?;
+        let policy = collabvnc_clip::Policy {
+            send_pictures: true,
+            send_files: self.file_transfer,
+            take_pictures: !c.view_only,
+            take_files: self.file_transfer && !c.view_only,
+            want_log: false,
+            show_log: true,
+        };
+        let ptx = ptx.clone();
+        Some(collabvnc_clip::Peer::new(
+            c.engine.clone(),
+            &who.clone(),
+            policy,
+            true,
+            Box::new(move |msg| {
+                let _ = ptx.send(to_line(&ServerMsg::Clip { msg }));
+            }),
+            Box::new(move |e| {
+                if e.phase != "copying" {
+                    info!(
+                        "clipboard: {} {} {}: {} ({} bytes){}",
+                        e.phase,
+                        if e.incoming { "from" } else { "to" },
+                        who,
+                        e.name,
+                        e.size,
+                        e.error.map(|e| format!(": {}", e)).unwrap_or_default()
+                    );
+                }
+            }),
+        ))
     }
 
     /// Add a chat message (stamped, saved) and send it to everyone.
@@ -443,6 +488,9 @@ impl Hub {
 /// (older clients, and the browser bridge on this computer).
 async fn accept_collab(stream: TcpStream, peer: SocketAddr, hub: Arc<Hub>) -> Result<()> {
     stream.set_nodelay(true).ok();
+    // A viewer on this very computer: the clipboard is already the same one,
+    // and copying it onto itself would never end.
+    let same = stream.local_addr().is_ok_and(|a| a.ip() == peer.ip()) && !collabvnc_clip::is_fake();
     let mut first = [0u8; 1];
     let hello = tokio::time::timeout(std::time::Duration::from_millis(400), stream.peek(&mut first)).await;
     let wants_tls = matches!(hello, Ok(Ok(1))) && first[0] == 0x16;
@@ -457,7 +505,7 @@ async fn accept_collab(stream: TcpStream, peer: SocketAddr, hub: Arc<Hub>) -> Re
         // skipped, and it falls back to plain text when it gets a Sync.
         _ => Box::new(stream),
     };
-    handle_collab_client(io, peer, wants_tls && hub.security.tls.is_some(), hub).await
+    handle_collab_client(io, peer, wants_tls && hub.security.tls.is_some(), same, hub).await
 }
 
 async fn write_line<W: tokio::io::AsyncWrite + Unpin>(w: &mut W, msg: &ServerMsg) -> Result<()> {
@@ -530,7 +578,7 @@ where
 }
 
 /// One connected collab client.
-async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: Arc<Hub>) -> Result<()> {
+async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, same: bool, hub: Arc<Hub>) -> Result<()> {
     let peer = peer_addr.to_string();
     let (read_half, mut writer) = tokio::io::split(io);
     let mut lines = BufReader::new(read_half).lines();
@@ -583,6 +631,8 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
     }
     // Commands and terminals this connection starts; stopped when it closes.
     let mut jobs = exec::Jobs::default();
+    // Pictures and files on the clipboard, once this client says it can.
+    let mut clip_peer: Option<Arc<collabvnc_clip::Peer>> = None;
 
     let hub_for_writer = hub.clone();
     let writer_task = tokio::spawn(async move {
@@ -786,6 +836,20 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
                 uploads.remove(&transfer_id); // drop the handle; partial file remains
             }
 
+            // ---- Pictures and files on the clipboard ----
+            ClientMsg::Clip { msg } => {
+                let hello = clip_peer.is_none() && matches!(msg, ClipMsg::Hello { .. });
+                if hello && !same {
+                    clip_peer = hub.clip_peer(hub.name_of(cid), &ptx);
+                }
+                if let Some(p) = &clip_peer {
+                    p.handle(msg);
+                    if hello {
+                        p.hello();
+                    }
+                }
+            }
+
             // Only answered before the login; harmless after it.
             ClientMsg::Auth { .. } | ClientMsg::Via { .. } => {}
 
@@ -828,6 +892,9 @@ async fn handle_collab_client(io: BoxIo, peer_addr: SocketAddr, tls: bool, hub: 
 
     // Disconnect cleanup
     jobs.stop_all();
+    if let Some(p) = clip_peer {
+        p.cancel();
+    }
     let left = hub.users.lock().unwrap().remove(&cid);
     if left.is_some() {
         hub.broadcast(&hub.presence_msg());
@@ -1717,7 +1784,10 @@ async fn main() -> Result<()> {
         );
 
         // Shared OS clipboard bridge (host ↔ clients).
-        let (clip_bridge, clip_rx) = clipboard::ClipboardBridge::start();
+        let (clip_bridge, clip_rx) = collabvnc_clip::Engine::start(&args.data_dir.join("clipboard"), true);
+        // What's done with it, for viewers to see; never what was copied.
+        clip_bridge.history.keep(collabvnc_clip::Keep { history: false, log: true });
+        let _ = hub.clip.set(ClipHost { engine: clip_bridge.clone(), view_only: args.view_only });
 
         let input: Arc<dyn InputSink> = if args.view_only {
             Arc::new(NullInput)

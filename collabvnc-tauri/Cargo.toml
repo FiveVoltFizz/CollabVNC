@@ -32,9 +32,10 @@ gethostname = "1"
 # Finds CollabVNC servers on the local network for the Add form.
 mdns-sd = "0.23"
 
-# The system clipboard: arboard on desktop, Tauri's plugin on Android.
+# The system clipboard: our own crate on desktop, which does pictures and files
+# too, and Tauri's plugin on Android.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-arboard = "3"
+collabvnc-clip = { path = "../collabvnc-clip" }
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-clipboard-manager = "2"

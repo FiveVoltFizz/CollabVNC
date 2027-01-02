@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 collabvnc-core = { path = "../collabvnc-core" }
 collabvnc-vnc = { path = "../collabvnc-vnc" }
+collabvnc-clip = { path = "../collabvnc-clip" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

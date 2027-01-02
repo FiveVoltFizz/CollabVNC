@@ -18,7 +18,7 @@ use collabvnc_vnc::{encode_web_update, snapshot_update, InputClient, InputSink, 
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 
-use crate::clipboard::ClipboardBridge;
+use collabvnc_clip::Engine as Clipboard;
 use crate::security::Security;
 use crate::MonitorPos;
 use collabvnc_core::auth;
@@ -88,7 +88,7 @@ pub async fn start_web(
     surface: Arc<Mutex<Surface>>,
     frame_rx: watch::Receiver<u64>,
     input: Arc<dyn InputSink>,
-    clip: Arc<ClipboardBridge>,
+    clip: Arc<Clipboard>,
     clip_rx: watch::Receiver<String>,
     http_addr: &str,
     ws_addr: &str,
@@ -276,7 +276,7 @@ struct InputMsg {
 fn handle_input_msg(
     text: &str,
     input: &InputClient,
-    clip: &Arc<ClipboardBridge>,
+    clip: &Arc<Clipboard>,
     monitor: &Arc<AtomicUsize>,
 ) {
     if let Ok(m) = serde_json::from_str::<InputMsg>(text) {
@@ -293,7 +293,7 @@ fn handle_input_msg(
             }
             "clip" => {
                 if let Some(txt) = m.text {
-                    clip.set(txt);
+                    clip.set_text(txt, "a browser viewer");
                 }
             }
             "mon" => {
@@ -312,7 +312,7 @@ async fn handle_ws(
     surface: Arc<Mutex<Surface>>,
     mut frame_rx: watch::Receiver<u64>,
     input: Arc<dyn InputSink>,
-    clip: Arc<ClipboardBridge>,
+    clip: Arc<Clipboard>,
     mut clip_rx: watch::Receiver<String>,
     opts: ServeOpts,
     collab_connect: String,
